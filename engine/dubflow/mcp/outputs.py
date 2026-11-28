@@ -211,18 +211,46 @@ def dubbed_video(args: dict[str, Any], install: Any, *, probe: Callable[[Path], 
     return result
 
 
+MAX_JOB_RECORDS = 5000  # edit.rs MAX_JOB_RECORDS
+
+
+def recorded_videos(data_root: Path) -> dict[str, float]:
+    """The videos this computer's queue finished, by their resolved path, with when: the jobs whose record in
+    ``control\\jobs`` is COMPLETED. Chỉnh sửa opens only these as queue videos (edit.rs recorded_job); any other copy of
+    a dubbed folder is a plain file to it, with its draft kept elsewhere."""
+    jobs = data_root / "control" / "jobs"
+    found: dict[str, float] = {}
+    if not jobs.is_dir():
+        return found
+    for record in list(jobs.glob("*.json"))[:MAX_JOB_RECORDS]:
+        value = _read(record, 1024 * 1024)
+        if not isinstance(value, dict) or (value.get("status") or {}).get("state") != "COMPLETED" or not value.get("output_path"):
+            continue
+        try:
+            found.setdefault(str(Path(str(value["output_path"])).resolve()), record.stat().st_mtime)
+        except OSError:
+            continue
+    return found
+
+
+def queue_video(value: Any, data_root: Path) -> Path:
+    """A finished dubbed video this computer's queue made, the only kind an agent edits in Chỉnh sửa (ADR-0059)."""
+    video = finished_video(value)
+    if str(video) not in recorded_videos(data_root):
+        raise DocuError("Chỉ chỉnh sửa được video do Hàng đợi của DubFlow trên máy này lồng tiếng (có trong list_dubbed_videos với "
+                        "editable true). Video này chỉ là bản chép của một thư mục kết quả.")
+    return video
+
+
 def list_dubbed_videos(data_root: Path, roots: list[Path]) -> list[dict[str, Any]]:
     """Finished videos the queue made (its job records), and any in the given DubFlow Output folders."""
     found: dict[str, float] = {}
-    jobs = data_root / "control" / "jobs"
-    records = sorted(jobs.glob("*.json"), key=lambda path: path.stat().st_mtime, reverse=True)[:400] if jobs.is_dir() else []
-    for record in records:
-        value = _read(record, 1024 * 1024)
-        if isinstance(value, dict) and (value.get("status") or {}).get("state") == "COMPLETED" and value.get("output_path"):
-            try:
-                found.setdefault(str(finished_video(value["output_path"])), record.stat().st_mtime)
-            except DocuError:
-                continue
+    recorded = recorded_videos(data_root)
+    for path, when in sorted(recorded.items(), key=lambda item: -item[1])[:400]:
+        try:
+            found.setdefault(str(finished_video(path)), when)
+        except DocuError:
+            continue
     for root in roots:
         for video in list(root.glob(f"* - vi/run-*/{FINAL_NAME}"))[:400]:
             try:
@@ -230,7 +258,7 @@ def list_dubbed_videos(data_root: Path, roots: list[Path]) -> list[dict[str, Any
             except (DocuError, OSError):
                 continue
     newest = sorted(found.items(), key=lambda item: -item[1])[:60]
-    return [{"video": path, "title": _title(Path(path).parent), "finished": when,
+    return [{"video": path, "title": _title(Path(path).parent), "finished": when, "editable": path in recorded,
              "made": {kind: _state(Path(path), kind) for kind in KINDS}} for path, when in newest]
 
 

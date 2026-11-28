@@ -30,6 +30,10 @@ class EditingTests(unittest.TestCase):
         self.music = self.root / "nhac.mp3"
         self.music.write_bytes(b"\x00")
         self.data = self.root / "data"
+        # The queue finished this video on this computer (edit.rs recorded_job).
+        (self.data / "control" / "jobs").mkdir(parents=True)
+        (self.data / "control" / "jobs" / "job-1.json").write_text(json.dumps({"job_id": "job-1", "output_path": str(self.video),
+                                                                               "status": {"state": "COMPLETED"}}), encoding="utf-8")
         self.probed = []
 
     def tearDown(self):
@@ -55,13 +59,13 @@ class EditingTests(unittest.TestCase):
         self.assertEqual(list(editing.FONTS), re.findall(r'"([^"]+)"', fonts))
 
     def test_get_edit_reads_the_draft_or_starts_one(self):
-        fresh = editing.get_edit({"video": str(self.video)}, ffprobe=Path("ffprobe"))
+        fresh = editing.get_edit({"video": str(self.video)}, ffprobe=Path("ffprobe"), data_root=self.data)
         self.assertIn("guide", fresh)
         self.assertEqual(fresh["subtitles"][0]["text"], "Con đập")
         draft_path = self.video.parent / ".dubflow-work" / "edit" / "project.json"
         draft_path.parent.mkdir(parents=True)
         draft_path.write_text(json.dumps({"schema_version": 4, "segments": [{"id": "s1"}], "undo": {"past": [1] * 100}}), encoding="utf-8")
-        got = editing.get_edit({"video": str(self.video)}, ffprobe=Path("ffprobe"))
+        got = editing.get_edit({"video": str(self.video)}, ffprobe=Path("ffprobe"), data_root=self.data)
         self.assertEqual(got["draft"]["segments"], [{"id": "s1"}])
         self.assertNotIn("undo", got["draft"])
         start = editing.starter(self.video, FACTS)
@@ -108,6 +112,24 @@ class EditingTests(unittest.TestCase):
                 editing.save_edit({"video": str(self.video), **args}, data_root=self.data, probe=self.probe)
         with self.assertRaises(DocuError):
             editing.save_edit({"video": str(self.broll), "draft": good}, data_root=self.data, probe=self.probe)
+        self.assertFalse((self.data / "control" / "inbox").exists())
+
+    def test_only_a_video_this_computers_queue_finished(self):
+        """A copy of a dubbed folder is a plain file to Chỉnh sửa (its draft lives elsewhere), so an agent never edits it."""
+        copy = self.root / "Bản chép" / "DubFlow Output" / "Đập Tam Hiệp - vi" / "run-0123456789ab"
+        (copy / ".dubflow-work").mkdir(parents=True)
+        (copy / ".dubflow-work" / "translation.json").write_text('{"cues": []}', encoding="utf-8")
+        (copy / "final_vi.mp4").write_bytes(b"\x00")
+        for call in (lambda: editing.get_edit({"video": str(copy / "final_vi.mp4")}, ffprobe=Path("ffprobe"), data_root=self.data),
+                     lambda: editing.save_edit({"video": str(copy / "final_vi.mp4"), "draft": editing.starter(copy / "final_vi.mp4", FACTS)},
+                                               data_root=self.data, probe=self.probe)):
+            with self.assertRaises(DocuError) as caught:
+                call()
+            self.assertIn("Hàng đợi", str(caught.exception))
+        running = self.data / "control" / "jobs" / "job-2.json"
+        running.write_text(json.dumps({"output_path": str(copy / "final_vi.mp4"), "status": {"state": "RUNNING"}}), encoding="utf-8")
+        with self.assertRaises(DocuError):
+            editing.get_edit({"video": str(copy / "final_vi.mp4")}, ffprobe=Path("ffprobe"), data_root=self.data)
         self.assertFalse((self.data / "control" / "inbox").exists())
 
     def test_answers_from_waiting_to_completed(self):

@@ -19,7 +19,6 @@ type Settings = {
   jobs(): readonly DocuJob[]; outputRoot(): string | null; roots?(): string[]; mediaUrl?(path: string): Promise<string | null>;
   /** Open the rough cut in the editor; `seed` fills its first draft. */
   edit?(video: { outputPath: string; displayName: string }, seed: (edit: Edit) => Edit): void;
-  /** What Claude is doing over MCP now (null when idle), for the rail. */
   /** Claude's call running now (label and tool), or null: the app shows where it works (Issue #1004). */
   mcpBusy?(label: string | null, tool?: string | null): void;
   /** The Vibi.pro voice studio (#632): narration in an ElevenLabs or MiniMax voice. */

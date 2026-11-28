@@ -48,7 +48,10 @@ Edits go through the running app, through the inbox of ADR-0058:
 - One editor model and one renderer. What an agent makes opens in Chỉnh sửa as the user's own draft, with undo
   starting there.
 - The app must be open, and the video must not be open in Chỉnh sửa, for an agent's edit to land.
-- Schema 1 covers finished dubbed videos (`job` targets). Other targets (product runs, plain files, documentaries)
-  can be added as further `target` values later.
+- Schema 1 covers finished dubbed videos (`job` targets) that this computer's queue made, meaning a COMPLETED record in
+  `control\jobs` (edit.rs `recorded_job`). The editor treats a copied output folder as a plain file and keeps its draft
+  in another place, so `get_edit` and `save_edit` refuse such a copy, and so does the frontend when
+  `edit_project_load` says `file` (#1008). `list_dubbed_videos` marks which videos are `editable`. Other targets
+  (product runs, plain files, documentaries) can be added as further `target` values later.
 - The draft is still untrusted input. The host checks its envelope, `parseProject` checks its contents, and
   `edit_project_save` (`check_project`) and `edit_export` check them again before anything is written or rendered.

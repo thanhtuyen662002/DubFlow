@@ -110,6 +110,19 @@ const editorHost = (open = null) => ({ openPath: () => open, outputRoot: () => n
   assert.equal((await applyAgentEdit(invoke, { id: ID, output_path: OUTPUT, project: draft, export: null }, editorHost())).state, "REJECTED");
 }
 {
+  // A copied output folder is a plain file to the editor (no finished queue job for it): its draft would land in another
+  // place than the one the agent reads, so nothing is saved.
+  const loaded = { duration: 10, width: 1920, height: 1080, fps: 30, has_audio: true, cues: [], project: null, kind: "file" };
+  const { calls, invoke } = host({ edit_project_load: loaded });
+  const report = await applyAgentEdit(invoke, { id: ID, output_path: OUTPUT, project: draft, export: null }, editorHost());
+  assert.equal(report.state, "REJECTED");
+  assert.match(report.message, /Hàng đợi/);
+  assert.deepEqual(calls.map(([command]) => command), ["edit_project_load"]);
+  const { calls: queued, invoke: queue } = host({ edit_project_load: { ...loaded, kind: "job" } });
+  assert.equal((await applyAgentEdit(queue, { id: ID, output_path: OUTPUT, project: draft, export: null }, editorHost())).state, "SAVED");
+  assert.equal(queued.length, 2);
+}
+{
   const { invoke } = host({ edit_export: new Error("busy") });
   const report = await applyAgentEdit(invoke, { id: ID, output_path: OUTPUT, project: draft, export: { file_name: "x", quality: null } }, editorHost());
   assert.equal(report.state, "FAILED");

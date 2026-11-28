@@ -222,6 +222,8 @@ class OutputsTests(unittest.TestCase):
         found = outputs.list_dubbed_videos(data, [self.root / "DubFlow Output"])
         self.assertEqual(sorted(item["video"] for item in found), sorted([str(self.video), str(second)]))
         self.assertEqual({item["title"] for item in found}, {"Đập Tam Hiệp", "Nhà máy"})
+        self.assertEqual({item["title"]: item["editable"] for item in found}, {"Đập Tam Hiệp": True, "Nhà máy": False},
+                         "only the queue's own videos open in Chỉnh sửa as queue videos")
 
 
 if __name__ == "__main__":

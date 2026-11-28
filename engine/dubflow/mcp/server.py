@@ -269,7 +269,7 @@ class Server:
         if name == "list_dubbing_jobs":
             return _text(dubbing.list_dubbing_jobs(data_root=install.model_root.parent))
         if name == "get_edit":
-            return _text(editing.get_edit(args, ffprobe=install.ffprobe))
+            return _text(editing.get_edit(args, ffprobe=install.ffprobe, data_root=install.model_root.parent))
         if name == "save_edit":
             return _text(editing.save_edit(args, data_root=install.model_root.parent,
                                            probe=lambda path: editing.probe_media(install.ffprobe, path)))
