@@ -61,7 +61,8 @@ TOOLS = [
     _tool("get_dubbing_job", "State of a dubbing request: WAITING_FOR_APP, QUEUED, RUNNING (with percent), COMPLETED (with the MP4 and "
           "its folder), FAILED, CANCELLED, BLOCKED_NEEDS_ACTION, or REJECTED (with the reason), plus the app's message.",
           {"id": _ID_ARG}, ["id"], read_only=True),
-    _tool("list_dubbing_jobs", "Dubbing requests made through MCP, newest first, with their state.", {}, [], read_only=True),
+    _tool("list_dubbing_jobs", "Dubbing requests made through MCP, newest first, with their state (edit requests: get_edit_job).", {}, [],
+          read_only=True),
 ]
 
 
@@ -128,13 +129,28 @@ def _percent(progress: Any) -> float | None:
     return round(100 * done / total, 1) if total > 0 else None
 
 
+def _request(inbox: Path, job_id: str) -> dict[str, Any]:
+    return _read(inbox / f"{job_id}.json") or _read(inbox / "accepted" / f"{job_id}.json") \
+        or _read(inbox / "rejected" / f"{job_id}.json") or {}
+
+
+def _is_dubbing(request: dict[str, Any]) -> bool:
+    # The inbox also holds save_edit's requests (kind "edit", ADR-0059): those are get_edit_job's, not a dubbing job.
+    return request.get("kind", "dubbing") == "dubbing"
+
+
 def dubbing_job(value: Any, *, data_root: Path) -> dict[str, Any]:
     job_id = str(value or "")
     if not ID.match(job_id):
         raise DocuError("id phải là mã mcp-… mà queue_dubbing_job trả về")
+    request = _request(_inbox(data_root), job_id)
+    if not _is_dubbing(request):
+        raise DocuError("Đây là yêu cầu chỉnh sửa, không phải lồng tiếng; xem get_edit_job")
+    return _job(job_id, request, data_root=data_root)
+
+
+def _job(job_id: str, request: dict[str, Any], *, data_root: Path) -> dict[str, Any]:
     inbox = _inbox(data_root)
-    request = _read(inbox / f"{job_id}.json") or _read(inbox / "accepted" / f"{job_id}.json") \
-        or _read(inbox / "rejected" / f"{job_id}.json") or {}
     base = {"id": job_id, "video": request.get("source_path"), "title": request.get("title") or None}
     record = _read(data_root / "control" / "jobs" / f"{job_id}.json")
     if record is not None:
@@ -161,11 +177,22 @@ def dubbing_job(value: Any, *, data_root: Path) -> dict[str, Any]:
     raise DocuError("Không có yêu cầu lồng tiếng này")
 
 
+LIST_LIMIT = 60
+LIST_SCAN = 600
+
+
 def list_dubbing_jobs(*, data_root: Path) -> list[dict[str, Any]]:
     inbox = _inbox(data_root)
     ids = {path.stem for folder in (inbox, inbox / "accepted", inbox / "rejected") if folder.is_dir()
            for path in folder.glob("mcp-*.json") if ID.match(path.stem)}
-    return [dubbing_job(job_id, data_root=data_root) for job_id in sorted(ids, reverse=True)[:60]]
+    jobs: list[dict[str, Any]] = []
+    for job_id in sorted(ids, reverse=True)[:LIST_SCAN]:
+        request = _request(inbox, job_id)
+        if _is_dubbing(request):
+            jobs.append(_job(job_id, request, data_root=data_root))
+            if len(jobs) == LIST_LIMIT:
+                break
+    return jobs
 
 
 __all__ = ["ID", "TOOLS", "dubbing_job", "list_dubbing_jobs", "queue_dubbing_job"]
