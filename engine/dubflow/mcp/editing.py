@@ -58,7 +58,8 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
 
 TOOLS = [
     _tool("get_edit", "A dubbed video's Chỉnh sửa draft (the app's video editor), to edit it: its parts, transitions, texts, "
-          "overlays, sounds and frame shape, or a fresh draft (the whole video as one part). Also the video's size and its "
+          "overlays, sounds and frame shape, or a fresh draft (the whole video as one part). Only videos this computer's Hàng đợi "
+          "dubbed (list_dubbed_videos editable true). Also the video's size and its "
           "reviewed subtitles with times (in the video's own time), and a guide to the draft's fields.",
           {"video": outputs._VIDEO}, ["video"], read_only=True),
     _tool("save_edit", "Save your edited draft as the video's Chỉnh sửa draft, and export it when export is true, like the "
@@ -115,8 +116,8 @@ def starter(video: Path, facts: dict[str, Any]) -> dict[str, Any]:
             "transitions": {}, "overlays": [], "audio": [], "main_volume": 1, "texts": [], "markers": []}
 
 
-def get_edit(args: dict[str, Any], *, ffprobe: Path) -> dict[str, Any]:
-    video = outputs.finished_video(args.get("video"))
+def get_edit(args: dict[str, Any], *, ffprobe: Path, data_root: Path) -> dict[str, Any]:
+    video = outputs.queue_video(args.get("video"), data_root)
     facts = probe_media(ffprobe, video)
     try:
         draft = json.loads(_draft_path(video).read_text(encoding="utf-8"))
@@ -181,7 +182,7 @@ def complete(draft: dict[str, Any], video: Path, probe: Callable[[Path], dict[st
 
 def save_edit(args: dict[str, Any], *, data_root: Path, probe: Callable[[Path], dict[str, Any]],
               now: Callable[[], float] = time.time, token: Callable[[], str] = lambda: secrets.token_hex(4)) -> dict[str, Any]:
-    video = outputs.finished_video(args.get("video"))
+    video = outputs.queue_video(args.get("video"), data_root)
     if not isinstance(args.get("draft"), dict):
         raise DocuError("draft phải là bản nháp (đối tượng) từ get_edit")
     draft = complete(args["draft"], video, probe)

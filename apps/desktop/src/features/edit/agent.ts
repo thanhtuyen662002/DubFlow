@@ -15,7 +15,11 @@ export type EditReport = {
 };
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
-type Loaded = { duration: number; width: number; height: number; fps?: number | null; has_audio: boolean; project: unknown; cues?: Cue[] | null };
+type Loaded = {
+  duration: number; width: number; height: number; fps?: number | null; has_audio: boolean; project: unknown; cues?: Cue[] | null;
+  /** How the editor treats the video: "job" for a video this computer's queue finished, "file" for any other copy. */
+  kind?: string;
+};
 type Status = { exports?: Array<{ path: string }> };
 
 export type AgentEditHost = {
@@ -68,6 +72,11 @@ export async function applyAgentEdit(invoke: Invoke, request: EditRequest, host:
     loaded = await invoke<Loaded>("edit_project_load", { outputPath, kind: "job" });
   } catch (error) {
     return { state: "REJECTED", message: `Không mở được video để chỉnh sửa: ${short(error)}` };
+  }
+  // Only a queue video: a copied output folder is a plain file to the editor, with its draft kept in another place than
+  // the one the agent reads (edit.rs recorded_job).
+  if (loaded.kind !== undefined && loaded.kind !== "job") {
+    return { state: "REJECTED", message: "Chỉ chỉnh sửa được video do Hàng đợi của DubFlow trên máy này lồng tiếng; video này chỉ là bản chép." };
   }
   const title = dubbedTitle(outputPath);
   const info = { path: outputPath, title, width: loaded.width, height: loaded.height, fps: loaded.fps ?? 30, hasAudio: loaded.has_audio };
