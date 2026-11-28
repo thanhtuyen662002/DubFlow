@@ -98,6 +98,24 @@ class DubbingTests(unittest.TestCase):
         self.assertEqual([job["id"] for job in dubbing.list_dubbing_jobs(data_root=self.data)], [second, first])
         self.assertEqual(dubbing.list_dubbing_jobs(data_root=self.root / "elsewhere"), [])
 
+    def test_edit_requests_are_not_dubbing_jobs(self):
+        """save_edit's requests share the inbox (ADR-0059); they are get_edit_job's, never a QUEUED dubbing job."""
+        job_id = self.queue()["id"]
+        (self.inbox / "accepted").mkdir()
+        edit = "mcp-20261128-114728-e145482e"
+        (self.inbox / "accepted" / f"{edit}.json").write_text(json.dumps({"schema_version": 1, "kind": "edit", "id": edit,
+                                                                           "output_path": "D:\\x\\final_vi.mp4", "project": {}}),
+                                                               encoding="utf-8")
+        self.assertEqual([job["id"] for job in dubbing.list_dubbing_jobs(data_root=self.data)], [job_id])
+        with self.assertRaises(DocuError) as caught:
+            dubbing.dubbing_job(edit, data_root=self.data)
+        self.assertIn("get_edit_job", str(caught.exception))
+        # A request from before "kind" was written is still a dubbing one.
+        old = "mcp-20261101-000000-00000000"
+        (self.inbox / "accepted" / f"{old}.json").write_text(json.dumps({"id": old, "source_path": str(self.video)}), encoding="utf-8")
+        self.assertEqual(dubbing.dubbing_job(old, data_root=self.data)["state"], "QUEUED")
+        self.assertEqual([job["id"] for job in dubbing.list_dubbing_jobs(data_root=self.data)], [job_id, old])
+
     def test_tool_schemas(self):
         names = [tool["name"] for tool in dubbing.TOOLS]
         self.assertEqual(names, ["queue_dubbing_job", "get_dubbing_job", "list_dubbing_jobs"])
