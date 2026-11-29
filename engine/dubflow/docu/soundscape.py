@@ -67,6 +67,27 @@ RECIPES: dict[str, tuple[str, str]] = {
                      "bandpass=f=550:width_type=h:w=700,tremolo=f=3.3:d=0.35,tremolo=f=0.4:d=0.3"),
     "industrial_metal": ("aevalsrc=exprs='0.28*(sin(2*PI*523*t)+0.6*sin(2*PI*1187*t)+0.3*sin(2*PI*1851*t))*exp(-6*mod(t,2.9))"
                          "+0.03*(random(2)-0.5)':s=48000:c=mono", "lowpass=f=3500,aecho=0.7:0.5:60|140:0.35|0.2"),
+    # #1026: eight more scenes. Slow swells under 0.1 Hz go through volume (tremolo starts at 0.1 Hz).
+    "desert_wind_sand": (_NOISE.format(rate=RATE, colour="pink", amp=0.5, seed=37),
+                         "highpass=f=220,lowpass=f=4200,bandpass=f=1300:width_type=h:w=1900,tremolo=f=0.17:d=0.6,"
+                         "volume='0.8+0.2*sin(2*PI*0.043*t)':eval=frame"),
+    "electrical_hv_hum": ("aevalsrc=exprs='(0.5*sin(2*PI*100*t)+0.26*sin(2*PI*200*t)+0.13*sin(2*PI*300.3*t)+0.07*sin(2*PI*400*t)"
+                          "+0.04*sin(2*PI*600.6*t))*(0.9+0.1*sin(2*PI*0.37*t))+0.02*(random(7)-0.5)':s=48000:c=mono",
+                          "lowpass=f=1400"),
+    "underground_cavern_rumble": (_NOISE.format(rate=RATE, colour="brown", amp=0.8, seed=41),
+                                  "highpass=f=25,lowpass=f=240,volume='0.75+0.25*sin(2*PI*0.05*t)':eval=frame,aecho=0.8:0.7:300|700:0.4|0.25"),
+    "server_room_cooling": (_NOISE.format(rate=RATE, colour="pink", amp=0.45, seed=43),
+                            "highpass=f=250,lowpass=f=5200,bandpass=f=1100:width_type=h:w=2400"),
+    "ocean_waves_offshore": (_NOISE.format(rate=RATE, colour="brown", amp=0.7, seed=47),
+                             "highpass=f=60,lowpass=f=2200,tremolo=f=0.11:d=0.7,volume='0.85+0.15*sin(2*PI*0.031*t)':eval=frame"),
+    "steel_bridge_creak": ("aevalsrc=exprs='0.32*sin(2*PI*(170+45*sin(2*PI*0.7*t))*t)*exp(-2.6*mod(t,3.7))"
+                           "+0.22*sin(2*PI*(95+20*sin(2*PI*0.4*t))*t)*exp(-1.8*mod(t+1.9,5.3))+0.03*(random(9)-0.5)':s=48000:c=mono",
+                           "lowpass=f=1500,aecho=0.7:0.5:90|210:0.3|0.2"),
+    "steam_pressure_hiss": (_NOISE.format(rate=RATE, colour="white", amp=0.35, seed=53),
+                            "highpass=f=2600,lowpass=f=9000,tremolo=f=0.23:d=0.3"),
+    "sub_zero_ice_crack": ("aevalsrc=exprs='0.16*(random(11)-0.5)+0.55*(random(12)-0.5)*exp(-55*mod(t,4.3))"
+                           "+0.35*(random(13)-0.5)*exp(-70*mod(t+2.2,6.1))':s=48000:c=mono",
+                           "highpass=f=180,lowpass=f=5200,volume='0.8+0.2*sin(2*PI*0.09*t)':eval=frame"),
 }
 # Linear gain that brings each built-in sound to SFX_LUFS (ebur128 on 30 s of it, mono; the mix is spread to
 # both channels at -3 dB so the stereo file measures the same).
@@ -74,6 +95,17 @@ GAINS: dict[str, float] = {
     "wind_high_altitude": 1.1749, "heavy_machinery_hum": 0.1, "water_turbine_roar": 0.335, "data_beeps": 1.0351,
     "construction_site": 2.7542, "city_traffic": 0.4121, "flowing_water": 0.4266, "rain": 0.5957, "crowd_murmur": 1.0593,
     "industrial_metal": 0.9441,
+    "desert_wind_sand": 1.0593, "electrical_hv_hum": 0.0902, "underground_cavern_rumble": 0.6026, "server_room_cooling": 0.6531,
+    "ocean_waves_offshore": 0.4467, "steel_bridge_creak": 1.0715, "steam_pressure_hiss": 0.2163, "sub_zero_ice_crack": 1.1614,
+}
+# Each built-in sound's share of energy in the speech band (800-4000 Hz, numpy FFT over 30 s of it): the auto mix's
+# vocal-masking penalty for it (#1026). The synthesised music pads all sit under 1.2 kHz (about 0).
+R_VOCAL: dict[str, float] = {
+    "wind_high_altitude": 0.0489, "heavy_machinery_hum": 0.0, "water_turbine_roar": 0.0158, "data_beeps": 0.9972,
+    "construction_site": 0.0176, "city_traffic": 0.0467, "flowing_water": 0.1385, "rain": 0.6984, "crowd_murmur": 0.2548,
+    "industrial_metal": 0.4564, "desert_wind_sand": 0.752, "electrical_hv_hum": 0.0, "underground_cavern_rumble": 0.0004,
+    "server_room_cooling": 0.6416, "ocean_waves_offshore": 0.1017, "steel_bridge_creak": 0.2949, "steam_pressure_hiss": 0.3137,
+    "sub_zero_ice_crack": 0.5914,
 }
 # The act hit: a sine falling from 90 to 35 Hz with a fast attack and long decay, under a band-passed whoosh.
 HIT = ("aevalsrc=exprs='(0.9*sin(2*PI*(35*t+55*(1-exp(-3*t))/3))*min(1,t/0.03)*exp(-2.6*t))':s=48000:c=mono:d={d}".format(d=HIT_SECONDS),

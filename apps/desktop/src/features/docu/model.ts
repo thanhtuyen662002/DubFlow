@@ -11,8 +11,10 @@ export const CHAPTER_SHARES: Record<ChapterType, number> = {
 };
 export const FRAMING_PRESETS = ["none", "letterbox_235", "overscan_108"] as const;
 export type FramingPreset = typeof FRAMING_PRESETS[number];
-export const MOODS = ["cinematic_tension_drone", "epic_build", "curious_pulse", "reflective_ambient", "hopeful_rise", "dark_suspense"] as const;
-export const AMBIENT_SFX = ["wind_high_altitude", "heavy_machinery_hum", "water_turbine_roar", "data_beeps", "construction_site", "city_traffic", "flowing_water", "rain", "crowd_murmur", "industrial_metal"] as const;
+export const MOODS = ["cinematic_tension_drone", "epic_build", "curious_pulse", "reflective_ambient", "hopeful_rise", "dark_suspense",
+  "dark_engineering", "outro_open_loop"] as const;
+export const AMBIENT_SFX = ["wind_high_altitude", "heavy_machinery_hum", "water_turbine_roar", "data_beeps", "construction_site", "city_traffic", "flowing_water", "rain", "crowd_murmur", "industrial_metal",
+  "desert_wind_sand", "electrical_hv_hum", "underground_cavern_rumble", "server_room_cooling", "ocean_waves_offshore", "steel_bridge_creak", "steam_pressure_hiss", "sub_zero_ice_crack"] as const;
 export type Mood = typeof MOODS[number];
 export type AmbientSfx = typeof AMBIENT_SFX[number];
 
@@ -53,11 +55,15 @@ export const DEFAULT_MOODS: Record<ChapterType, Mood> = {
 export const MOOD_NAMES: Record<Mood, string> = {
   cinematic_tension_drone: "Căng thẳng điện ảnh", epic_build: "Hùng tráng dần", curious_pulse: "Tò mò, nhịp đều",
   reflective_ambient: "Trầm lắng", hopeful_rise: "Lạc quan", dark_suspense: "Hồi hộp, u tối",
+  dark_engineering: "Mặt tối kỹ thuật", outro_open_loop: "Kết mở, hợp âm treo",
 };
 export const SFX_NAMES: Record<AmbientSfx, string> = {
   wind_high_altitude: "Gió trên cao", heavy_machinery_hum: "Máy móc hạng nặng", water_turbine_roar: "Tua-bin nước gầm",
   data_beeps: "Tiếng bíp dữ liệu", construction_site: "Công trường", city_traffic: "Giao thông thành phố",
   flowing_water: "Nước chảy", rain: "Mưa", crowd_murmur: "Đám đông rì rầm", industrial_metal: "Kim loại công nghiệp",
+  desert_wind_sand: "Gió cát sa mạc", electrical_hv_hum: "Điện cao thế ù", underground_cavern_rumble: "Hang ngầm rền",
+  server_room_cooling: "Phòng máy chủ", ocean_waves_offshore: "Sóng biển khơi", steel_bridge_creak: "Thép cầu kẽo kẹt",
+  steam_pressure_hiss: "Hơi nước xì", sub_zero_ice_crack: "Băng giá nứt",
 };
 /** "sc_007" as the user reads it: "Cảnh 7". */
 export function sceneName(sceneId: string): string {
@@ -108,8 +114,9 @@ export type PlanSlice = { source_id: string; start: number; end: number; at: num
 export type PlanScene = { scene_id: string; start: number; end: number; warnings: string[]; slices: PlanSlice[] };
 export type VisualPlan = { script_sha256: string; duration: number; scenes: PlanScene[]; warnings: string[] };
 export type VisualInfo = { plan: VisualPlan | null; status: NarrationStatus | null };
-/** mix "mega" (#632): voice compressor, music bed -24 LUFS, effects capped at -15 dB. */
-export type RenderOptions = { graphics: boolean; captions: boolean; music: "generated" | "file" | "none"; music_path: string | null; sfx: boolean; mix: "standard" | "mega" };
+/** mix "auto" (#1026, the default): every bus follows the narrator, the act and the pauses; "mega" (#632): voice compressor,
+ * music bed -24 LUFS, effects capped at -15 dB; "standard": the earlier mix. */
+export type RenderOptions = { graphics: boolean; captions: boolean; music: "generated" | "file" | "none"; music_path: string | null; sfx: boolean; mix: "auto" | "standard" | "mega" };
 export type RenderOverlays = { graphics: boolean; captions: boolean; music: string; music_path: string | null; sfx: boolean; mix?: string };
 export type RenderStatus = NarrationStatus & { overlays?: RenderOverlays };
 export type RenderInfo = { video: string | null; status: RenderStatus | null; options: RenderOptions };
@@ -420,7 +427,7 @@ export function parseRenderOptions(value: unknown): RenderOptions {
   const music = info?.music === "none" ? "none" : info?.music === "file" && musicPath ? "file" : "generated";
   // Scene ambience is on unless turned off (1.1.75 projects saved no choice).
   return { graphics: info?.graphics !== false, captions: info?.captions === true, music, music_path: musicPath, sfx: info?.sfx !== false,
-    mix: info?.mix === "mega" ? "mega" : "standard" };
+    mix: info?.mix === "mega" ? "mega" : info?.mix === "standard" ? "standard" : "auto" };
 }
 
 export function parseRender(value: unknown): RenderInfo {

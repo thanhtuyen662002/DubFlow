@@ -14,7 +14,9 @@ viewer expects. The options below are on by default except burned captions
 * captions: ``captions_en.srt`` burned at the bottom, above a letterbox bar;
 * music: a quiet synthesized bed per chapter mood (no third-party audio, so no
   licence to clear), or the user's own track, ducked under the narration;
-* sfx: each scene's ambient sound and a hit between acts (``soundscape``).
+* sfx: each scene's ambient sound and a hit between acts (``soundscape``);
+* mix: "auto" (#1026) sets every bus from the narrator's loudness, the act and the pauses (``automix``), with the
+  real-audio library when it is there (``audiolib``); "standard" and "mega" are the earlier mixes.
 
 Overlays are cut per slice like the labels, so a re-render still reuses every
 slice whose picture and overlay did not change.
@@ -32,12 +34,14 @@ from .units import BENCHMARKS
 
 OPTIONS = "render_options.json"
 DEFAULTS: dict[str, Any] = {"graphics": True, "captions": False, "music": "generated", "music_path": None, "sfx": True,
-                            "mix": "standard"}
+                            "mix": "auto"}
 MUSIC_CHOICES = ("generated", "file", "none")
 # "mega" (#632): Oscar's retention mix for Mega Projects videos: a light
 # compressor keeps the voice even, the bed sits lower (-24 LUFS, between his
 # -22 and -25 dB) and the sound effects come up to a -15 dB ceiling.
-MIX_CHOICES = ("standard", "mega")
+# "auto" (#1026, the default for a project that never chose): every bus follows the narrator, the act and the
+# pauses (``automix``). A project saved with "standard" or "mega" keeps that mix.
+MIX_CHOICES = ("auto", "standard", "mega")
 MEGA_BED_LUFS = -24.0
 MEGA_SFX_BOOST_DB = 6.0
 MEGA_SFX_CEILING = 0.178  # -15 dBFS
@@ -94,7 +98,7 @@ def save_options(run_dir: Path, *, graphics: bool | None = None, captions: bool 
         options["music"] = music
     if mix is not None:
         if mix not in MIX_CHOICES:
-            raise DocuError("mix phải là standard hoặc mega")
+            raise DocuError("mix phải là auto, standard hoặc mega")
         options["mix"] = mix
     write_json(work_dir(run_dir) / OPTIONS, {"schema_version": 1, **options})
     return options
@@ -284,6 +288,10 @@ MOODS: dict[str, tuple[tuple[float, ...], int, int, int]] = {
     "reflective_ambient": ((87.31, 130.81, 220.0, 329.63), 440, 66, 4),
     "hopeful_rise": ((98.0, 146.83, 246.94, 293.66), 520, 72, 2),
     "dark_suspense": ((65.41, 92.5, 130.81, 185.0), 260, 52, 2),
+    # #1026: act 3's dark side, a tritone over a mechanical pulse on every beat; and the closing question's held
+    # suspended chord, nearly beatless.
+    "dark_engineering": ((55.0, 77.78, 110.0, 155.56), 320, 92, 1),
+    "outro_open_loop": ((110.0, 146.83, 164.81, 220.0), 420, 60, 8),
 }
 MOOD_CHORDS: dict[str, tuple[float, ...]] = {mood: value[0] for mood, value in MOODS.items()}
 # The pad and the pulse are generated at this rate (all of it sits under 1 kHz) and resampled to 48 kHz.

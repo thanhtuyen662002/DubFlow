@@ -176,7 +176,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
                 <label>Nhạc nền<select id="docu-opt-music"><option value="generated">Tự tạo theo không khí từng chương</option><option value="none">Không có</option><option value="file" hidden>File nhạc đã chọn</option></select></label>
                 <button id="docu-opt-music-file" class="btn" type="button">Chọn file nhạc…</button>
                 <label title="Tiếng gió, máy móc, nước… theo thẻ âm thanh của từng cảnh, và tiếng nhấn khi sang hồi mới"><input id="docu-opt-sfx" type="checkbox" checked /> Âm thanh môi trường theo cảnh</label>
-                <label title="Mega Projects: nén nhẹ giọng đọc cho âm lượng luôn đều, nhạc nền -24 dB, hiệu ứng âm thanh tối đa -15 dB">Hậu kỳ âm thanh<select id="docu-opt-mix"><option value="standard">Chuẩn</option><option value="mega">Mega Projects: nén giọng, nhạc -24 dB, SFX -15 dB</option></select></label>
+                <label title="Tự động: nhạc, âm thanh môi trường và hiệu ứng theo độ lớn giọng đọc, từng hồi và các khoảng nghỉ (dùng kho âm thanh thật nếu đã tải). Mega Projects: nén nhẹ giọng đọc cho âm lượng luôn đều, nhạc nền -24 dB, hiệu ứng âm thanh tối đa -15 dB">Hậu kỳ âm thanh<select id="docu-opt-mix"><option value="auto">Tự động theo giọng đọc</option><option value="standard">Chuẩn</option><option value="mega">Mega Projects: nén giọng, nhạc -24 dB, SFX -15 dB</option></select></label>
               </div>
               <button id="docu-render" class="btn primary block" type="button">Dựng bản nháp</button>
               <div id="docu-render-progress" class="docu-narration-progress" hidden>

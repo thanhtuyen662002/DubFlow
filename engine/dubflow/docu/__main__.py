@@ -132,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
     options.add_argument("--music", choices=("generated", "file", "none"))
     options.add_argument("--music-path")
     options.add_argument("--sfx", choices=("true", "false"))
-    options.add_argument("--mix", choices=("standard", "mega"))
+    options.add_argument("--mix", choices=overlays.MIX_CHOICES)
     listen = commands.add_parser("transcribe", help="recognise a plain video's speech into transcript.json")
     listen.add_argument("--video", type=Path, required=True)
     listen.add_argument("--out-dir", type=Path, required=True)

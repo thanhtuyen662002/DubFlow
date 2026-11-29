@@ -271,3 +271,73 @@ The 2026-11-05 review of the Hubei pig-tower film found a Wikipedia-style list: 
 - **Caption cover** (`safezone.py`, `roughcut.py`): what 114 % cannot clear is no longer covered by stretched edge rows. The band, from a feather of 3.5 % of the height above it, is blurred (`gblur` sigma 20, 3 steps), darkened 25 % and faded in at its top with a gradient alpha mask.
 - **Graphics** (`overlays.py`): number cards slide in with a yellow accent bar. The hook's first number and a number compared with a US landmark become a hero callout (large value at the left after a tall accent bar), at most one per act.
 - **Page**: under 8 minutes the new-project form shows a non-blocking tip about YouTube mid-roll ads (8–12 minutes).
+
+## Real-audio library and the dynamic auto-mix (Issue #1026)
+
+The synthesised beds and room tones sat at fixed levels (-20 LUFS bed before ducking, -31 LUFS ambience), whatever the
+music or sound actually contained. The documentary now draws on a library of real recordings and sets every bus from
+the narrator.
+
+- **Library** (`audiolib.py`, `scripts/build_docu_audio_library.py`). There are 62 assets:
+  - 20 music tracks in six mood folders (`01_hook_tension` … `06_outro_open_loop`);
+  - 18 loopable ambient beds;
+  - 12 transition and twist hits;
+  - 12 UI/HUD clicks.
+
+  The builder has three modes:
+  - `--fetch-freesound` downloads Creative Commons 0 sounds (rated, voice-free, duration-filtered HQ previews);
+  - `--ingest-local DIR` takes the user's own files;
+  - `--analyze-only` measures files already there.
+
+  Every file becomes 48 kHz stereo 16-bit WAV, and ambient beds become seamless 30–60 s loops with a 1.5 s equal-power
+  crossfade. `manifest.json` records per file:
+  - `duration_sec`;
+  - `r_vocal`: the FFT share of energy in 800–4000 Hz;
+  - `measurement_mode`: integrated LUFS for music and ambience, the loudest 400 ms for hits, sample peak for clicks
+    (too short for EBU R128);
+  - `measured_level` and `true_peak_dbtp`;
+  - the source and licence.
+
+  Media stays out of Git. The render looks in the project's `.dubflow-work/assets` and `assets`, then the shared
+  library (`DUBFLOW_AUDIO_LIBRARY`, or `<data root>\assets`, which updates leave in place), then the app's `assets`.
+- **Script schema**:
+  - Moods add `dark_engineering` (act 3's dark side) and `outro_open_loop`. The six older moods keep their names and map
+    to folders (`epic_build` plays from `03_engineering_pulse`, `hopeful_rise` from `05_verdict_reflective`).
+  - `ambient_sfx_tag` adds eight tags (desert wind, high-voltage hum, cavern rumble, server room, offshore waves, bridge
+    creak, steam hiss, ice crack), each with a synthesised fallback measured to -31 LUFS.
+- **Automatic cues** (`automix.Planner.cues`):
+  - a braam at 0:00 under a tense hook;
+  - a riser ending with the hook;
+  - a sub-drop at acts 1→2 and 2→3;
+  - a reverse cymbal peaking on act 4's first word;
+  - a twist sound on "But/Yet/However" scenes in act 3's dark part or the verdict: power loss → `power_down_failure`,
+    risk → `warning_sonar_ping`, otherwise `silence_vacuum_suck`; at most four per film;
+  - UI sounds on hero cards (slide + counter tick), number cards (a pop, or the subtle alert for a loss), lower thirds,
+    the satellite map (sweep + GPS lock) and data slides.
+- **Music plan**:
+  - When act 3 has at least 10 scenes and the library has `04_dark_engineering` tracks, its last 30 % (or from an
+    earlier strong-conflict scene in its second half) crossfades over 2.5 s into `dark_engineering`.
+  - The verdict's last scene moves to `outro_open_loop` when that folder has a track.
+  - Tracks are picked deterministically per film.
+- **Auto mix** (`automix.py`). This is the default mix `auto` for projects that never chose one; "standard" and "mega"
+  remain. L_VO is the measured narration (-16 LUFS when unmeasurable).
+  1. Targets with the vocal-masking penalty `P = clip((R_vocal - 0.20) * 12, 0, 6)`:
+     - music `L_VO - 15 - P + delta_act`;
+     - ambience `L_VO - 17 - P`;
+     - hits at -21 LUFS by their loudest 400 ms (true peak ≤ -6 dBTP), 7 dB lower over the voice;
+     - clicks at a -21 dBFS sample peak over the voice, -17 dBFS in a pause.
+     The synthesised stand-ins follow the same rules from their measured levels.
+  2. `delta_act`: hook +1.5, problem 0, act 3 -1, its dark part +1, verdict +0.5 dB.
+  3. LGPL EQ pockets: voice `highpass=f=80`; music −3.5 dB at 2.2 kHz and −2 dB at 350 Hz; ambience band-limited
+     60 Hz–6.5 kHz with −4 dB at 2 kHz.
+  4. A timeline-aware swell of +6 dB in every pause of at least 0.85 s. It rises over 450 ms and falls over 150 ms,
+     ending 120 ms before the next words.
+  - Under it is a soft voice-keyed `sidechaincompress` (threshold 0.15 instead of the spec's 0.015, which measured
+    17 dB of extra ducking under continuous speech).
+  - The five buses meet in `alimiter=limit=0.891` (−1 dB).
+  - One corrective gain pass brings a master outside −16 to −15.5 LUFS into range.
+  - `render/audio_mix_report.json` records every target, gain and measured bus level.
+- **Evidence**:
+  - On a real seven-minute project's audio: L_VO −16.2, music −31.9 LUFS, ambience −34.6, UI peaks −21.0 dBFS, master
+    −16.5 corrected to −15.8 LUFS (true peak −3.5 dBTP).
+  - With a full stand-in library: act 3 turned dark at 4:22, four twists, master −15.8.
