@@ -578,7 +578,8 @@
     {
       "id": "documentary",
       "roots": ["engine/dubflow/docu", "engine/dubflow/mcp", "tests/docu", "apps/desktop/src-tauri/src/docu.rs", "scripts/build_docu_audio_library.py"],
-      "commands": [["python", "-B", "-m", "unittest", "discover", "-s", "tests/docu", "-p", "test_*.py"]]
+      "commands": [["python", "-m", "pip", "install", "--only-binary=:all:", "--no-deps", "--require-hashes", "-r", "tests/audio_mix/requirements-ci.txt"],
+                   ["python", "-B", "-m", "unittest", "discover", "-s", "tests/docu", "-p", "test_*.py"]]
     },
     {
       "id": "package-video",

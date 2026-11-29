@@ -121,7 +121,7 @@ class FreesoundTests(unittest.TestCase):
             def analyzer(ffmpeg, path, kind):
                 return {"duration_sec": 1.0, "r_vocal": 0.1, "measurement_mode": audiolib.MODES[kind], "measured_level": -20.0, "true_peak_dbtp": -3.0}
             fake = FakeFreesound([result(index, downloads=1000 - index) for index in range(1, 80)])
-            counts = library.fetch(root, "key", "ffmpeg", only=["ambient"], opener=fake, log=lambda _line: None, convert_file=convert, analyzer=analyzer)
+            counts = library.fetch(root, "key", "ffmpeg", only=["ambient"], opener=fake, log=lambda _line: None, convert_file=convert, analyzer=analyzer, pause=0)
             self.assertEqual(counts, {"done": 18, "skipped": 0, "missing": 0})
             manifest = audiolib.load_manifest(root / "sfx" / "manifest.json")
             self.assertEqual(len(manifest), 18)
@@ -131,16 +131,51 @@ class FreesoundTests(unittest.TestCase):
             self.assertEqual(len({entry["source"]["id"] for entry in manifest.values()}), 18, "no sound is used twice")
             data, rate = library.read_wav(root / "sfx" / "ambient" / "rain.wav")
             self.assertAlmostEqual(data.shape[0] / rate, 38.5, places=2, msg="looped: 40 s less the 1.5 s crossfade")
-            again = library.fetch(root, "key", "ffmpeg", only=["ambient"], opener=fake, log=lambda _line: None, convert_file=convert, analyzer=analyzer)
+            again = library.fetch(root, "key", "ffmpeg", only=["ambient"], opener=fake, log=lambda _line: None, convert_file=convert, analyzer=analyzer, pause=0)
             self.assertEqual(again["skipped"], 18, "a slot already filled is kept")
-            dry = library.fetch(Path(temp) / "other", "key", "", only=["ui"], dry_run=True, opener=fake, log=lambda _line: None)
+            dry = library.fetch(Path(temp) / "other", "key", "", only=["ui"], dry_run=True, opener=fake, log=lambda _line: None, pause=0)
             self.assertEqual(dry["done"], 12)
             self.assertFalse((Path(temp) / "other").exists(), "a dry run writes nothing")
             empty = library.fetch(Path(temp) / "none", "key", "", only=["transitions"], dry_run=True, opener=FakeFreesound([result(1, cc0=False)]),
-                                  log=lambda _line: None)
+                                  log=lambda _line: None, pause=0)
             self.assertEqual(empty["missing"], 12)
             with self.assertRaises(library.LibraryError):
                 library.fetch(root, "", "ffmpeg")
+
+    def test_short_queries_then_a_wider_range_cut_to_length_and_avoided_words(self):
+        """#1030: Freesound matches every word, so a sound tries short queries; a hit found only in the wider range is cut."""
+        asked = []
+
+        class Answers(FakeFreesound):
+            def __call__(self, request, timeout=None):
+                query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(request.full_url).query))
+                if "/apiv2/" in request.full_url:
+                    asked.append((query["query"], query["filter"].split("duration:")[1], query["sort"]))
+                    if query["query"] == "braam" and "TO 8]" in query["filter"]:
+                        return FakeResponse(json.dumps({"results": [{**result(5), "duration": 6.2, "name": "Big braam"}]}).encode())
+                    return FakeResponse(json.dumps({"results": []}).encode())
+                return FakeResponse(b"ID3" + b"\x00" * 4096)
+        slot = next(item for item in library.slots(["transitions"]) if item["name"] == "cinematic_braam_dark")
+        chosen, wide = library.pick(slot, "key", set(), opener=Answers([]), pause=0, sleep=lambda _s: None)
+        self.assertEqual((chosen["id"], wide), (5, True))
+        self.assertEqual(asked[0], ("braam", "[0.4 TO 3.5]", "score"), "the most specific short query first, by relevance")
+        self.assertEqual(len(asked), len(slot["queries"]) + 1, "every query in range, then the wider range")
+        with TemporaryDirectory() as temp:
+            cut = []
+            convert = lambda ffmpeg, source, target, kind, longest=None: (cut.append(longest), target.parent.mkdir(parents=True, exist_ok=True),  # noqa: E731
+                                                                          target.write_bytes(b"x"))
+            analyzer = lambda ffmpeg, path, kind: {"duration_sec": 3.5, "r_vocal": 0.1, "measurement_mode": audiolib.MODES[kind],  # noqa: E731
+                                                   "measured_level": -12.0, "true_peak_dbtp": -2.0}
+            library.fetch(Path(temp), "key", "ffmpeg", only=["transitions"], limit=1, opener=Answers([]), log=lambda _line: None,
+                          convert_file=convert, analyzer=analyzer, pause=0)
+            self.assertEqual(cut, [3.5], "the 6.2 s braam is cut to 3.5 s")
+        crowd = library.rank([result(1, tags=("crowd", "screaming")), result(2, tags=("crowd", "murmur"))], avoid=audiolib.AVOID["crowd_murmur"])
+        self.assertEqual([item["id"] for item in crowd], [2])
+        relevant = library.rank([result(index, downloads=index) for index in range(1, 30)])
+        self.assertEqual(relevant[0]["id"], library.RELEVANT, "the pick stays among the most relevant results")
+        pauses = []
+        library.pick(slot, "key", set(), opener=Answers([]), pause=1.1, sleep=pauses.append)
+        self.assertTrue(pauses and set(pauses) == {1.1}, "searches are paced under Freesound's 60 a minute")
 
     def test_the_catalogue_is_62_slots(self):
         slots = library.slots()

@@ -38,16 +38,22 @@ MANIFEST = "manifest.json"
 # Music: folder -> how many tracks, Freesound queries (CC0), duration range in seconds, character.
 MUSIC: dict[str, dict[str, Any]] = {
     "01_hook_tension": {"count": 3, "duration": (90, 300), "queries": ["cinematic tension drone", "documentary ticking suspense",
-                                                                       "dark sci-fi opener ambient"]},
+                                                                       "dark sci-fi opener ambient", "tension drone", "suspense ticking",
+                                                                       "cinematic tension"]},
     "02_problem_crisis": {"count": 4, "duration": (90, 300), "queries": ["dark suspense documentary", "ominous cello underscore",
-                                                                         "investigative tension dark", "somber ambient drone"]},
+                                                                         "investigative tension dark", "somber ambient drone",
+                                                                         "dark suspense", "ominous drone", "dark ambient"]},
     "03_engineering_pulse": {"count": 4, "duration": (90, 300), "queries": ["minimalist tech pulse", "science documentary groove",
-                                                                            "marimba electronic minimal", "corporate investigative pulse"]},
+                                                                            "marimba electronic minimal", "corporate investigative pulse",
+                                                                            "minimal electronic", "technology background", "pulse ambient"]},
     "04_dark_engineering": {"count": 4, "duration": (90, 300), "queries": ["dystopian industrial ambient", "dark tech suspense",
-                                                                           "ominous mechanical tension", "dark synth drone industrial"]},
+                                                                           "ominous mechanical tension", "dark synth drone industrial",
+                                                                           "industrial ambient", "dark synth", "dystopian"]},
     "05_verdict_reflective": {"count": 3, "duration": (90, 300), "queries": ["reflective documentary piano", "melancholic ambient underscore",
-                                                                             "thoughtful investigative ambient"]},
-    "06_outro_open_loop": {"count": 2, "duration": (30, 90), "queries": ["unresolved suspense pad", "lingering dark ambient chord"]},
+                                                                             "thoughtful investigative ambient",
+                                                                             "reflective piano", "melancholic ambient", "ambient piano"]},
+    "06_outro_open_loop": {"count": 2, "duration": (30, 90), "queries": ["unresolved suspense pad", "lingering dark ambient chord",
+                                                                        "suspense pad", "dark pad", "ambient chord"]},
 }
 # The script's moods and the library folder each one plays from. The four first moods keep their names
 # (projects written before stay valid); epic_build and hopeful_rise, older too, borrow the nearest folder.
@@ -62,62 +68,78 @@ MOOD_FOLDERS: dict[str, str] = {
     "hopeful_rise": "05_verdict_reflective",
 }
 
+# Freesound matches every word of a query, so each sound has a few short queries, most specific first (Issue #1030:
+# the first catalogue's long queries found nothing for half the sounds).
 # Ambient beds (sfx/ambient, loopable 30-60 s): the ten tags scripts already use, and eight more.
-AMBIENT: dict[str, str] = {
-    "wind_high_altitude": "high altitude wind mountain",
-    "heavy_machinery_hum": "heavy machinery hum factory",
-    "water_turbine_roar": "hydroelectric turbine roar",
-    "data_beeps": "computer data beeps electronic",
-    "construction_site": "construction site ambience",
-    "city_traffic": "city traffic ambience distant",
-    "flowing_water": "river flowing water stream",
-    "rain": "steady rain ambience",
-    "crowd_murmur": "crowd murmur indoor",
-    "industrial_metal": "industrial metal clanks factory",
-    "desert_wind_sand": "desert wind sand blowing",
-    "electrical_hv_hum": "high voltage transformer hum",
-    "underground_cavern_rumble": "deep underground cave rumble",
-    "server_room_cooling": "server room fan hum",
-    "ocean_waves_offshore": "offshore ocean wind waves",
-    "steel_bridge_creak": "metal stress creaking low",
-    "steam_pressure_hiss": "steam pipe hiss industrial",
-    "sub_zero_ice_crack": "arctic freezing wind ice",
+AMBIENT: dict[str, list[str]] = {
+    "wind_high_altitude": ["mountain wind", "strong wind", "wind howling", "wind"],
+    "heavy_machinery_hum": ["machinery hum", "factory hum", "machine drone", "machinery"],
+    "water_turbine_roar": ["hydroelectric", "dam spillway", "waterfall roar", "water turbine"],
+    "data_beeps": ["computer beeps", "data processing", "electronic beeps", "beeps"],
+    "construction_site": ["construction site", "building site", "construction"],
+    "city_traffic": ["city traffic", "traffic ambience", "traffic"],
+    "flowing_water": ["river stream", "flowing water", "stream"],
+    "rain": ["steady rain", "rain ambience", "rain"],
+    "crowd_murmur": ["crowd murmur", "crowd walla", "crowd talking", "crowd"],
+    "industrial_metal": ["metal factory", "industrial ambience", "factory ambience", "metal clanks"],
+    "desert_wind_sand": ["desert wind", "sand wind", "dry wind"],
+    "electrical_hv_hum": ["transformer hum", "electrical hum", "power line hum", "electric hum"],
+    "underground_cavern_rumble": ["cave ambience", "underground rumble", "deep rumble", "cave"],
+    "server_room_cooling": ["server room", "computer fans", "server fan"],
+    "ocean_waves_offshore": ["ocean waves", "sea waves", "ocean"],
+    "steel_bridge_creak": ["metal creak", "metal stress", "creaking metal", "creak"],
+    "steam_pressure_hiss": ["steam hiss", "steam pipe", "steam"],
+    "sub_zero_ice_crack": ["ice cracking", "arctic wind", "blizzard", "ice"],
 }
 # Names a request may use for an older tag.
 ALIASES = {"water_turbine": "water_turbine_roar", "traffic": "city_traffic", "crowd": "crowd_murmur"}
 
 # Transition and twist hits (sfx/transitions, 0.4-3.5 s, measured by their loudest 400 ms).
-TRANSITIONS: dict[str, str] = {
-    "act_sub_drop": "cinematic sub drop boom",
-    "cinematic_braam_dark": "cinematic braam dark",
-    "whoosh_deep_air": "deep whoosh air swoosh",
-    "whoosh_metallic_fast": "metallic whoosh fast",
-    "riser_tension_3s": "tension riser short",
-    "silence_vacuum_suck": "reverse suck vacuum swell",
-    "power_down_failure": "power down failure electric",
-    "heartbeat_double_thump": "heartbeat thump double",
-    "metal_gate_slam": "metal gate slam heavy",
-    "warning_sonar_ping": "sonar ping warning",
-    "glitch_static_burst": "glitch static burst",
-    "reverse_cymbal_swell": "reverse cymbal swell",
+TRANSITIONS: dict[str, list[str]] = {
+    "act_sub_drop": ["sub drop", "sub boom", "low boom", "boom"],
+    "cinematic_braam_dark": ["braam", "cinematic brass", "trailer hit", "cinematic impact"],
+    "whoosh_deep_air": ["deep whoosh", "whoosh"],
+    "whoosh_metallic_fast": ["metallic whoosh", "fast whoosh", "swoosh"],
+    "riser_tension_3s": ["riser", "tension riser", "uplifter"],
+    "silence_vacuum_suck": ["reverse whoosh", "reverse suck", "vacuum suck", "suck"],
+    "power_down_failure": ["power down", "shutdown", "power failure"],
+    "heartbeat_double_thump": ["heartbeat", "heart beat"],
+    "metal_gate_slam": ["gate slam", "metal door slam", "slam"],
+    "warning_sonar_ping": ["sonar ping", "sonar", "ping"],
+    "glitch_static_burst": ["glitch static", "glitch", "static burst"],
+    "reverse_cymbal_swell": ["reverse cymbal", "cymbal swell", "reverse swell"],
 }
 # UI / HUD / map micro-sounds (sfx/ui, 0.1-1.5 s, measured by sample peak: too short for EBU R128).
-UI: dict[str, str] = {
-    "map_radar_sweep": "radar sweep scan",
-    "map_gps_lock_beep": "gps lock beep ui",
-    "hero_card_slide": "ui slide whoosh soft",
-    "stat_card_pop": "ui pop notification soft",
-    "lower_third_swipe": "ui swipe transition short",
-    "digital_counter_tick": "digital counter tick",
-    "blueprint_grid_draw": "digital scan draw ui",
-    "chart_bar_rise": "ui rise blip ascending",
-    "alert_red_subtle": "subtle alert beep low",
-    "camera_shutter_sat": "camera shutter click",
-    "stamp_classified_thud": "stamp thud paper",
-    "hud_type_click": "keyboard type click single",
+UI: dict[str, list[str]] = {
+    "map_radar_sweep": ["radar sweep", "radar", "scanner sweep"],
+    "map_gps_lock_beep": ["lock on beep", "target lock", "confirm beep", "beep"],
+    "hero_card_slide": ["ui slide", "interface whoosh", "swoosh"],
+    "stat_card_pop": ["ui pop", "pop", "bubble pop"],
+    "lower_third_swipe": ["swipe", "ui swoosh", "swoosh"],
+    "digital_counter_tick": ["counter tick", "digital tick", "tick"],
+    "blueprint_grid_draw": ["digital scan", "hologram", "data scan", "scan"],
+    "chart_bar_rise": ["rising blip", "ascending beep", "power up", "rise"],
+    "alert_red_subtle": ["alert beep", "warning beep", "alert"],
+    "camera_shutter_sat": ["camera shutter", "shutter"],
+    "stamp_classified_thud": ["rubber stamp", "stamp", "thud"],
+    "hud_type_click": ["keyboard click", "typewriter key", "key click", "click"],
 }
-GROUPS: dict[str, dict[str, str]] = {"ambient": AMBIENT, "transitions": TRANSITIONS, "ui": UI}
+# Words that disqualify a result for one sound (the crowd must murmur, not scream).
+AVOID: dict[str, tuple[str, ...]] = {
+    "crowd_murmur": ("scream", "screaming", "screams", "cheer", "cheering", "applause", "riot"),
+    "stat_card_pop": ("water", "balloon", "gun"),
+    "rain": ("thunder",),
+    "heartbeat_double_thump": ("music", "song"),
+    "water_turbine_roar": ("jet", "plane", "aircraft", "airplane", "flyby", "flybys", "helicopter"),
+    "steam_pressure_hiss": ("train", "locomotive", "kettle"),
+    "city_traffic": ("dog", "dogs", "barking", "siren"),
+    "silence_vacuum_suck": ("paper", "tube", "cleaner"),
+}
+GROUPS: dict[str, dict[str, list[str]]] = {"ambient": AMBIENT, "transitions": TRANSITIONS, "ui": UI}
 GROUP_DURATIONS: dict[str, tuple[float, float]] = {"ambient": (30, 180), "transitions": (0.4, 3.5), "ui": (0.1, 1.5)}
+# A second, wider search when nothing fits: a longer hit or click is cut to its group's length, a short bed looped.
+WIDE_DURATIONS: dict[str, tuple[float, float]] = {"music": (30, 600), "ambient": (15, 600), "transitions": (0.4, 8.0), "ui": (0.1, 3.0)}
+TRIM_SECONDS: dict[str, float] = {"transitions": 3.5, "ui": 1.5}
 # How each kind is measured: steady sound by integrated loudness, a hit by its loudest 400 ms, a click by its peak.
 MODES = {"music": "integrated_lufs", "ambient": "integrated_lufs", "transitions": "max_momentary_lufs", "ui": "sample_peak_dbfs"}
 VOCAL_BAND = (800.0, 4000.0)
