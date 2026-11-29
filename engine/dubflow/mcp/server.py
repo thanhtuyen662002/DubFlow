@@ -37,7 +37,10 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "write the script yourself and "
                 "save_script -> narrate -> plan_visuals -> render_rough_cut. An existing one: list_projects, then inspect_timeline_state. "
                 "Plan edits (replace_timeline_clip, apply_smart_label_overlay, adjust_pacing_and_transitions, set_framing) take effect after "
-                "render_rough_cut. Use get_frame to look at a moment, e.g. to read a foreign label before covering it.")
+                "render_rough_cut. Not limited to the planned slices: edit_scene_cuts cuts a scene freely (any number of cuts, any "
+                "length, source and start, each with its own cover), edit_timeline_cuts lays cuts along the film's time across "
+                "scenes, set_source_cover sets a source's caption band and logo boxes, reset_scene_cuts gives scenes back to the plan. "
+                "Use get_frame to look at a moment, e.g. to read a foreign label before covering it.")
 
 _PROJECT = {"type": "string", "description": "The project's run folder (…\\Phim tai lieu - <title>\\run-<id>), from list_projects; "
             "it must be in the default DubFlow Output folder or one passed to list_projects as root"}
@@ -48,6 +51,29 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
             "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": False},
             "annotations": {"readOnlyHint": read_only}}
 
+
+_BAND = {"type": ["object", "null"], "additionalProperties": False, "required": ["top", "bottom"],
+         "description": "The burned-in caption band, as fractions of the source frame's height (top above bottom); null: no band",
+         "properties": {"top": {"type": "number", "minimum": 0, "maximum": 1}, "bottom": {"type": "number", "minimum": 0, "maximum": 1}}}
+_LOGOS = {"type": "array", "maxItems": 16, "description": "Logo / watermark boxes [x, y, width, height], fractions of the source frame",
+          "items": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number", "minimum": 0, "maximum": 1}}}
+_COVER = {"type": ["object", "null"], "additionalProperties": False, "properties": {"band": _BAND, "logos": _LOGOS},
+          "description": "This cut's own cover (blurred and darkened in place), for footage whose captions or logos differ from the "
+                         "rest of its source; omit or null for the source's cover"}
+_CUT_SOURCE = {"type": "string", "description": "src_01… (inspect_timeline_state lists the sources and their durations)"}
+_CUT_START = {"type": "number", "minimum": 0, "description": "Seconds into the source where the cut's footage starts"}
+_SCENE_CUT = {"type": "object", "additionalProperties": False, "properties": {
+    "source_id": _CUT_SOURCE, "start": _CUT_START,
+    "at": {"type": "number", "minimum": 0, "description": "Film seconds where this cut starts; default right after the cut before "
+           "(the first cut always starts with the scene)"},
+    "length": {"type": "number", "minimum": 0.5, "description": "How long this cut lasts (sets where the next one starts); the last "
+               "cut runs to the end of the scene"},
+    "planned": {"type": "integer", "minimum": 0, "description": "Keep the plan's slice with this index as planned (its footage, or "
+                "the satellite map / data slide drawn there) instead of giving source_id and start"},
+    "cover": _COVER}}
+_TIMELINE_CUT = {"type": "object", "additionalProperties": False, "required": ["at", "source_id", "start"], "properties": {
+    "at": {"type": "number", "minimum": 0, "description": "Film seconds where the cut starts; it runs until the next cut's at"},
+    "source_id": _CUT_SOURCE, "start": _CUT_START, "cover": _COVER}}
 
 _SOURCE = {"type": "object", "additionalProperties": False, "required": ["video"], "properties": {
     "video": {"type": "string", "description": "Absolute path of the video (e.g. from download_video)"},
@@ -102,6 +128,30 @@ TOOLS = [
            "new_source_id": {"type": "string", "description": "src_01…"},
            "start_time": {"type": "number", "minimum": 0, "description": "Seconds into the source"}},
           ["project", "scene_id", "clip_index", "new_source_id", "start_time"]),
+    _tool("edit_scene_cuts", "Cut one or more scenes freely, not limited to the planned slices, as the editor's cut view does: any "
+          "number of cuts (each at least 0.5 s), any length, any source and start, each with its own cover if needed; a cut "
+          "may keep a planned slice (planned) such as the satellite map. The narration sets each scene's span "
+          "(inspect_timeline_state: cut_from, cut_to). Kept across a new plan while the scene's narration timing stands. "
+          "Returns each edited scene's cuts. Re-render to see it.",
+          {"project": _PROJECT, "scenes": {"type": "array", "minItems": 1, "items": {
+              "type": "object", "additionalProperties": False, "required": ["scene_id", "cuts"], "properties": {
+                  "scene_id": {"type": "string"}, "cuts": {"type": "array", "minItems": 1, "maxItems": 400, "items": _SCENE_CUT}}}}},
+          ["project", "scenes"]),
+    _tool("edit_timeline_cuts", "Lay cuts along the film's own time, across scenes, free of the planned slices and of scene "
+          "boundaries: each cut runs from its at until the next cut's, the last until until (default: the end of the film). The "
+          "span must start where a scene starts and end where one ends (cut_from / cut_to); every scene inside is replaced, and a "
+          "cut across a scene boundary keeps playing on through it. Kept across a new plan like edit_scene_cuts. Re-render to see it.",
+          {"project": _PROJECT, "cuts": {"type": "array", "minItems": 1, "maxItems": 400, "items": _TIMELINE_CUT},
+           "until": {"type": "number", "minimum": 0, "description": "Film seconds where the last cut ends: the end of a scene"}},
+          ["project", "cuts"]),
+    _tool("reset_scene_cuts", "Give scenes back to the automatic plan: forget their hand cuts (edit_scene_cuts, edit_timeline_cuts, "
+          "the editor) and replaced slices (replace_timeline_clip), then plan again.",
+          {"project": _PROJECT, "scene_ids": {"type": "array", "items": {"type": "string"}, "description": "Omit for every scene"}},
+          ["project"]),
+    _tool("set_source_cover", "Set one source's burned-in caption band and logo boxes by hand, as the editor's cover tool does; "
+          "they win over the automatic scans, are blurred and darkened in place on every cut of that source (a cut's own cover "
+          "wins), and survive a new plan. Check positions with get_frame on the source. Re-render to see it.",
+          {"project": _PROJECT, "source_id": _CUT_SOURCE, "band": _BAND, "logos": _LOGOS}, ["project", "source_id", "band"]),
     _tool("apply_smart_label_overlay", "Put an English label box (dark slate, white words) over the picture during one B-roll slice "
           "(clip_index) or the whole scene, e.g. over a Chinese label in a technical graphic. Positions are fractions of the 16:9 output "
           "frame (centre x/y, width): check them with get_frame on the rough cut. The box hugs the words (leading and trailing spaces "
@@ -327,6 +377,14 @@ class Server:
             return _text(mcp_tools.inspect(run))
         if name == "replace_timeline_clip":
             return _text(mcp_tools.replace_clip(run, args.get("scene_id"), args.get("clip_index"), args.get("new_source_id"), args.get("start_time")))
+        if name == "edit_scene_cuts":
+            return _text(mcp_tools.edit_scene_cuts(run, args.get("scenes")))
+        if name == "edit_timeline_cuts":
+            return _text(mcp_tools.edit_timeline_cuts(run, args.get("cuts"), args.get("until")))
+        if name == "reset_scene_cuts":
+            return _text(mcp_tools.reset_scene_cuts(run, args.get("scene_ids"), replan=self._replan))
+        if name == "set_source_cover":
+            return _text(mcp_tools.set_source_cover(run, args.get("source_id"), args.get("band"), args.get("logos")))
         if name == "apply_smart_label_overlay":
             return _text(mcp_tools.apply_label(run, args.get("scene_id"), args.get("text_en"), args.get("pos_x"), args.get("pos_y"),
                                                args.get("width"), args.get("clip_index")))

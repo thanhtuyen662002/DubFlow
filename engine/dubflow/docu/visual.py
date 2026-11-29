@@ -380,6 +380,20 @@ def edit_slices(run_dir: Path, request: Any) -> dict[str, Any]:
     return {"scenes": len(edited), "slices": sum(len(scene["slices"]) for scene in plan["scenes"])}
 
 
+def reset_cuts(run_dir: Path, scene_ids: list[str] | None = None) -> int:
+    """Forget hand edits (replaced slices and hand-cut scenes) of ``scene_ids`` (every scene: None), so the next plan cuts
+    them again. Returns how many scenes had one."""
+    saved = load_overrides(run_dir)
+    touched = set(saved["slices"]) | set(saved["scenes"])
+    chosen = touched if scene_ids is None else touched & set(scene_ids)
+    for scene_id in chosen:
+        saved["slices"].pop(scene_id, None)
+        saved["scenes"].pop(scene_id, None)
+    if chosen:
+        write_json(work_dir(run_dir) / OVERRIDES, saved)
+    return len(chosen)
+
+
 def load_pacing(run_dir: Path) -> dict[str, Any]:
     """Per-chapter longest slice and the Ken Burns strength, as set over MCP; defaults when absent."""
     try:
