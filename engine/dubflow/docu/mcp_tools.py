@@ -238,13 +238,30 @@ def apply_label(run: Path, scene_id: str, text: str, x: float, y: float, width: 
     labels = roughcut.load_labels(run)
     if len(labels) >= MAX_LABELS:
         raise DocuError(f"Tối đa {MAX_LABELS} nhãn mỗi dự án")
-    label = {"id": f"l{len(labels) + 1:03d}", "scene_id": scene_id, "text": words, "x": round(float(x), 4), "y": round(float(y), 4),
+    number = _last_label_number(run, labels) + 1
+    label = {"id": f"l{number:03d}", "scene_id": scene_id, "text": words, "x": round(float(x), 4), "y": round(float(y), 4),
              "w": round(float(width), 4)}
     if clip_index is not None:
         # Only while that slice is on screen: the foreign text belongs to one shot, not the whole scene.
         label["clip_index"] = clip_index
-    _publish(work_dir(run) / roughcut.LABELS, {"schema_version": 1, "labels": labels + [label]})
+    _publish(work_dir(run) / roughcut.LABELS, {"schema_version": 1, "last_id": number, "labels": labels + [label]})
     return {"label": label, "note": "Dựng lại bản nháp (render_rough_cut) để thấy nhãn"}
+
+
+_LABEL_ID = re.compile(r"l(\d{1,9})")
+
+
+def _last_label_number(run: Path, labels: list[dict[str, Any]]) -> int:
+    """The highest label number ever given in this project: a removed label's id is never handed out again.
+
+    Ids used to be the label count plus one, so after a removal the next label took an id still in use and
+    ``remove_label`` then dropped both. Files from before the counter have only their labels' ids to go by.
+    """
+    saved = _json(work_dir(run) / roughcut.LABELS)
+    last = saved.get("last_id") if isinstance(saved, dict) else None
+    numbers = [int(match.group(1)) for label in labels
+               if isinstance(label.get("id"), str) and (match := _LABEL_ID.fullmatch(label["id"]))]
+    return max([last if type(last) is int and last >= 0 else 0, *numbers])
 
 
 def remove_label(run: Path, label_id: str) -> dict[str, Any]:
@@ -252,7 +269,7 @@ def remove_label(run: Path, label_id: str) -> dict[str, Any]:
     kept = [label for label in labels if label.get("id") != label_id]
     if len(kept) == len(labels):
         raise DocuError(f"Không có nhãn {label_id}")
-    _publish(work_dir(run) / roughcut.LABELS, {"schema_version": 1, "labels": kept})
+    _publish(work_dir(run) / roughcut.LABELS, {"schema_version": 1, "last_id": _last_label_number(run, labels), "labels": kept})
     return {"removed": label_id}
 
 

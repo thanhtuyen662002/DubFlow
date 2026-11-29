@@ -138,7 +138,13 @@ def create_project(*, title: str, topic: str, target_minutes: int, framing: str,
         from engine.dubflow.product.job import probe_duration_ms
         probe = lambda video: probe_duration_ms(ffprobe, video)  # noqa: E731
     summary = context.build_all(run, spec, probe)
-    return {"project": str(run), "sources": summary}
+    result: dict[str, Any] = {"project": str(run), "sources": summary}
+    silent = [item["id"] for item in summary if not item["speech"]]
+    if silent:
+        # Drone, stock and timelapse clips are pictures only: they join the B-roll pool, with no lines to cite or numbers to vouch for.
+        result["notes"] = [f"{', '.join(silent)}: không nghe thấy lời nói (B-roll chỉ có nhạc/tiếng nền); vẫn dùng làm hình, "
+                           "nhưng không có câu nguồn nào để trích hay để xác nhận số liệu"]
+    return result
 
 
 def _lines(contexts: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
@@ -164,7 +170,8 @@ def script_brief(run: Path) -> dict[str, Any]:
     return {"project": {"title": spec.title, "topic": spec.topic, "target_minutes": spec.target_minutes}, "rules": RULES,
             "story_rules": list(STORY_RULES), "chapters": chapters, "moods": list(script.MOODS), "ambient_sfx_tags": list(script.SFX_TAGS),
             "graphic_types": ["METRIC_CALLOUT", "LOWER_THIRD"],
-            "sources": [{"source_id": item.id, "title": item.title, "duration": contexts[item.id].get("duration")} for item in spec.sources],
+            "sources": [{"source_id": item.id, "title": item.title, "duration": contexts[item.id].get("duration"),
+                         "speech": bool(contexts[item.id].get("segments"))} for item in spec.sources],
             "source_lines": "\n".join(lines), "quantity_facts": "\n".join(facts) or "(none found)",
             "format": {"project_title": "string", "target_Coordinates_3D": "{lat, lng, location_name} of the exact site (the building or plant itself, 4 decimal places, not the city centre) or null",
                        "chapters": "[{chapter_type, recommended_bgm_mood, scenes: [{narration_text, matched_source_refs, visual_search_tags, "

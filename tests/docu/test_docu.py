@@ -141,11 +141,25 @@ class ContextTests(unittest.TestCase):
             context.parse_transcript({"cues": "x"})
         self.assertEqual(context._decode("坝高".encode("gb18030")), "坝高")
 
+    def test_only_a_speechless_recognition_may_have_no_lines(self):
+        with TemporaryDirectory() as temp:
+            silent = Path(temp) / "transcript.json"
+            silent.write_text(json.dumps({"schema_version": 1, "speech": False, "cues": []}), encoding="utf-8")
+            self.assertEqual(context.read_lines(silent), [])
+            # An empty or unreadable file the user gave is still a mistake, not B-roll.
+            for name, body in (("empty.json", json.dumps({"cues": []})), ("blank.json", json.dumps({"speech": False, "cues": [
+                    {"start_ms": 0, "end_ms": 900, "source_text": " "}]})), ("empty.srt", "\n\n"), ("garbled.srt", "not subtitles")):
+                path = Path(temp) / name
+                path.write_text(body, encoding="utf-8")
+                with self.subTest(name), self.assertRaises(DocuError):
+                    context.read_lines(path)
+
     def test_build_writes_contexts(self):
         with TemporaryDirectory() as temp:
             run = make_run(Path(temp))
             summary = context.build_all(run, load_spec(spec_path(run)), lambda path: 20_000 if path.name == "a.mp4" else 9_000)
-            self.assertEqual(summary, [{"id": "src_01", "duration": 20.0, "segments": 2}, {"id": "src_02", "duration": 9.0, "segments": 1}])
+            self.assertEqual(summary, [{"id": "src_01", "duration": 20.0, "segments": 2, "speech": True},
+                                       {"id": "src_02", "duration": 9.0, "segments": 1, "speech": True}])
             first = json.loads((run / ".dubflow-work/sources/src_01/source_context.json").read_text(encoding="utf-8"))
             self.assertEqual(first["segments"][0]["seg_id"], "src_01_seg_001")
             self.assertEqual(first["segments"][0]["extracted_keywords"], ["800万立方米", "340亿元", "289米", "3000名", "2021年"])

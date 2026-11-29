@@ -83,6 +83,30 @@ class ToolTests(unittest.TestCase):
         with self.assertRaises(DocuError):
             mcp_tools.remove_label(self.run, "l001")
 
+    def test_label_ids_are_never_reused(self):
+        # 2026-11-29: ids were the label count plus one, so after a removal two labels shared l003 (and l005)
+        # and remove_label dropped both.
+        def add(text):
+            return mcp_tools.apply_label(self.run, "sc_001", text, 0.5, 0.5, 0.3)["label"]["id"]
+        self.assertEqual([add(text) for text in "ABCDE"], ["l001", "l002", "l003", "l004", "l005"])
+        mcp_tools.remove_label(self.run, "l003")
+        self.assertEqual(add("F"), "l006")
+        mcp_tools.remove_label(self.run, "l006")
+        self.assertEqual(add("G"), "l007", "the last label's id is not handed out again either")
+        labels = roughcut.load_labels(self.run)
+        self.assertEqual([(label["id"], label["text"]) for label in labels],
+                         [("l001", "A"), ("l002", "B"), ("l004", "D"), ("l005", "E"), ("l007", "G")])
+        mcp_tools.remove_label(self.run, "l005")
+        self.assertEqual([label["text"] for label in roughcut.load_labels(self.run)], ["A", "B", "D", "G"])
+        # A labels.json from before the counter is numbered after its highest id.
+        old = [{"id": "l002", "scene_id": "sc_001", "text": "x", "x": 0.5, "y": 0.5, "w": 0.3},
+               {"id": "l009", "scene_id": "sc_001", "text": "y", "x": 0.5, "y": 0.5, "w": 0.3},
+               {"id": "custom", "scene_id": "sc_001", "text": "z", "x": 0.5, "y": 0.5, "w": 0.3}]
+        for saved in ({"schema_version": 1, "labels": old}, {"schema_version": 1, "last_id": "7", "labels": old}):
+            with self.subTest(saved.get("last_id")):
+                write_json(work_dir(self.run) / roughcut.LABELS, saved)
+                self.assertEqual(add("w"), "l010")
+
     def test_hand_picked_slices_survive_a_new_plan(self):
         mcp_tools.replace_clip(self.run, "sc_001", 1, "src_01", 12.0)
         plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
