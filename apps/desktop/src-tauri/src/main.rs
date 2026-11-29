@@ -745,7 +745,7 @@ fn start_job(job_id: String, source_path: String, output_dir: Option<String>, en
         }
     }
     let job_key = write_translation_settings_with(&output, ai_translation.as_ref(), sensitive_words.as_ref(), title.as_deref(), glossary.as_ref())?;
-    // A Vibi.pro voice for the dubbing (#632); its key goes through the environment like the AI key.
+    // A Vibi.pro or ElevenLabs voice for the dubbing (#632); its key goes through the environment like the AI key.
     let voice_key = vibi::write_cloud_voice(&output, cloud_voice.as_ref().filter(|_| selected_voice.is_some()))?;
     // Tối ưu hậu kỳ tự động (ADR-0055): a level writes mastering.json, off removes it (off renders as before).
     mastering::write_dubbing_options(&output, mastering.as_deref())?;
@@ -756,8 +756,8 @@ fn start_job(job_id: String, source_path: String, output_dir: Option<String>, en
         // The worker reads it once and removes it from its environment.
         command.env(ai_keys::JOB_KEY_ENV, key);
     }
-    if let Some(key) = voice_key {
-        command.env(vibi::KEY_ENV, key);
+    if let Some((name, key)) = voice_key {
+        command.env(name, key);
     }
     let mut args = vec![
         "run".to_owned(), "--root".to_owned(), root.to_string_lossy().into_owned(), "--job-id".to_owned(), job_id.clone(),

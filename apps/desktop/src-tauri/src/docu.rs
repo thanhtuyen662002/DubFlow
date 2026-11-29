@@ -411,7 +411,7 @@ fn spawn_job(dir: &Path, job: &Job, args: Vec<OsString>) -> Result<(), String> {
     spawn_job_with(dir, job, args, None)
 }
 
-/// `spawn_job` with one secret for the engine's environment (the Vibi.pro key, #632).
+/// `spawn_job` with one secret for the engine's environment (the Vibi.pro or ElevenLabs key, #632).
 fn spawn_job_with(dir: &Path, job: &Job, args: Vec<OsString>, secret: Option<(&str, String)>) -> Result<(), String> {
     let root = version_root()?;
     let work = dir.join(job.work);
@@ -455,13 +455,13 @@ fn cancel_job(dir: &str, job: &Job) -> Result<(), String> {
 pub fn docu_narrate(dir: String, voice: String, speed: f64, vibi: Option<Value>) -> Result<(), String> {
     let dir = docu_dir(&dir)?;
     let root = version_root()?;
-    // A Vibi.pro voice (#632): its own settings, the key through the environment.
+    // A Vibi.pro or ElevenLabs voice (#632): its own settings, its service's key through the environment.
     if let Some(settings) = vibi.filter(|value| !value.is_null()) {
         if !dir.join("documentary_script.json").is_file() { return Err(fail("Hãy viết và lưu kịch bản trước khi tạo lời đọc")); }
-        let (extra, key) = crate::vibi::narration_settings(&dir.join(NARRATION_JOB.work), &settings)?;
+        let (extra, secret) = crate::vibi::narration_settings(&dir.join(NARRATION_JOB.work), &settings)?;
         let mut args = narration_args(&dir, &root, &control_root()?.join("models"), "vibi", 1.0);
         args.extend(extra);
-        return spawn_job_with(&dir, &NARRATION_JOB, args, Some((crate::vibi::KEY_ENV, key)));
+        return spawn_job_with(&dir, &NARRATION_JOB, args, Some(secret));
     }
     let known = voice_profile(&root)?["voices"].as_array().into_iter().flatten().any(|item| item["voice_id"] == voice.as_str());
     if !known { return Err(fail("Giọng đọc tiếng Anh đã chọn không có trong phiên bản này")); }

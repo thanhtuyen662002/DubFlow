@@ -18,6 +18,11 @@ Everything here sits behind the adapter boundary:
 * ``python -B -m engine.dubflow.tts.vibi``: the desktop's calls (check the key,
   list voices and models, fetch a preview, make a sample). One JSON request on
   stdin, the key in ``DUBFLOW_VIBI_KEY``, one ASCII JSON line on stdout.
+
+The same voices can also come straight from ElevenLabs with the user's own
+ElevenLabs key (``elevenlabs.py``): ``VoiceSettings.service`` says which, and
+``client_for`` picks the client. Each service has its own key and environment
+variable (``KEY_ENVS``); a key only ever goes to its own service.
 """
 from __future__ import annotations
 
@@ -41,6 +46,9 @@ import urllib.request
 BASE_URL = "https://api.vibi.pro"
 KEY_PAGE = "https://vibi.pro/docs"
 KEY_ENV = "DUBFLOW_VIBI_KEY"
+# Where the speech comes from: Vibi.pro, or ElevenLabs itself with the user's ElevenLabs key.
+SERVICES = ("vibi", "elevenlabs")
+KEY_ENVS = {"vibi": KEY_ENV, "elevenlabs": "DUBFLOW_ELEVENLABS_KEY"}
 SAMPLE_RATE = 48_000
 PROVIDERS = ("elevenlabs", "minimax")
 # Where a provider's voices come from: the ElevenLabs shared library and its
@@ -121,6 +129,9 @@ class VoiceSettings:
     speed: float = 1.0
     pitch: int = 0
     vol: float = 1.0
+    service: str = "vibi"
+    # A shared-library voice's owner (ElevenLabs itself only): lets the voice be added to the account when needed.
+    owner_id: str = ""
 
     @classmethod
     def from_mapping(cls, value: Any) -> "VoiceSettings":
@@ -129,6 +140,12 @@ class VoiceSettings:
         provider = value.get("provider", "elevenlabs")
         if provider not in PROVIDERS:
             raise VibiError("SETTINGS_INVALID", "Nhà cung cấp giọng phải là ElevenLabs hoặc MiniMax")
+        service = value.get("service") or "vibi"
+        if service not in SERVICES or (service == "elevenlabs" and provider != "elevenlabs"):
+            raise VibiError("SETTINGS_INVALID", "Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs")
+        owner = value.get("owner_id") or ""
+        if service != "elevenlabs" or type(owner) is not str or not re.fullmatch(r"[A-Za-z0-9]{1,128}", owner):
+            owner = ""
         voice_id = _word(value.get("voice_id"), "Mã giọng", 128)
         model_id = _word(value.get("model_id") or FALLBACK_MODELS[provider][0]["model_id"], "Model", 80)
         language = _word(value.get("language_code") or ("en" if provider == "elevenlabs" else "English"), "Ngôn ngữ", 60)
@@ -148,7 +165,7 @@ class VoiceSettings:
                    _number(value.get("stability"), "Stability", 0.0, 1.0, 0.5),
                    _number(value.get("similarity_boost"), "Similarity", 0.0, 1.0, 0.75),
                    _number(value.get("style"), "Style", 0.0, 1.0, 0.0),
-                   boost, speed, int(pitch), _number(value.get("vol"), "Âm lượng", 0.01, 10.0, 1.0))
+                   boost, speed, int(pitch), _number(value.get("vol"), "Âm lượng", 0.01, 10.0, 1.0), service, owner)
 
     def voice_settings(self) -> dict[str, Any]:
         if self.provider == "minimax":
@@ -162,17 +179,24 @@ class VoiceSettings:
 
     def to_dict(self) -> dict[str, Any]:
         return {"provider": self.provider, "voice_id": self.voice_id, "voice_name": self.voice_name, "model_id": self.model_id,
-                "language_code": self.language_code, **self.voice_settings()}
+                "language_code": self.language_code, **self.voice_settings(),
+                **({"service": self.service} if self.service != "vibi" else {}), **({"owner_id": self.owner_id} if self.owner_id else {})}
 
     def identity(self) -> str:
-        """What the audio depends on (not the display name)."""
+        """What the audio depends on (not the display name). A Vibi voice keeps the identity it always had."""
         value = {"provider": self.provider, "voice_id": self.voice_id, "model_id": self.model_id,
-                 "language_code": self.language_code, "voice_settings": self.voice_settings()}
+                 "language_code": self.language_code, "voice_settings": self.voice_settings(),
+                 **({"service": self.service} if self.service != "vibi" else {})}
         return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     def label(self) -> str:
         provider = "ElevenLabs" if self.provider == "elevenlabs" else "MiniMax"
+        if self.service == "elevenlabs":
+            provider = "ElevenLabs, khóa riêng"
         return f"{self.voice_name or self.voice_id} ({provider})"
+
+    def service_name(self) -> str:
+        return "ElevenLabs" if self.service == "elevenlabs" else "Vibi.pro"
 
 
 def _http_error(status: int, body: bytes) -> VibiError:
@@ -409,6 +433,22 @@ def _minimax_clone(item: Mapping[str, Any]) -> dict[str, Any]:
             "image_url": _https(item.get("cover_url")), "tags": ["Nhân bản"], "popularity": None}
 
 
+def client_for(service: str, key: str, **options: Any) -> Any:
+    """The client of ``service``: ``VibiClient`` or ``ElevenLabsClient`` (the same calls)."""
+    if service == "elevenlabs":
+        from .elevenlabs import ElevenLabsClient
+        return ElevenLabsClient(key, **options)
+    if service != "vibi":
+        raise VibiError("SETTINGS_INVALID", "Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs")
+    return VibiClient(key, **options)
+
+
+def take_keys(environ: Any = None) -> dict[str, str]:
+    """Every voice key the desktop handed this process, removed from its environment."""
+    environ = os.environ if environ is None else environ
+    return {service: (environ.pop(name, "") or "") for service, name in KEY_ENVS.items()}
+
+
 # -- audio ---------------------------------------------------------------------------
 
 def decode(ffmpeg: Path | str, encoded: bytes, *, rate: int = SAMPLE_RATE, tempo: float = 1.0) -> array:
@@ -479,7 +519,7 @@ class VibiSpeaker:
     def __init__(self, settings: VoiceSettings, key: str, ffmpeg: Path | str, *, cache_root: Path | str | None = None,
                  client: VibiClient | None = None, cancelled: Callable[[], bool] | None = None) -> None:
         self.settings = settings
-        self.client = client or VibiClient(key)
+        self.client = client or client_for(settings.service, key)
         self.ffmpeg = ffmpeg
         self.cache = AudioCache(cache_root or default_cache_root())
         self.cancelled = cancelled
@@ -521,13 +561,17 @@ def dubbing_engine(settings: VoiceSettings, key: str, ffmpeg: Path | str, *, cac
     root = Path(cache_root or default_cache_root())
     # The voice describes the producer of the audio; the user's own account pays
     # for it. ``vibi-<hash>`` keeps every setting in checkpoint/cache identities.
-    pack = VieNeuVoicePack(root, SAMPLE_RATE, 1, "sha256:" + identity, "sha256:" + identity, "vibi-pro-user-account",
-                           f"vibi-{identity[:16]}", "1", f"vibi-{settings.provider}-{settings.model_id}"[:200], settings.provider,
+    if settings.service == "elevenlabs":
+        account, prefix = "elevenlabs-user-account", "elevenlabs-direct"
+    else:
+        account, prefix = "vibi-pro-user-account", "vibi"
+    pack = VieNeuVoicePack(root, SAMPLE_RATE, 1, "sha256:" + identity, "sha256:" + identity, account,
+                           f"{prefix}-{identity[:16]}", "1", f"{prefix}-{settings.provider}-{settings.model_id}"[:200], settings.provider,
                            voice_name=settings.voice_id)
     voice = VoiceProfile(voice_id=pack.voice_id, voice_version="1", language="vi", display_name=settings.label()[:200],
                          model_id=pack.model_id, model_version=settings.provider, model_hash=pack.model_hash,
                          manifest_hash=pack.manifest_hash, license_id=pack.license_id, default=True)
-    speech = _VibiSpeech(client or VibiClient(key), settings, AudioCache(root), ffmpeg)
+    speech = _VibiSpeech(client or client_for(settings.service, key), settings, AudioCache(root), ffmpeg)
 
     class VibiDubbingEngine(VieNeuVietnameseTtsEngine):
         def __init__(self) -> None:
@@ -565,11 +609,24 @@ SAMPLE_TEXT = {
 }
 
 
-def handle(request: Mapping[str, Any], key: str, *, client: VibiClient | None = None, ffmpeg: Path | str | None = None) -> dict[str, Any]:
+def request_service(request: Mapping[str, Any]) -> str:
+    """The service a desktop request is for: a sample's own voice, else ``service`` (Vibi.pro when absent)."""
+    if request.get("action") == "sample" and isinstance(request.get("settings"), Mapping):
+        service = request["settings"].get("service") or "vibi"
+    else:
+        service = request.get("service") or "vibi"
+    if service not in SERVICES:
+        raise VibiError("REQUEST", "Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs")
+    return service
+
+
+def handle(request: Mapping[str, Any], key: str, *, client: Any = None, ffmpeg: Path | str | None = None) -> dict[str, Any]:
     action = request.get("action")
     if action == "presets":
-        return {"ok": True, "presets": {"mega_projects": MEGA_PROJECTS}, "models": FALLBACK_MODELS, "key_page": KEY_PAGE}
-    client = client or VibiClient(key)
+        from .elevenlabs import KEY_PAGE as ELEVENLABS_KEY_PAGE
+        return {"ok": True, "presets": {"mega_projects": MEGA_PROJECTS}, "models": FALLBACK_MODELS, "key_page": KEY_PAGE,
+                "key_pages": {"vibi": KEY_PAGE, "elevenlabs": ELEVENLABS_KEY_PAGE}}
+    client = client or client_for(request_service(request), key)
     if action == "me":
         return {"ok": True, **client.me()}
     if action == "models":
@@ -603,7 +660,7 @@ def handle(request: Mapping[str, Any], key: str, *, client: VibiClient | None = 
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    key = os.environ.pop(KEY_ENV, "")
+    keys = take_keys()
     try:
         raw = sys.stdin.buffer.read(1024 * 1024 + 1)
         if len(raw) > 1024 * 1024:
@@ -611,7 +668,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         request = json.loads(raw.decode("utf-8") or "{}")
         if not isinstance(request, dict):
             raise VibiError("REQUEST", "Yêu cầu Vibi không hợp lệ")
-        result = handle(request, key)
+        result = handle(request, "" if request.get("action") == "presets" else keys[request_service(request)])
     except VibiError as error:
         result = {"ok": False, "code": error.code, "message": error.message}
     except (ValueError, OSError) as error:
@@ -621,4 +678,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # Run as the package module, so VibiError is the one elevenlabs.py raises (not a second copy in __main__).
+    from engine.dubflow.tts import vibi as _module
+    sys.exit(_module.main())

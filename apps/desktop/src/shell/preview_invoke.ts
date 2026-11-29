@@ -775,12 +775,16 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
     case "ai_key_set": previewKeys.set(String(args.provider), String(args.key).trim()); return `…${String(args.key).trim().slice(-4)}` as T;
     case "ai_key_delete": previewKeys.delete(String(args.provider)); return null as T;
     case "ai_key_page": return null as T;
-    // Vibi.pro (#632): a few voices per page, the models and a balance; previews play the sample tone.
+    // Vibi.pro (#632) and ElevenLabs with its own key: a few voices per page, the models and a balance; previews play the sample tone.
     case "vibi_call": {
       const request = (args.request ?? {}) as Record<string, unknown>;
-      if (request.action !== "presets" && !previewKeys.get("vibi") && !args.key) throw new Error("Chưa có khóa Vibi.pro; hãy dán khóa trong Cài đặt › Giọng đọc Vibi.pro");
+      const direct = request.service === "elevenlabs";
+      if (request.action !== "presets" && !previewKeys.get(direct ? "elevenlabs" : "vibi") && !args.key) {
+        throw new Error(direct ? "Chưa có khóa ElevenLabs; hãy dán khóa trong Cài đặt › Giọng đọc" : "Chưa có khóa Vibi.pro; hãy dán khóa trong Cài đặt › Giọng đọc Vibi.pro");
+      }
       await new Promise((resolve) => setTimeout(resolve, 250));
-      if (request.action === "me") return { ok: true, email: "oscar@example.com", name: "Oscar", credit_balance: 182500 } as T;
+      if (request.action === "me") return (direct ? { ok: true, email: "", name: "creator", credit_balance: 88000 }
+        : { ok: true, email: "oscar@example.com", name: "Oscar", credit_balance: 182500 }) as T;
       if (request.action === "models") return { ok: true, models: request.provider === "minimax"
         ? [{ model_id: "speech-2.8-hd", name: "Speech 2.8 HD", description: "Chất lượng cao nhất" }, { model_id: "speech-2.8-turbo", name: "Speech 2.8 Turbo", description: "Nhanh, tiết kiệm" }]
         : [{ model_id: "eleven_multilingual_v2", name: "Eleven Multilingual v2", description: "Giọng tự nhiên nhất", can_use_style: true, can_use_speaker_boost: true },
@@ -795,7 +799,9 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
         name: page ? `${name} ${page + 1}` : name, gender: index % 3 === 2 ? "female" : "male", age: ["middle aged", "young", "old"][index % 3],
         accent: ["american", "british", "australian"][index % 3], language: "en", languages: index % 2 ? ["en"] : ["en", "vi"],
         description: index % 2 ? "Giọng trầm, chắc, hợp thuyết minh tài liệu" : "Ấm, rõ, kể chuyện cuốn hút",
-        preview_url: `https://storage.example/${index}.mp3`, image_url: "", tags: minimax ? ["Narration", "English"] : ["deep", "narrative story"], popularity: 1000 - index }))
+        preview_url: `https://storage.example/${index}.mp3`, image_url: "", tags: minimax ? ["Narration", "English"] : ["deep", "narrative story"], popularity: 1000 - index,
+        ...(direct && request.source === "shared" ? { owner_id: `owner${index}` } : {}) }))
+        .slice(0, direct && request.source === "mine" ? 3 : undefined)
         .filter((voice) => (!filters.search || voice.name.toLowerCase().includes(filters.search.toLowerCase()))
           && (!filters.gender || voice.gender === filters.gender.toLowerCase()));
       return { ok: true, voices: all, has_more: page < 2, total: minimax ? 312 : null } as T;

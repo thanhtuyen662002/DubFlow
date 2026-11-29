@@ -1315,17 +1315,19 @@ def _translation_settings(config: WorkerConfig, warnings: list[str]) -> Translat
 
 
 CLOUD_VOICE_FILE = "cloud_voice.json"
-# The desktop puts the user's saved Vibi.pro key here for this job only (#632).
+# The desktop puts the user's saved Vibi.pro key here for this job only (#632),
+# or the ElevenLabs key when the voice comes straight from ElevenLabs.
 VIBI_KEY_ENV = "DUBFLOW_VIBI_KEY"
+ELEVENLABS_KEY_ENV = "DUBFLOW_ELEVENLABS_KEY"
 
 
 def _cloud_voice(config: Any, warnings: list[str]) -> tuple[Any, str] | None:
-    """cloud_voice.json beside the outputs: a Vibi.pro voice chosen for the dubbing, and its key.
+    """cloud_voice.json beside the outputs: a Vibi.pro or ElevenLabs voice chosen for the dubbing, and its key.
 
     A missing key, a refused key or an empty balance never fails the job: it
     keeps the built-in Vietnamese voice and says why.
     """
-    key = os.environ.pop(VIBI_KEY_ENV, "") or ""
+    keys = {"vibi": os.environ.pop(VIBI_KEY_ENV, "") or "", "elevenlabs": os.environ.pop(ELEVENLABS_KEY_ENV, "") or ""}
     path = Path(config.output_dir) / CLOUD_VOICE_FILE
     if not getattr(config, "enable_dubbing", False) or not path.is_file():
         return None
@@ -1337,10 +1339,11 @@ def _cloud_voice(config: Any, warnings: list[str]) -> tuple[Any, str] | None:
         if not isinstance(document, dict) or document.get("schema_version") != 1:
             raise ValueError("schema_version 1 is required")
         settings = vibi.VoiceSettings.from_mapping(document.get("vibi"))
-        account = vibi.VibiClient(key).me()
+        key = keys[settings.service]
+        account = vibi.client_for(settings.service, key).me()
         balance = account.get("credit_balance")
         if isinstance(balance, (int, float)) and balance <= 0:
-            raise vibi.VibiError("NO_CREDITS", "Tài khoản Vibi.pro đã hết credit")
+            raise vibi.VibiError("NO_CREDITS", f"Tài khoản {settings.service_name()} đã hết credit")
     except (OSError, ValueError) as error:
         warnings.append(f"CLOUD_VOICE_SKIPPED: {path.name}: {str(error)[:200]} Lồng tiếng dùng giọng có sẵn.")
         return None
@@ -2512,7 +2515,7 @@ def _run_local_file(config: WorkerConfig, emitter: _Emitter, export_dir: Path) -
             selected_voice = getattr(config, "tts_voice_id", None)
             cloud = _cloud_voice(config, warnings)
             if cloud is not None:
-                voice_by_cue = None  # One Vibi voice speaks the whole video.
+                voice_by_cue = None  # One Vibi.pro or ElevenLabs voice speaks the whole video.
             def dub(cue_voices):
                 nonlocal cloud
                 nonlocal background_path, background_summary
@@ -2553,7 +2556,7 @@ def _run_local_file(config: WorkerConfig, emitter: _Emitter, export_dir: Path) -
                     )
                 except B2AudioError as error:
                     if cloud is not None:
-                        warnings.append(f"CLOUD_VOICE_SKIPPED: giọng Vibi.pro lỗi ({error.code}: {error.condition[:200]}). Lồng tiếng dùng giọng có sẵn.")
+                        warnings.append(f"CLOUD_VOICE_SKIPPED: giọng {cloud[0].service_name()} lỗi ({error.code}: {error.condition[:200]}). Lồng tiếng dùng giọng có sẵn.")
                         cloud = None
                         return dub(cue_voices)  # One changed-condition retry with the built-in voice.
                     if background_path is None or error.code != "SEPARATION_BED_FAILED":

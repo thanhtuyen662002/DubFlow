@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  MEGA_PROJECTS, MEGA_RANGES, defaultSettings, dubbingVoice, loadChoice, normalizeSettings, parseVoicePage, saveChoice, settingsAdvice,
-  settingsFor, settingsSummary, voiceTraits, withMegaProjects,
+  MEGA_PROJECTS, MEGA_RANGES, SERVICE_SOURCES, defaultSettings, dubbingVoice, loadChoice, normalizeSettings, parseVoicePage, saveChoice,
+  serviceOf, settingsAdvice, settingsFor, settingsSummary, sourceInfo, vietnameseAdvice, voiceTraits, withMegaProjects,
 } from "../src/features/vibi/model.ts";
 
 // Oscar's Mega Projects recipe is the ElevenLabs default and sits inside its own ranges.
@@ -64,4 +64,38 @@ assert.equal(voiceTraits(page.voices[0]), "Nam · trung niên · american · ti�
 // The host and engine agree on the preset (engine/dubflow/tts/vibi.py).
 const engine = readFileSync(new URL("../../../engine/dubflow/tts/vibi.py", import.meta.url), "utf8");
 assert.ok(engine.includes(`"model_id": "${MEGA_PROJECTS.model_id}", "stability": ${MEGA_PROJECTS.stability}, "similarity_boost": ${MEGA_PROJECTS.similarity_boost}`));
+
+// ElevenLabs with the user's own ElevenLabs key: the service travels with the voice; a Vibi voice is sent as it always was.
+const direct = defaultSettings("elevenlabs", { voice_id: "VR6AewLTigWG4xSOukaG", name: "Arnold", preview_url: "https://x/a.mp3", owner_id: "ab12cd34" }, "elevenlabs");
+assert.deepEqual([direct.service, direct.owner_id, direct.model_id], ["elevenlabs", "ab12cd34", "eleven_turbo_v2_5"]);
+assert.equal("service" in fresh, false, "a Vibi voice has no service field");
+assert.deepEqual(Object.keys(settingsFor(fresh, "dubbing")).filter((key) => key === "service" || key === "owner_id"), []);
+const sent = settingsFor(direct, "dubbing");
+assert.deepEqual([sent.service, sent.owner_id, sent.language_code], ["elevenlabs", "ab12cd34", "vi"]);
+assert.equal(normalizeSettings({ ...direct }).service, "elevenlabs");
+assert.equal(normalizeSettings({ ...fresh, service: "vibi" }).service, undefined);
+for (const bad of [{ service: "elevenlabs", provider: "minimax", voice_id: "a" }, { ...direct, service: "openai" }]) assert.equal(normalizeSettings(bad), null);
+assert.equal(normalizeSettings({ ...direct, owner_id: "../x" }).owner_id, undefined);
+assert.equal(normalizeSettings({ ...fresh, owner_id: "ab12cd34" }).owner_id, undefined, "owners are ElevenLabs' own");
+assert.equal(defaultSettings("minimax", undefined, "elevenlabs").service, undefined, "MiniMax only comes through Vibi.pro");
+assert.equal(settingsSummary(direct), "Arnold · ElevenLabs (khóa riêng) Turbo v2.5 · ổn định 45 % · rõ 78 % · kịch tính 15 %");
+assert.deepEqual([serviceOf(direct), serviceOf(fresh), serviceOf(null)], ["elevenlabs", "vibi", "vibi"]);
+assert.deepEqual(Object.keys(SERVICE_SOURCES.elevenlabs), ["shared", "default", "mine"]);
+assert.equal(sourceInfo("elevenlabs", "system").label, "Thư viện", "a source another service lacks falls back to the first");
+assert.equal(sourceInfo("vibi", "cloned").provider, "minimax");
+assert.ok(vietnameseAdvice({ ...direct, model_id: "eleven_multilingual_v2" }, "dubbing").includes("không có tiếng Việt"));
+assert.equal(vietnameseAdvice({ ...direct, model_id: "eleven_multilingual_v2" }, "documentary"), null);
+assert.equal(vietnameseAdvice(direct, "dubbing"), null);
+saveChoice({ settings: direct, use: { dubbing: true, documentary: false } }, storage);
+assert.equal(loadChoice(storage).settings.service, "elevenlabs");
+assert.equal(dubbingVoice(loadChoice(storage), true).service, "elevenlabs");
+const owned = parseVoicePage({ voices: [{ voice_id: "a", owner_id: "ab12" }, { voice_id: "b", owner_id: "../x" }] });
+assert.equal(owned.voices[0].owner_id, "ab12");
+assert.equal("owner_id" in owned.voices[1], false);
+// The host, the engine and the dubbing worker carry the ElevenLabs key in one variable of its own.
+const host = readFileSync(new URL("../src-tauri/src/vibi.rs", import.meta.url), "utf8");
+const worker = readFileSync(new URL("../../../engine/dubflow/worker/production_job.py", import.meta.url), "utf8");
+assert.ok(engine.includes(`"elevenlabs": "DUBFLOW_ELEVENLABS_KEY"`));
+assert.ok(host.includes(`ELEVENLABS_KEY_ENV: &str = "DUBFLOW_ELEVENLABS_KEY"`));
+assert.ok(worker.includes(`ELEVENLABS_KEY_ENV = "DUBFLOW_ELEVENLABS_KEY"`));
 console.log("vibi tests passed");

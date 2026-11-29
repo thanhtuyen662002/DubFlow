@@ -1,10 +1,14 @@
-//! Vibi.pro voices (ElevenLabs, MiniMax) with the user's own key (#632).
+//! Vibi.pro voices (ElevenLabs, MiniMax) with the user's own key (#632), and
+//! ElevenLabs voices read straight from ElevenLabs with the user's own
+//! ElevenLabs key: a voice's `service` says which (`vibi` when absent).
 //!
-//! The key is saved like the AI keys (Windows Credential Manager, `vibi`) and
-//! reaches `python -m engine.dubflow.tts.vibi`, the narration and the dubbing
-//! worker only through `DUBFLOW_VIBI_KEY` in their environment, never a file
-//! or a command line. The webview never calls Vibi itself: every request,
-//! preview and sample goes through the host, so its network policy stays closed.
+//! Each key is saved like the AI keys (Windows Credential Manager, `vibi` or
+//! `elevenlabs`) and reaches `python -m engine.dubflow.tts.vibi`, the narration
+//! and the dubbing worker only through its own variable (`DUBFLOW_VIBI_KEY`,
+//! `DUBFLOW_ELEVENLABS_KEY`) in their environment, never a file or a command
+//! line, and only for a voice of its own service. The webview never calls Vibi
+//! or ElevenLabs itself: every request, preview and sample goes through the
+//! host, so its network policy stays closed.
 
 use std::ffi::OsString;
 use std::fs;
@@ -21,30 +25,54 @@ use crate::{ai_keys, control_root, display_path, fail, sfx, version_root};
 
 /// The environment variable the engine reads (and removes) for the Vibi key.
 pub(crate) const KEY_ENV: &str = "DUBFLOW_VIBI_KEY";
+/// The same for the ElevenLabs key.
+pub(crate) const ELEVENLABS_KEY_ENV: &str = "DUBFLOW_ELEVENLABS_KEY";
+/// Where a voice is read: Vibi.pro, or ElevenLabs itself.
+const SERVICES: [&str; 2] = ["vibi", "elevenlabs"];
+/// A key and the variable that carries it to the engine.
+pub(crate) type Secret = (&'static str, String);
 /// Beside a job's outputs: the Vibi voice chosen for its dubbing (no key).
 pub(crate) const CLOUD_VOICE_FILE: &str = "cloud_voice.json";
 const MAX_SETTINGS_BYTES: usize = 4 * 1024;
 const PROVIDERS: [&str; 2] = ["elevenlabs", "minimax"];
 
-/// The saved key, or a plain message pointing at Cài đặt.
-pub(crate) fn saved_key() -> Result<String, String> {
-    ai_keys::job_key("vibi")?.filter(|key| !key.trim().is_empty())
-        .ok_or_else(|| fail("Chưa có khóa Vibi.pro; hãy dán khóa trong Cài đặt › Giọng đọc Vibi.pro"))
+/// The service a voice or request names: `vibi` when absent, `None` when unknown.
+fn service_of(value: &Value) -> Option<&'static str> {
+    match value.get("service") {
+        None | Some(Value::Null) => Some("vibi"),
+        Some(service) => SERVICES.iter().copied().find(|known| service.as_str() == Some(*known)),
+    }
 }
 
-/// A voice's settings as the engine validates them, checked for shape and size here.
-pub(crate) fn checked_settings(value: &Value) -> Result<Value, String> {
+fn key_env(service: &str) -> &'static str {
+    if service == "elevenlabs" { ELEVENLABS_KEY_ENV } else { KEY_ENV }
+}
+
+/// The saved key of `service`, with its variable, or a plain message pointing at Cài đặt.
+pub(crate) fn saved_key(service: &'static str) -> Result<Secret, String> {
+    let key = ai_keys::job_key(service)?.filter(|key| !key.trim().is_empty()).ok_or_else(|| if service == "elevenlabs" {
+        fail("Chưa có khóa ElevenLabs; hãy dán khóa trong Cài đặt › Giọng đọc")
+    } else {
+        fail("Chưa có khóa Vibi.pro; hãy dán khóa trong Cài đặt › Giọng đọc Vibi.pro")
+    })?;
+    Ok((key_env(service), key))
+}
+
+/// A voice's settings as the engine validates them, checked for shape and size here, and its service.
+pub(crate) fn checked_settings(value: &Value) -> Result<(Value, &'static str), String> {
     let provider = value.get("provider").and_then(Value::as_str).unwrap_or_default();
     let voice = value.get("voice_id").and_then(Value::as_str).unwrap_or_default();
     let size = serde_json::to_vec(value).map(|bytes| bytes.len()).unwrap_or(usize::MAX);
+    let service = service_of(value).filter(|service| *service == "vibi" || provider == "elevenlabs");
     if !value.is_object() || !PROVIDERS.contains(&provider) || voice.is_empty() || voice.len() > 128 || size > MAX_SETTINGS_BYTES {
         return Err(fail("Giọng Vibi.pro đã chọn không hợp lệ; hãy chọn lại giọng"));
     }
-    Ok(value.clone())
+    let service = service.ok_or_else(|| fail("Dịch vụ của giọng đã chọn không hợp lệ; hãy chọn lại giọng"))?;
+    Ok((value.clone(), service))
 }
 
 /// cloud_voice.json beside the outputs (or none), and the key for the job's environment.
-pub(crate) fn write_cloud_voice(output: &Path, settings: Option<&Value>) -> Result<Option<String>, String> {
+pub(crate) fn write_cloud_voice(output: &Path, settings: Option<&Value>) -> Result<Option<Secret>, String> {
     let path = output.join(CLOUD_VOICE_FILE);
     let Some(settings) = settings.filter(|value| !value.is_null()) else {
         if path.exists() {
@@ -52,8 +80,8 @@ pub(crate) fn write_cloud_voice(output: &Path, settings: Option<&Value>) -> Resu
         }
         return Ok(None);
     };
-    let settings = checked_settings(settings)?;
-    let key = saved_key()?;
+    let (settings, service) = checked_settings(settings)?;
+    let key = saved_key(service)?;
     let document = json!({"schema_version": 1, "vibi": settings});
     fs::write(&path, serde_json::to_vec_pretty(&document).map_err(|error| fail(error.to_string()))?)
         .map_err(|error| fail(format!("unable to write {CLOUD_VOICE_FILE}: {error}")))?;
@@ -61,14 +89,14 @@ pub(crate) fn write_cloud_voice(output: &Path, settings: Option<&Value>) -> Resu
 }
 
 /// One request to `python -m engine.dubflow.tts.vibi`: JSON on stdin, the key in the environment.
-async fn engine(request: Value, key: Option<String>) -> Result<Value, String> {
+async fn engine(request: Value, key: Option<Secret>) -> Result<Value, String> {
     let body = serde_json::to_vec(&request).map_err(|error| fail(error.to_string()))?;
     let root = version_root()?;
     let mut command = Command::new(root.join("runtime").join("python.exe"));
     command.current_dir(root.join("app")).args(["-B", "-m", "engine.dubflow.tts.vibi"])
         .env("PYTHONUTF8", "1").env("PYTHONNOUSERSITE", "1");
-    if let Some(key) = &key {
-        command.env(KEY_ENV, key);
+    if let Some((name, key)) = &key {
+        command.env(name, key);
     }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -92,7 +120,7 @@ async fn engine(request: Value, key: Option<String>) -> Result<Value, String> {
     Ok(value)
 }
 
-/// Check the key (balance), list models or voices, or the built-in presets.
+/// Check the key (balance), list models or voices, or the built-in presets, of the request's `service`.
 /// `key` checks a key typed in Cài đặt before it is saved.
 #[tauri::command]
 pub async fn vibi_call(request: Value, key: Option<String>) -> Result<Value, String> {
@@ -103,10 +131,11 @@ pub async fn vibi_call(request: Value, key: Option<String>) -> Result<Value, Str
     if serde_json::to_vec(&request).map(|bytes| bytes.len()).unwrap_or(usize::MAX) > 16 * 1024 {
         return Err(fail("Yêu cầu Vibi.pro quá lớn"));
     }
+    let service = service_of(&request).ok_or_else(|| fail("Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs"))?;
     let key = match key.map(|key| key.trim().to_owned()).filter(|key| !key.is_empty()) {
-        Some(key) => Some(key),
+        Some(key) => Some((key_env(service), key)),
         None if action == "presets" => None,
-        None => Some(saved_key()?),
+        None => Some(saved_key(service)?),
     };
     engine(request, key).await
 }
@@ -136,13 +165,14 @@ fn playable(file: PathBuf) -> Result<String, String> {
 
 /// A voice's own preview (free), fetched once by the host; the file's path for the player.
 #[tauri::command]
-pub async fn vibi_preview(url: String) -> Result<String, String> {
+pub async fn vibi_preview(url: String, service: Option<String>) -> Result<String, String> {
     if !url.starts_with("https://") || url.len() > 2000 {
         return Err(fail("Giọng này không có bản nghe thử"));
     }
+    let service = service_of(&json!({"service": service})).ok_or_else(|| fail("Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs"))?;
     let file = cache_file("vibi-previews", &url)?;
     if !file.is_file() {
-        engine(json!({"action": "preview", "url": url, "out": file.to_string_lossy()}), Some(saved_key()?)).await?;
+        engine(json!({"action": "preview", "service": service, "url": url, "out": file.to_string_lossy()}), Some(saved_key(service)?)).await?;
     }
     playable(file)
 }
@@ -150,19 +180,19 @@ pub async fn vibi_preview(url: String) -> Result<String, String> {
 /// A sample line read with every chosen setting (this spends a little credit, once per setting).
 #[tauri::command]
 pub async fn vibi_sample(settings: Value, text: Option<String>) -> Result<String, String> {
-    let settings = checked_settings(&settings)?;
+    let (settings, service) = checked_settings(&settings)?;
     let text: String = text.unwrap_or_default().chars().filter(|ch| !ch.is_control()).take(400).collect();
     let file = cache_file("vibi-samples", &format!("{settings}|{text}"))?;
     if !file.is_file() {
-        engine(json!({"action": "sample", "settings": settings, "text": text, "out": file.to_string_lossy()}), Some(saved_key()?)).await?;
+        engine(json!({"action": "sample", "settings": settings, "text": text, "out": file.to_string_lossy()}), Some(saved_key(service)?)).await?;
     }
     playable(file)
 }
 
 /// `--vibi <file>` for the narration, with the settings written into the project's work folder.
-pub(crate) fn narration_settings(work: &Path, settings: &Value) -> Result<(Vec<OsString>, String), String> {
-    let settings = checked_settings(settings)?;
-    let key = saved_key()?;
+pub(crate) fn narration_settings(work: &Path, settings: &Value) -> Result<(Vec<OsString>, Secret), String> {
+    let (settings, service) = checked_settings(settings)?;
+    let key = saved_key(service)?;
     fs::create_dir_all(work).map_err(|_| fail("Không tạo được thư mục làm việc"))?;
     let path = work.join("vibi_voice.json");
     fs::write(&path, serde_json::to_vec_pretty(&settings).map_err(|error| fail(error.to_string()))?)
@@ -176,12 +206,25 @@ mod tests {
 
     #[test]
     fn settings_need_a_known_provider_and_a_voice() {
-        assert!(checked_settings(&json!({"provider": "elevenlabs", "voice_id": "abc"})).is_ok());
+        assert_eq!(checked_settings(&json!({"provider": "elevenlabs", "voice_id": "abc"})).unwrap().1, "vibi");
         assert!(checked_settings(&json!({"provider": "minimax", "voice_id": "English_ManWithDeepVoice"})).is_ok());
         assert!(checked_settings(&json!({"provider": "openai", "voice_id": "abc"})).is_err());
         assert!(checked_settings(&json!({"provider": "elevenlabs"})).is_err());
         assert!(checked_settings(&json!({"provider": "elevenlabs", "voice_id": "a", "pad": "x".repeat(5000)})).is_err());
         assert!(checked_settings(&json!("elevenlabs")).is_err());
+    }
+
+    #[test]
+    fn each_service_has_its_own_key_variable_and_minimax_is_vibis_only() {
+        let direct = json!({"service": "elevenlabs", "provider": "elevenlabs", "voice_id": "abc"});
+        assert_eq!(checked_settings(&direct).unwrap().1, "elevenlabs");
+        assert_eq!(checked_settings(&json!({"service": null, "provider": "minimax", "voice_id": "a"})).unwrap().1, "vibi");
+        assert!(checked_settings(&json!({"service": "elevenlabs", "provider": "minimax", "voice_id": "a"})).is_err());
+        assert!(checked_settings(&json!({"service": "openai", "provider": "elevenlabs", "voice_id": "a"})).is_err());
+        assert!(checked_settings(&json!({"service": 3, "provider": "elevenlabs", "voice_id": "a"})).is_err());
+        assert_eq!((key_env("vibi"), key_env("elevenlabs")), (KEY_ENV, ELEVENLABS_KEY_ENV));
+        assert_eq!(service_of(&json!({"action": "me", "service": "elevenlabs"})), Some("elevenlabs"));
+        assert_eq!(service_of(&json!({"action": "me"})), Some("vibi"));
     }
 
     #[test]

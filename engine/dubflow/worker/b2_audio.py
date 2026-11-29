@@ -657,8 +657,9 @@ def run_b2_audio(
     receives (settled phrases, all phrases) across every voice group; the
     final (total, total) call comes before the mix starts. ``revoice_cue_ids``
     bypass the shared synthesis cache, so a reviewed line is spoken anew.
-    ``cloud_voice`` is ``(VoiceSettings, key)`` for a Vibi.pro voice (#632): it
-    takes the VieNeu voice's place, one voice for the whole video.
+    ``cloud_voice`` is ``(VoiceSettings, key)`` for a Vibi.pro voice (#632), or
+    an ElevenLabs voice read with the user's own ElevenLabs key: it takes the
+    VieNeu voice's place, one voice for the whole video.
     """
 
     if not translated_cues:
@@ -685,7 +686,8 @@ def run_b2_audio(
             settings, key = cloud_voice
             pack, voice, engine = vibi.dubbing_engine(settings, key, media.ffmpeg_path,
                                                       cache_root=Path(model_root or root / "model-cache") / "vibi-cache")
-            backend_id, producer_version, runtime_id = vieneu.ENGINE_ID, B2_TTS_PRODUCER_VERSION, "vibi-pro-api-v1"
+            runtime_id = "elevenlabs-api-v1" if settings.service == "elevenlabs" else "vibi-pro-api-v1"
+            backend_id, producer_version = vieneu.ENGINE_ID, B2_TTS_PRODUCER_VERSION
             resources = TtsResourceProfile(max_threads=1, max_memory_mb=1024, max_batch_items=1)
             voice_by_cue = None
         elif recipe.get("backend") == vieneu.ENGINE_ID:
