@@ -241,6 +241,18 @@ The owner chose to write drafts straight into CapCut's draft folder. CapCut stay
   - `render_rough_cut`;
   - `sync_to_capcut_draft`;
   - `get_frame`: a 960 px PNG of the rough cut or a source, so Claude can read a foreign label before covering it.
+  - Free cuts, not limited to the planned slices (Issue #1022). These use the same engine paths as the editor's cut view
+    (`visual.edit_slices`, #630) and cover tool (`visual.set_cover`, #520), so what an agent cuts opens and renders like a
+    hand edit:
+    - `edit_scene_cuts`: a scene cut freely. Any number of cuts of at least 0.5 s, placed by `at` or `length`, each with a
+      source, a start and an optional cover of its own. `planned: i` keeps a planned slice (a map or data slide) as it is.
+    - `edit_timeline_cuts`: cuts laid along the film's time, across scenes. The span starts at a scene start and ends at a
+      scene end. A cut across a scene boundary is split there and plays on; a sliver under 0.5 s joins its neighbour.
+    - `reset_scene_cuts`: forgets the hand cuts and replaced slices of some or all scenes, then plans again.
+    - `set_source_cover`: one source's caption band and logo boxes, by hand.
+    - Hand cuts are kept in `.dubflow-work/overrides.json` across a new plan while each scene's narration span stands.
+    - `inspect_timeline_state` shows each scene's cut span (`cut_from`, `cut_to`), and for each slice whether it was
+      hand picked, which graphic is drawn there and its own cover.
 - **Connecting.** The page shows the `claude mcp add` command and the Claude Desktop configuration for this install. Both point at the version's bundled Python with `PYTHONPATH` set to the app folder, so they are added again after an update.
 
 ## Tier-2 upgrade: from listicle to engineering mystery (Issue #548)

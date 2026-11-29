@@ -178,9 +178,8 @@ def inspect(run: Path) -> dict[str, Any]:
             timed, slots = times.get(scene["scene_id"], {}), planned.get(scene["scene_id"], {})
             scenes.append({"scene_id": scene["scene_id"], "narration": scene.get("narration_text"),
                            "start": timed.get("start"), "end": timed.get("slot_end"),
-                           "slices": [{"index": i, "source_id": piece["source_id"], "start": piece["start"], "end": piece["end"],
-                                       "at": piece["at"], "from_cited_footage": piece.get("tier", 0) <= 0}
-                                      for i, piece in enumerate(slots.get("slices", []))],
+                           "cut_from": slots.get("start"), "cut_to": slots.get("end"),
+                           "slices": [_slice_state(i, piece) for i, piece in enumerate(slots.get("slices", []))],
                            "plan_warnings": slots.get("warnings", []), "on_screen_graphic": scene.get("on_screen_graphic"),
                            "needs_review": scene.get("needs_review"), "review_notes": scene.get("review_notes", []),
                            "labels": [label for label in labels if label.get("scene_id") == scene["scene_id"]]})
@@ -192,6 +191,167 @@ def inspect(run: Path) -> dict[str, Any]:
             "plan_warnings": plan.get("warnings", []), "pacing": visual.load_pacing(run), "chapters": chapters,
             "rough_cut": str(run / roughcut.VIDEO) if (run / roughcut.VIDEO).is_file() else None,
             "render_state": render.get("state"), "capcut": _json(work_dir(run) / "capcut.json")}
+
+
+def _slice_state(index: int, piece: dict[str, Any]) -> dict[str, Any]:
+    state = {"index": index, "source_id": piece["source_id"], "start": piece["start"], "end": piece["end"], "at": piece["at"],
+             "from_cited_footage": piece.get("tier", 0) <= 0, "hand_picked": piece.get("tier") == -1}
+    if piece.get("kind"):
+        state["graphic"] = piece["kind"]  # a satellite map or data slide drawn over this time, not the footage
+    if piece.get("cover"):
+        state["cover"] = piece["cover"]
+    return state
+
+
+def _plan(run: Path) -> dict[str, Any]:
+    plan = _json(run / "visual_plan.json")
+    if not isinstance(plan, dict) or not isinstance(plan.get("scenes"), list):
+        raise DocuError("Dự án chưa có kế hoạch hình ảnh: gọi plan_visuals trước")
+    return plan
+
+
+def _cut_result(run: Path, saved: dict[str, Any], scene_ids: list[str]) -> dict[str, Any]:
+    plan = _plan(run)
+    scenes = [{"scene_id": scene["scene_id"], "start": scene["start"], "end": scene["end"],
+               "slices": [_slice_state(i, piece) for i, piece in enumerate(scene["slices"])]}
+              for scene in plan["scenes"] if scene["scene_id"] in scene_ids]
+    return {**saved, "edited": scenes, "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi. Lập lại kế hoạch (nhịp, khung "
+            "hình) vẫn giữ các cảnh này khi thời lượng lời đọc của cảnh không đổi; reset_scene_cuts trả cảnh về kế hoạch tự động"}
+
+
+def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
+    """Cut whole scenes freely, as Chỉnh sửa's cut editor does (#630): any number of cuts, any length, source and start.
+
+    ``scenes`` is ``[{"scene_id", "cuts": [{"source_id", "start", "at" | "length", "cover"} | {"planned": index}]}]``.
+    A cut starts at ``at`` (film seconds) or right after the cut before it (the first one with the scene); ``length``
+    sets where the next one starts, and the last cut runs to the end of the scene. ``{"planned": i}`` keeps the plan's
+    slice ``i`` as it is (its footage, or the map / data slide drawn there). The narration sets each scene's span.
+    """
+    plan = _plan(run)
+    by_id = {scene["scene_id"]: scene for scene in plan["scenes"]}
+    if not isinstance(scenes, list) or not scenes:
+        raise DocuError("scenes cần ít nhất một cảnh: [{scene_id, cuts: [...]}]")
+    request = []
+    for item in scenes:
+        scene_id = item.get("scene_id") if isinstance(item, dict) else None
+        scene = by_id.get(scene_id)
+        if scene is None:
+            raise DocuError(f"Không có cảnh {scene_id} trong kế hoạch hình ảnh (xem inspect_timeline_state)")
+        cuts = item.get("cuts")
+        if not isinstance(cuts, list) or not cuts or len(cuts) > visual.MAX_CUTS:
+            raise DocuError(f"Cảnh {scene_id} cần 1–{visual.MAX_CUTS} đoạn cắt")
+        at, after = float(scene["start"]), None
+        pieces = []
+        for number, cut in enumerate(cuts):
+            if not isinstance(cut, dict):
+                raise DocuError(f"Đoạn cắt {number} của cảnh {scene_id} không hợp lệ")
+            given = cut.get("at")
+            if number and isinstance(given, (int, float)) and not isinstance(given, bool):
+                at = float(given)
+            elif number and after is None:
+                raise DocuError(f"Đoạn cắt {number - 1} của cảnh {scene_id} cần length, hoặc đoạn {number} cần at")
+            elif number:
+                at = after
+            piece: dict[str, Any] = {"at": round(at, 3), "from": None, "cover": cut.get("cover")}
+            planned = cut.get("planned")
+            if planned is not None:
+                if type(planned) is not int or not 0 <= planned < len(scene["slices"]):
+                    raise DocuError(f"planned phải từ 0 đến {len(scene['slices']) - 1} (lát cắt của cảnh {scene_id} trong kế hoạch)")
+                original = scene["slices"][planned]
+                piece.update({"source_id": original["source_id"], "start": original["start"], "from": [scene_id, planned]})
+                if "cover" not in cut and original.get("cover"):
+                    piece["cover"] = original["cover"]
+            else:
+                piece.update({"source_id": cut.get("source_id"), "start": cut.get("start")})
+            pieces.append(piece)
+            length = cut.get("length")
+            if length is None:
+                after = None
+            elif isinstance(length, bool) or not isinstance(length, (int, float)) or length < visual.MIN_CUT:
+                raise DocuError(f"length phải từ {visual.MIN_CUT} giây")
+            else:
+                after = at + float(length)
+        request.append({"scene_id": scene_id, "slices": pieces})
+    saved = visual.edit_slices(run, {"scenes": request})
+    return _cut_result(run, saved, [item["scene_id"] for item in request])
+
+
+def edit_timeline_cuts(run: Path, cuts: Any, until: Any = None) -> dict[str, Any]:
+    """Lay cuts along the film's own time, across scenes, not tied to the plan's slices or scene boundaries.
+
+    ``cuts`` is ``[{"at", "source_id", "start", "cover"}]`` in film seconds, each running until the next one; the last
+    runs until ``until`` (default: the end of the film). The span must start where a scene starts and end where one
+    ends; every scene inside it is replaced. A cut across a scene boundary is split there and keeps playing on.
+    """
+    plan = _plan(run)
+    scenes = sorted(plan["scenes"], key=lambda scene: float(scene["start"]))
+    if not scenes:
+        raise DocuError("Kế hoạch hình ảnh chưa có cảnh nào")
+    if not isinstance(cuts, list) or not cuts or len(cuts) > visual.MAX_CUTS:
+        raise DocuError(f"cuts cần 1–{visual.MAX_CUTS} đoạn cắt")
+    times = []
+    for number, cut in enumerate(cuts):
+        at = cut.get("at") if isinstance(cut, dict) else None
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or (times and float(at) <= times[-1]):
+            raise DocuError(f"Đoạn cắt {number}: at phải là số giây trong phim, tăng dần")
+        times.append(float(at))
+    starts = [float(scene["start"]) for scene in scenes]
+    ends = [float(scene["end"]) for scene in scenes]
+    end = ends[-1] if until is None else until
+    if isinstance(end, bool) or not isinstance(end, (int, float)):
+        raise DocuError("until phải là số giây trong phim")
+    first = min(range(len(starts)), key=lambda i: abs(starts[i] - times[0]))
+    last = min(range(len(ends)), key=lambda i: abs(ends[i] - float(end)))
+    if abs(starts[first] - times[0]) > 0.05 or abs(ends[last] - float(end)) > 0.05 or last < first or times[-1] >= ends[last]:
+        bounds = ", ".join(f"{scene['scene_id']} {float(scene['start']):.2f}–{float(scene['end']):.2f}" for scene in scenes[:40])
+        raise DocuError(f"Đoạn cắt phải bắt đầu ở đầu một cảnh và kết thúc ở cuối một cảnh (until). Các cảnh: {bounds}")
+    times[0] = starts[first]
+    finish = ends[last]
+    spans = list(zip(times, times[1:] + [finish]))
+    request = []
+    for scene in scenes[first:last + 1]:
+        begin, close = float(scene["start"]), float(scene["end"])
+        pieces: list[dict[str, Any]] = []
+        for cut, (left, right) in zip(cuts, spans):
+            at, stop = max(left, begin), min(right, close)
+            if stop - at <= 1e-6:
+                continue
+            start = cut.get("start")
+            if isinstance(start, bool) or not isinstance(start, (int, float)):
+                raise DocuError("Điểm bắt đầu trong video nguồn (start) không hợp lệ")
+            pieces.append({"at": at, "stop": stop, "source_id": cut.get("source_id"), "start": float(start) + (at - left),
+                           "from": None, "cover": cut.get("cover")})
+        # A sliver a boundary left (shorter than a cut may be) goes to its neighbour in the scene.
+        if len(pieces) > 1 and pieces[0]["stop"] - pieces[0]["at"] < visual.MIN_CUT:
+            sliver = pieces.pop(0)
+            pieces[0]["start"] = max(0.0, pieces[0]["start"] - (pieces[0]["at"] - sliver["at"]))
+            pieces[0]["at"] = sliver["at"]
+        if len(pieces) > 1 and pieces[-1]["stop"] - pieces[-1]["at"] < visual.MIN_CUT:
+            pieces.pop()
+        request.append({"scene_id": scene["scene_id"], "slices": [{key: round(value, 3) if isinstance(value, float) else value
+                                                                   for key, value in piece.items() if key != "stop"} for piece in pieces]})
+    saved = visual.edit_slices(run, {"scenes": request})
+    return _cut_result(run, saved, [item["scene_id"] for item in request])
+
+
+def reset_scene_cuts(run: Path, scene_ids: Any, replan: Callable[[Path], dict[str, Any]]) -> dict[str, Any]:
+    """Give scenes (all: None) back to the automatic plan: their hand cuts and replaced slices are forgotten, then the plan is redone."""
+    if scene_ids is not None and (not isinstance(scene_ids, list) or not all(isinstance(item, str) for item in scene_ids)):
+        raise DocuError("scene_ids phải là danh sách mã cảnh, hoặc bỏ trống để trả mọi cảnh về kế hoạch tự động")
+    _plan(run)
+    count = visual.reset_cuts(run, scene_ids)
+    status = replan(run)
+    if status.get("state") != "COMPLETED":
+        raise DocuError(f"Lập lại kế hoạch hình ảnh không thành công: {status.get('message')}")
+    return {"reset": count, "note": "Kế hoạch đã lập lại; dựng lại bản nháp (render_rough_cut) để thấy thay đổi"}
+
+
+def set_source_cover(run: Path, source_id: Any, band: Any, logos: Any) -> dict[str, Any]:
+    """One source's caption band and logo boxes, set by hand like Chỉnh sửa's cover editor (#520); they win over the scans."""
+    if not isinstance(source_id, str):
+        raise DocuError("Cần source_id (src_01…)")
+    result = visual.set_cover(run, source_id, band, [] if logos is None else logos)
+    return {**result, "note": "Dựng lại bản nháp (render_rough_cut) để thấy vùng che mới; lập lại kế hoạch vẫn giữ nó"}
 
 
 def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, start: float) -> dict[str, Any]:
