@@ -35,25 +35,32 @@ MANIFEST = "manifest.json"
 
 # -- the catalogue (62 assets) ---------------------------------------------------------------------------------------
 
-# Music: folder -> how many tracks, Freesound queries (CC0), duration range in seconds, character.
+# Music: folder -> how many tracks, duration range in seconds, the spec's Freesound queries (CC0), then shorter ones.
+# Freesound matches every word, so the long queries rarely find anything; queries naming "music" find music rather than
+# field recordings (Issue #1032). Each track of a folder starts from a different fallback, so they differ.
 MUSIC: dict[str, dict[str, Any]] = {
-    "01_hook_tension": {"count": 3, "duration": (90, 300), "queries": ["cinematic tension drone", "documentary ticking suspense",
-                                                                       "dark sci-fi opener ambient", "tension drone", "suspense ticking",
-                                                                       "cinematic tension"]},
-    "02_problem_crisis": {"count": 4, "duration": (90, 300), "queries": ["dark suspense documentary", "ominous cello underscore",
-                                                                         "investigative tension dark", "somber ambient drone",
-                                                                         "dark suspense", "ominous drone", "dark ambient"]},
-    "03_engineering_pulse": {"count": 4, "duration": (90, 300), "queries": ["minimalist tech pulse", "science documentary groove",
-                                                                            "marimba electronic minimal", "corporate investigative pulse",
-                                                                            "minimal electronic", "technology background", "pulse ambient"]},
-    "04_dark_engineering": {"count": 4, "duration": (90, 300), "queries": ["dystopian industrial ambient", "dark tech suspense",
-                                                                           "ominous mechanical tension", "dark synth drone industrial",
-                                                                           "industrial ambient", "dark synth", "dystopian"]},
-    "05_verdict_reflective": {"count": 3, "duration": (90, 300), "queries": ["reflective documentary piano", "melancholic ambient underscore",
-                                                                             "thoughtful investigative ambient",
-                                                                             "reflective piano", "melancholic ambient", "ambient piano"]},
-    "06_outro_open_loop": {"count": 2, "duration": (30, 90), "queries": ["unresolved suspense pad", "lingering dark ambient chord",
-                                                                        "suspense pad", "dark pad", "ambient chord"]},
+    "01_hook_tension": {"count": 3, "duration": (90, 300),
+                        "queries": ["cinematic tension drone", "documentary ticking suspense", "dark sci-fi opener ambient"],
+                        "fallbacks": ["tension music", "drone music", "suspense music", "cinematic tension"]},
+    "02_problem_crisis": {"count": 4, "duration": (90, 300),
+                          "queries": ["dark suspense documentary", "ominous cello underscore", "investigative tension dark",
+                                      "somber ambient drone"],
+                          "fallbacks": ["suspense music", "dark ambient music", "cello", "dark orchestral"]},
+    "03_engineering_pulse": {"count": 4, "duration": (90, 300),
+                             "queries": ["minimalist tech pulse", "science documentary groove", "marimba electronic minimal",
+                                         "corporate investigative pulse"],
+                             "fallbacks": ["electronic minute", "synth arpeggio", "technology music", "electronic loop",
+                                           "corporate background"]},
+    "04_dark_engineering": {"count": 4, "duration": (90, 300),
+                            "queries": ["dystopian industrial ambient", "dark tech suspense", "ominous mechanical tension",
+                                        "dark synth drone industrial"],
+                            "fallbacks": ["dark synth drone", "drone music", "industrial music", "dark ambient music"]},
+    "05_verdict_reflective": {"count": 3, "duration": (90, 300),
+                              "queries": ["reflective documentary piano", "melancholic ambient underscore", "thoughtful investigative ambient"],
+                              "fallbacks": ["piano ambient", "ambient piano", "sad piano", "reflective piano"]},
+    "06_outro_open_loop": {"count": 2, "duration": (30, 90),
+                           "queries": ["unresolved suspense pad", "lingering dark ambient chord"],
+                           "fallbacks": ["ambient pad", "pad loop", "dark pad", "suspense pad"]},
 }
 # The script's moods and the library folder each one plays from. The four first moods keep their names
 # (projects written before stay valid); epic_build and hopeful_rise, older too, borrow the nearest folder.
@@ -135,6 +142,10 @@ AVOID: dict[str, tuple[str, ...]] = {
     "city_traffic": ("dog", "dogs", "barking", "siren"),
     "silence_vacuum_suck": ("paper", "tube", "cleaner"),
 }
+# Music is underscore for a documentary: no sound effects or field recordings, no beats, rap or jazz.
+MUSIC_AVOID = ("sfx", "foley", "field", "rap", "hip-hop", "hiphop", "trap", "beat", "beats", "techno", "jazz", "jazzy", "ethno", "cuban",
+               "crackle", "vinyl", "noise", "vox", "song", "hop")
+AVOID.update({folder: MUSIC_AVOID for folder in MUSIC})
 GROUPS: dict[str, dict[str, list[str]]] = {"ambient": AMBIENT, "transitions": TRANSITIONS, "ui": UI}
 GROUP_DURATIONS: dict[str, tuple[float, float]] = {"ambient": (30, 180), "transitions": (0.4, 3.5), "ui": (0.1, 1.5)}
 # A second, wider search when nothing fits: a longer hit or click is cut to its group's length, a short bed looped.
