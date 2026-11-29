@@ -199,10 +199,14 @@ pub(crate) fn engine_working(work: &Path) -> fs::File {
 mod tests {
     use super::*;
 
+    /// A fresh folder for each call. Tests run in parallel threads of one process, and the clock alone can give two of
+    /// them the same name (#1016: a run read another test's engine-stderr.log), so a counter keeps them apart.
     fn work() -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("dubflow-engine-run-{}-{}", std::process::id(),
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let dir = std::env::temp_dir().join(format!("dubflow-engine-run-{}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(&dir).unwrap();
         dir
     }
 
