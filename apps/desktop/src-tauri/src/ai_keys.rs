@@ -26,8 +26,8 @@ pub(crate) const JOB_KEY_ENV: &str = "DUBFLOW_AI_KEY";
 const MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
 const MAX_KEY_CHARS: usize = 512;
 
-/// Keys saved here that are not AI chat providers: the Vibi.pro voices (#632).
-pub(crate) const VOICE_PROVIDERS: [&str; 1] = ["vibi"];
+/// Keys saved here that are not AI chat providers: the Vibi.pro voices (#632) and ElevenLabs' own.
+pub(crate) const VOICE_PROVIDERS: [&str; 2] = ["vibi", "elevenlabs"];
 
 /// Set (to anything but empty or "0") for a candidate or test run beside the installed app: the saved keys are
 /// Windows', shared by every DubFlow of this Windows user, so such a run must not read them (rc21: a sandboxed
@@ -49,6 +49,7 @@ fn drop_inherited_keys_if(closed: bool) {
     if closed {
         std::env::remove_var(JOB_KEY_ENV);
         std::env::remove_var(crate::vibi::KEY_ENV);
+        std::env::remove_var(crate::vibi::ELEVENLABS_KEY_ENV);
     }
 }
 
@@ -292,6 +293,7 @@ pub(crate) fn key_page(provider: &str) -> Option<&'static str> {
         "mistral" => "https://console.mistral.ai/api-keys",
         // The key is shown in the header of the API docs once signed in.
         "vibi" => "https://vibi.pro/docs",
+        "elevenlabs" => "https://elevenlabs.io/app/settings/api-keys",
         _ => return None,
     })
 }
@@ -430,10 +432,13 @@ mod tests {
         // the only test that touches these two variables; the values are not keys
         std::env::set_var(JOB_KEY_ENV, "inherited-not-a-key-0001");
         std::env::set_var(crate::vibi::KEY_ENV, "inherited-not-a-key-0002");
+        std::env::set_var(crate::vibi::ELEVENLABS_KEY_ENV, "inherited-not-a-key-0003");
         drop_inherited_keys_if(false);
         assert!(std::env::var_os(JOB_KEY_ENV).is_some() && std::env::var_os(crate::vibi::KEY_ENV).is_some());
+        assert!(std::env::var_os(crate::vibi::ELEVENLABS_KEY_ENV).is_some());
         drop_inherited_keys_if(true);
         assert!(std::env::var_os(JOB_KEY_ENV).is_none() && std::env::var_os(crate::vibi::KEY_ENV).is_none());
+        assert!(std::env::var_os(crate::vibi::ELEVENLABS_KEY_ENV).is_none());
     }
 
     #[test]
@@ -500,6 +505,7 @@ mod tests {
         assert!(target("unknown").is_err());
         assert!(target("../claude").is_err());
         assert_eq!(target("vibi").unwrap(), "DubFlow/ai-key/vibi");
+        assert_eq!(target("elevenlabs").unwrap(), "DubFlow/ai-key/elevenlabs");
         assert_eq!(checked_key("  sk-ant-api03-abcdef \n").unwrap(), "sk-ant-api03-abcdef");
         assert!(checked_key("short").is_err());
         assert!(checked_key("has a space inside").is_err());
@@ -514,6 +520,7 @@ mod tests {
         assert_eq!(key_page("custom"), None);
         assert_eq!(key_page("https://example.com"), None);
         assert_eq!(key_page("vibi"), Some("https://vibi.pro/docs"));
+        assert_eq!(key_page("elevenlabs"), Some("https://elevenlabs.io/app/settings/api-keys"));
         for provider in PROVIDERS.iter().filter(|id| **id != "custom") {
             assert!(key_page(provider).is_some_and(|url| url.starts_with("https://")), "{provider}");
         }

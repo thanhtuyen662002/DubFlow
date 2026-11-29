@@ -75,6 +75,24 @@ class CloudVoiceTests(unittest.TestCase):
         self.assertIsNone(result)
         self.assertIn("hết credit", warnings[0])
 
+    def test_an_elevenlabs_voice_takes_the_elevenlabs_key_and_both_keys_leave_the_environment(self):
+        from engine.dubflow.tts import elevenlabs
+        document = {"schema_version": 1, "vibi": {**SETTINGS, "service": "elevenlabs"}}
+        with TemporaryDirectory() as temp:
+            Path(temp, production_job.CLOUD_VOICE_FILE).write_text(json.dumps(document), encoding="utf-8")
+            config = SimpleNamespace(output_dir=Path(temp), enable_dubbing=True)
+            env = {production_job.VIBI_KEY_ENV: "sk_vibi_1234567890", production_job.ELEVENLABS_KEY_ENV: "sk_eleven_1234567890"}
+            warnings: list[str] = []
+            with mock.patch.dict(os.environ, env), mock.patch.object(elevenlabs, "ElevenLabsClient", FakeClient):
+                settings, key = production_job._cloud_voice(config, warnings)
+                self.assertNotIn(production_job.VIBI_KEY_ENV, os.environ)
+                self.assertNotIn(production_job.ELEVENLABS_KEY_ENV, os.environ)
+            self.assertEqual((settings.service, key, warnings), ("elevenlabs", "sk_eleven_1234567890", []))
+            FakeClient.balance = 0
+            with mock.patch.dict(os.environ, env), mock.patch.object(elevenlabs, "ElevenLabsClient", FakeClient):
+                self.assertIsNone(production_job._cloud_voice(config, warnings))
+            self.assertIn("ElevenLabs đã hết credit", warnings[0])
+
 
 if __name__ == "__main__":
     unittest.main()

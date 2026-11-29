@@ -1,15 +1,16 @@
 /**
- * The Vibi.pro voice studio (#632): browse thousands of ElevenLabs and
- * MiniMax voices, hear their previews, and set every parameter freely
- * (model, stability, similarity, style, speaker boost, speed; MiniMax speed,
- * pitch, volume) with the Mega Projects preset one click away. Also the
- * "Giọng đọc" tab of Cài đặt (key, balance, where the voice is used) and the
+ * The voice studio (#632): browse thousands of ElevenLabs and MiniMax voices
+ * through Vibi.pro, or ElevenLabs voices straight from ElevenLabs with the
+ * user's own ElevenLabs key; hear their previews, and set every parameter
+ * freely (model, stability, similarity, style, speaker boost, speed; MiniMax
+ * speed, pitch, volume) with the Mega Projects preset one click away. Also the
+ * "Giọng đọc" tab of Cài đặt (the keys, balance, where the voice is used) and the
  * small row that shows the chosen voice on the Phim tài liệu and Thêm video pages.
  */
 import {
-  FALLBACK_MODELS, LIMITS, MEGA_RANGES, SAMPLE_LINE, SAMPLE_LINE_VI, SOURCES, defaultSettings, loadChoice, normalizeSettings,
-  parseVoicePage, saveChoice, settingsAdvice, settingsFor, settingsSummary, voiceTraits, withMegaProjects,
-  type VibiChoice, type VibiModel, type VibiProvider, type VibiSettings, type VibiSource, type VibiVoice,
+  FALLBACK_MODELS, LIMITS, MEGA_RANGES, SAMPLE_LINE, SAMPLE_LINE_VI, SERVICES, SERVICE_SOURCES, defaultSettings, loadChoice, normalizeSettings,
+  parseVoicePage, saveChoice, serviceOf, settingsAdvice, settingsFor, settingsSummary, sourceInfo, vietnameseAdvice, voiceTraits, withMegaProjects,
+  type SourceInfo, type VibiChoice, type VibiModel, type VibiProvider, type VibiService, type VibiSettings, type VibiSource, type VibiVoice,
 } from "./model.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -83,7 +84,7 @@ function createPlayer(invoke: Invoke, mediaUrl: MediaUrl, onError: (text: string
       paint();
       return button;
     },
-    preview: (url: string) => invoke<string>("vibi_preview", { url }),
+    preview: (url: string, service: VibiService) => invoke<string>("vibi_preview", { url, service }),
     stop,
   };
 }
@@ -99,6 +100,8 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
   const player = createPlayer(invoke, mediaUrl, say);
 
   // -- left: the voice browser ------------------------------------------------------
+  const services = element("div", { className: "vibi-services", role: "radiogroup" });
+  services.setAttribute("aria-label", "Dịch vụ giọng");
   const tabs = element("div", { className: "vibi-tabs", role: "tablist" });
   const search = element("input", { type: "search", placeholder: "Tìm giọng: deep, narrator, documentary…", className: "vibi-search" });
   search.setAttribute("aria-label", "Tìm giọng");
@@ -123,7 +126,7 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
   list.setAttribute("aria-label", "Danh sách giọng");
   const more = element("button", { type: "button", className: "btn vibi-more", textContent: "Tải thêm giọng", hidden: true });
   const count = element("p", { className: "hint vibi-count" });
-  const browser = element("section", { className: "vibi-browser" }, tabs, filters, count, list, more);
+  const browser = element("section", { className: "vibi-browser" }, services, tabs, filters, count, list, more);
 
   // -- right: the settings ------------------------------------------------------------
   const chosenName = element("strong", { className: "vibi-chosen-name", textContent: "Chưa chọn giọng" });
@@ -151,7 +154,7 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
 
   const use = element("button", { type: "button", className: "btn primary", textContent: "Dùng giọng này" });
   const cancel = element("button", { type: "button", className: "btn", textContent: "Hủy" });
-  const keyLink = element("button", { type: "button", className: "link", textContent: "Khóa Vibi.pro trong Cài đặt" });
+  const keyLink = element("button", { type: "button", className: "link", textContent: "Khóa API trong Cài đặt" });
   const close = element("button", { type: "button", className: "icon-btn", innerHTML: '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>' });
   close.setAttribute("aria-label", "Đóng");
   const balance = element("span", { className: "vibi-balance hint" });
@@ -164,47 +167,77 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
       element("div", { className: "vibi-body" }, browser, panel),
       element("footer", { className: "vibi-foot" }, state, keyLink, cancel, use)));
   dialog.setAttribute("aria-modal", "true");
-  dialog.setAttribute("aria-label", "Chọn giọng Vibi.pro");
+  dialog.setAttribute("aria-label", "Chọn giọng Vibi.pro hoặc ElevenLabs");
   document.body.append(dialog);
 
+  let service: VibiService = "vibi";
   let source: VibiSource = "shared";
   let page = 0;
   let ticket = 0;
   let current: VibiSettings | null = null;
-  let models: Partial<Record<VibiProvider, VibiModel[]>> = {};
+  // By service and provider: Vibi.pro and ElevenLabs may offer an account different models.
+  let models: Record<string, VibiModel[]> = {};
   let context: "dubbing" | "documentary" = "documentary";
   let resolve: ((value: VibiSettings | null) => void) | null = null;
   const traits = new Map<string, string>();
 
-  for (const [id, info] of Object.entries(SOURCES) as Array<[VibiSource, (typeof SOURCES)[VibiSource]]>) {
-    const tab = element("button", { type: "button", className: "vibi-tab", textContent: info.label, title: info.hint });
-    tab.dataset.source = id;
-    tab.setAttribute("role", "tab");
-    tab.addEventListener("click", () => { source = id; paintTabs(); void load(true); });
-    tabs.append(tab);
+  for (const [id, info] of Object.entries(SERVICES) as Array<[VibiService, (typeof SERVICES)[VibiService]]>) {
+    const button = element("button", { type: "button", className: "vibi-service", textContent: info.label, title: info.hint });
+    button.dataset.service = id;
+    button.setAttribute("role", "radio");
+    button.addEventListener("click", () => { if (service !== id) { switchService(id); void load(true); } });
+    services.append(button);
+  }
+
+  /** Browse another service: its first source (or `preferred`), its balance. */
+  function switchService(id: VibiService, preferred?: VibiSource): void {
+    service = id;
+    const sources = Object.keys(SERVICE_SOURCES[id]) as VibiSource[];
+    source = preferred && sources.includes(preferred) ? preferred : sources[0];
+    paintTabs();
+    refreshBalance();
+  }
+
+  function refreshBalance(): void {
+    const asked = service;
+    balance.textContent = "";
+    void invoke<{ credit_balance?: number | null; email?: string }>("vibi_call", { request: { action: "me", service: asked } })
+      .then((me) => {
+        if (asked !== service) return;
+        balance.textContent = typeof me.credit_balance === "number" ? `${SERVICES[asked].label}: còn ${me.credit_balance.toLocaleString("vi-VN")} credit` : "";
+      })
+      .catch((error) => { if (asked === service) say(message(error)); });
   }
 
   function paintTabs(): void {
-    for (const tab of tabs.querySelectorAll<HTMLButtonElement>(".vibi-tab")) tab.setAttribute("aria-selected", String(tab.dataset.source === source));
-    const eleven = SOURCES[source].provider === "elevenlabs";
+    for (const button of services.querySelectorAll<HTMLButtonElement>(".vibi-service")) button.setAttribute("aria-checked", String(button.dataset.service === service));
+    tabs.replaceChildren(...(Object.entries(SERVICE_SOURCES[service]) as Array<[VibiSource, SourceInfo]>).map(([id, info]) => {
+      const tab = element("button", { type: "button", className: "vibi-tab", textContent: info.label, title: info.hint });
+      tab.dataset.source = id;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(id === source));
+      tab.addEventListener("click", () => { source = id; paintTabs(); void load(true); });
+      return tab;
+    }));
+    const eleven = sourceInfo(service, source).provider === "elevenlabs";
     options(gender, eleven ? [["", "Mọi giới tính"], ["male", "Nam"], ["female", "Nữ"], ["neutral", "Trung tính"]] : [["", "Mọi giới tính"], ["Male", "Nam"], ["Female", "Nữ"]], gender.value);
     options(language, eleven ? EL_LANGUAGES : MM_LANGUAGES, eleven ? (context === "dubbing" ? "vi" : "en") : (context === "dubbing" ? "Vietnamese" : "English"));
     const shared = source === "shared";
-    accent.hidden = !(shared || source === "default");
+    accent.hidden = !(shared || source === "default" || source === "mine");
     age.hidden = !shared;
     useCase.hidden = !shared;
     sort.hidden = !shared;
-    language.hidden = source === "default" || source === "cloned";
+    language.hidden = source === "default" || source === "cloned" || source === "mine";
     gender.hidden = source === "cloned";
   }
 
   async function load(fresh: boolean): Promise<void> {
     const mine = ++ticket;
-    if (fresh) { page = 0; list.replaceChildren(); }
+    if (fresh) { page = 0; list.replaceChildren(); count.textContent = ""; }
     more.hidden = true;
     say("Đang tải danh sách giọng…");
     try {
-      const value = await invoke<unknown>("vibi_call", { request: { action: "voices", provider: SOURCES[source].provider, source, page,
+      const value = await invoke<unknown>("vibi_call", { request: { action: "voices", service, provider: sourceInfo(service, source).provider, source, page,
         filters: { search: search.value.trim(), gender: gender.value, language: language.hidden ? "" : language.value, accent: accent.hidden ? "" : accent.value,
           age: age.hidden ? "" : age.value, use_case: useCase.hidden ? "" : useCase.value, sort: sort.hidden ? "" : sort.value } } });
       if (mine !== ticket) return;
@@ -229,7 +262,8 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
     const text = element("span", { className: "vibi-voice-text" },
       element("strong", { textContent: voice.name }), element("span", { className: "hint", textContent: voiceTraits(voice) }),
       ...(voice.description ? [element("span", { className: "vibi-desc", textContent: voice.description })] : []), tags);
-    const play = voice.preview_url ? player.button(`p:${voice.preview_url}`, `Nghe thử giọng ${voice.name}`, () => player.preview(voice.preview_url))
+    const from = service;
+    const play = voice.preview_url ? player.button(`p:${voice.preview_url}`, `Nghe thử giọng ${voice.name}`, () => player.preview(voice.preview_url, from))
       : element("span", { className: "vibi-play-none", title: "Giọng này không có bản nghe thử" });
     row.append(play, avatar, text);
     const pick = () => choose(voice);
@@ -240,20 +274,24 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
   }
 
   function choose(voice: VibiVoice): void {
-    const base = current && current.provider === voice.provider ? current : defaultSettings(voice.provider);
-    current = { ...base, voice_id: voice.voice_id, voice_name: voice.name, preview_url: voice.preview_url || undefined };
+    // Keep the sliders when the voice changes within one service and provider.
+    const same = current && current.provider === voice.provider && serviceOf(current) === service;
+    const { owner_id: _owner, ...base } = same ? current! : defaultSettings(voice.provider, undefined, service);
+    current = { ...base, voice_id: voice.voice_id, voice_name: voice.name, preview_url: voice.preview_url || undefined,
+      ...(service === "elevenlabs" && voice.owner_id ? { owner_id: voice.owner_id } : {}) };
     for (const row of list.querySelectorAll<HTMLElement>(".vibi-voice")) row.setAttribute("aria-selected", String(row.dataset.voice === voice.voice_id));
-    void loadModels(voice.provider);
+    void loadModels(service, voice.provider);
     paintPanel();
   }
 
-  async function loadModels(provider: VibiProvider): Promise<void> {
-    if (models[provider]) return;
+  async function loadModels(from: VibiService, provider: VibiProvider): Promise<void> {
+    const key = `${from}:${provider}`;
+    if (models[key]) return;
     try {
-      const value = await invoke<{ models?: VibiModel[] }>("vibi_call", { request: { action: "models", provider } });
-      models = { ...models, [provider]: Array.isArray(value.models) && value.models.length ? value.models : FALLBACK_MODELS[provider] };
+      const value = await invoke<{ models?: VibiModel[] }>("vibi_call", { request: { action: "models", service: from, provider } });
+      models = { ...models, [key]: Array.isArray(value.models) && value.models.length ? value.models : FALLBACK_MODELS[provider] };
     } catch {
-      models = { ...models, [provider]: FALLBACK_MODELS[provider] };
+      models = { ...models, [key]: FALLBACK_MODELS[provider] };
     }
     paintPanel();
   }
@@ -291,7 +329,8 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
   }
 
   function paintAdvice(): void {
-    advice.replaceChildren(...(current ? settingsAdvice(current) : []).map((text) => element("li", { textContent: text })));
+    const notes = current ? [...settingsAdvice(current), vietnameseAdvice(current, context)].filter((text): text is string => Boolean(text)) : [];
+    advice.replaceChildren(...notes.map((text) => element("li", { textContent: text })));
   }
 
   function paintPanel(): void {
@@ -310,8 +349,9 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
       return;
     }
     chosenName.textContent = current.voice_name || current.voice_id;
-    chosenTraits.textContent = traits.get(`${current.provider}:${current.voice_id}`) ?? (current.provider === "elevenlabs" ? "ElevenLabs" : "MiniMax");
-    const list = models[current.provider] ?? FALLBACK_MODELS[current.provider];
+    chosenTraits.textContent = traits.get(`${current.provider}:${current.voice_id}`)
+      ?? (current.provider === "minimax" ? "MiniMax" : serviceOf(current) === "elevenlabs" ? "ElevenLabs (khóa riêng)" : "ElevenLabs");
+    const list = models[`${serviceOf(current)}:${current.provider}`] ?? FALLBACK_MODELS[current.provider];
     const known = list.some((item) => item.model_id === current!.model_id);
     model.replaceChildren(...(known ? [] : [element("option", { value: current.model_id, textContent: current.model_id })]),
       ...list.map((item) => element("option", { value: item.model_id, textContent: item.name, title: item.description })));
@@ -340,17 +380,22 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
   }
 
   model.addEventListener("change", () => { if (current) { current = { ...current, model_id: model.value }; paintPanel(); } });
+  // paintPanel draws the sliders; the advice follows the model too (Multilingual v2 has no Vietnamese).
   boost.addEventListener("change", () => { if (current) current = { ...current, use_speaker_boost: boost.checked }; });
   mega.addEventListener("click", () => { if (current) { current = withMegaProjects(current); paintPanel(); say("Đã áp dụng preset Mega Projects."); } });
   reset.addEventListener("click", () => {
-    if (current) { current = { ...defaultSettings(current.provider), voice_id: current.voice_id, voice_name: current.voice_name, preview_url: current.preview_url }; paintPanel(); }
+    if (current) {
+      current = defaultSettings(current.provider, { voice_id: current.voice_id, name: current.voice_name, preview_url: current.preview_url ?? "",
+        owner_id: current.owner_id }, serviceOf(current));
+      paintPanel();
+    }
   });
   sampleButton.addEventListener("click", () => {
     if (!current) return;
     const settings = settingsFor(current, context);
     const text = sampleText.value.trim();
     sampleButton.disabled = true;
-    say("Đang tạo câu nghe thử trên Vibi.pro…");
+    say(`Đang tạo câu nghe thử trên ${serviceOf(current) === "elevenlabs" ? "ElevenLabs" : "Vibi.pro"}…`);
     void (async () => {
       try {
         const path = await invoke<string>("vibi_sample", { settings, text });
@@ -385,18 +430,18 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
     open(initial, where = "documentary") {
       context = where;
       current = initial ? { ...initial } : null;
-      source = initial?.provider === "minimax" ? "system" : "shared";
       sampleText.value = where === "dubbing" ? SAMPLE_LINE_VI : SAMPLE_LINE;
-      paintTabs();
-      paintPanel();
       dialog.hidden = false;
       say("");
-      balance.textContent = "";
-      void invoke<{ credit_balance?: number | null; email?: string }>("vibi_call", { request: { action: "me" } })
-        .then((me) => { balance.textContent = typeof me.credit_balance === "number" ? `Còn ${me.credit_balance.toLocaleString("vi-VN")} credit` : ""; })
-        .catch((error) => say(message(error)));
-      if (current) void loadModels(current.provider);
-      void load(true);
+      const start = (from: VibiService) => { switchService(from, initial?.provider === "minimax" ? "system" : "shared"); paintPanel(); void load(true); };
+      start(serviceOf(initial ?? (service === "elevenlabs" ? { service } : null)));
+      if (!initial) {
+        // With only an ElevenLabs key saved, start there.
+        void invoke<Record<string, string | null>>("ai_key_status").then((keys) => {
+          if (!dialog.hidden && !current && service === "vibi" && !keys?.vibi && keys?.elevenlabs) start("elevenlabs");
+        }).catch(() => undefined);
+      }
+      if (current) void loadModels(serviceOf(current), current.provider);
       search.focus();
       return new Promise((done) => { resolve?.(null); resolve = done; });
     },
@@ -409,11 +454,11 @@ export function vibiVoiceRow(studio: VibiStudio, use: "dubbing" | "documentary",
 } {
   const toggle = element("input", { type: "checkbox", className: "switch" });
   toggle.setAttribute("role", "switch");
-  const title = element("strong", { textContent: use === "dubbing" ? "Giọng Vibi.pro (ElevenLabs, MiniMax)" : "Đọc bằng giọng Vibi.pro" });
+  const title = element("strong", { textContent: use === "dubbing" ? "Giọng đám mây (Vibi.pro, ElevenLabs)" : "Đọc bằng giọng Vibi.pro hoặc ElevenLabs" });
   const summary = element("small", { className: "vibi-row-summary" });
   const pick = element("button", { type: "button", className: "btn small", textContent: "Chọn giọng…" });
   const fallback = element("small", { className: "vibi-row-fallback", hidden: true,
-    textContent: "Giọng trong máy bên dưới chỉ dùng khi Vibi.pro lỗi hoặc hết credit." });
+    textContent: "Giọng trong máy bên dưới chỉ dùng khi Vibi.pro hoặc ElevenLabs lỗi, hay hết credit." });
   const root = element("div", { className: "vibi-row" },
     element("label", { className: "switch-row" }, element("span", {}, title, summary), toggle), pick, fallback);
   function refresh(): void {
@@ -447,65 +492,78 @@ export function vibiVoiceRow(studio: VibiStudio, use: "dubbing" | "documentary",
   return { element: root, refresh, choice: loadChoice };
 }
 
-/** Cài đặt › Giọng đọc: the Vibi.pro key, its balance, the chosen voice and where it is used. */
-export function mountVibiSettings(container: HTMLElement, invoke: Invoke, studio: VibiStudio, onChange: () => void): { refresh(): void } {
+/** One service's key in Cài đặt › Giọng đọc: save, check (balance), remove, and where to get one. */
+function keyCard(invoke: Invoke, provider: VibiService, onSaved: () => Promise<void>): { element: HTMLElement; paint(saved: string | null): void } {
+  const name = provider === "elevenlabs" ? "ElevenLabs" : "Vibi.pro";
   const status = element("span", { className: "ai-key-status", textContent: "Đang kiểm tra…" });
-  const head = element("div", { className: "ai-key-head" }, element("span", { textContent: "Khóa API Vibi.pro" }), status);
+  const head = element("div", { className: "ai-key-head" }, element("span", { textContent: `Khóa API ${name}` }), status);
   const page = element("button", { type: "button", className: "link ai-key-page", textContent: "Mở trang lấy khóa" });
-  const where = element("p", { className: "hint" }, "Đăng nhập vibi.pro, mở trang Docs: khóa (bắt đầu bằng sk_) nằm ở thanh trên cùng, bấm Copy. ", page);
+  const where = element("p", { className: "hint" }, provider === "elevenlabs"
+    ? "Đăng nhập elevenlabs.io, mở Developers › API Keys, tạo khóa (bắt đầu bằng sk_) và cho phép Text to Speech, Voices và User. Dùng giọng Thư viện qua API cần gói trả phí. "
+    : "Đăng nhập vibi.pro, mở trang Docs: khóa (bắt đầu bằng sk_) nằm ở thanh trên cùng, bấm Copy. ", page);
   const input = element("input", { type: "password", autocomplete: "off", placeholder: "sk_…" });
-  input.setAttribute("aria-label", "Khóa API Vibi.pro");
+  input.setAttribute("aria-label", `Khóa API ${name}`);
   const save = element("button", { type: "button", className: "btn primary", textContent: "Lưu" });
   const check = element("button", { type: "button", className: "btn", textContent: "Kiểm tra khóa" });
   const remove = element("button", { type: "button", className: "link", textContent: "Xóa khóa", hidden: true });
   const state = element("p", { className: "discover-state", role: "status" });
-  const keyCard = element("div", { className: "ai-key-card vibi-key-card" }, head, where,
+  const card = element("div", { className: "ai-key-card vibi-key-card" }, head, where,
     element("div", { className: "post-key-actions" }, input, save, check, remove), state);
-  // One voice serves both rows: a change in either repaints both and the pages' rows.
-  const changed = () => { dubbing.refresh(); documentary.refresh(); onChange(); };
-  const dubbing = vibiVoiceRow(studio, "dubbing", changed);
-  const documentary = vibiVoiceRow(studio, "documentary", changed);
-  const note = element("p", { className: "hint", textContent: "Khóa được Windows mã hóa và chỉ gửi tới Vibi.pro khi tạo giọng. Mỗi câu đã đọc được lưu lại trên máy, đọc lại không tốn thêm credit. Hết credit hoặc khóa lỗi khi lồng tiếng: DubFlow tự dùng giọng có sẵn và báo lý do." });
-  container.replaceChildren(keyCard, element("div", { className: "vibi-uses" }, dubbing.element, documentary.element), note);
-
+  card.dataset.service = provider;
   let saved: string | null = null;
-  async function refresh(): Promise<void> {
-    try {
-      const keys = await invoke<Record<string, string | null>>("ai_key_status");
-      saved = keys.vibi ?? null;
-    } catch { saved = null; }
+  function paint(value: string | null): void {
+    saved = value;
     status.textContent = saved ? `Đã lưu (${saved})` : "Chưa có khóa";
     status.classList.toggle("saved", Boolean(saved));
     input.placeholder = saved ? "Dán khóa mới để thay" : "sk_…";
     remove.hidden = !saved;
     check.disabled = !saved && !input.value.trim();
-    dubbing.refresh();
-    documentary.refresh();
   }
   async function checkKey(key?: string): Promise<void> {
-    state.textContent = "Đang kiểm tra với Vibi.pro…";
+    state.textContent = `Đang kiểm tra với ${name}…`;
     try {
-      const me = await invoke<{ credit_balance?: number | null; email?: string }>("vibi_call", { request: { action: "me" }, key: key ?? null });
+      const me = await invoke<{ credit_balance?: number | null; email?: string }>("vibi_call", { request: { action: "me", service: provider }, key: key ?? null });
       state.textContent = `Khóa dùng được${me.email ? ` (${me.email})` : ""}${typeof me.credit_balance === "number" ? `: còn ${me.credit_balance.toLocaleString("vi-VN")} credit` : ""}.`;
     } catch (error) { state.textContent = message(error); }
   }
-  page.addEventListener("click", () => { invoke("ai_key_page", { provider: "vibi" }).catch((error) => { state.textContent = `Không mở được trang: ${message(error)}`; }); });
+  page.addEventListener("click", () => { invoke("ai_key_page", { provider }).catch((error) => { state.textContent = `Không mở được trang: ${message(error)}`; }); });
   input.addEventListener("input", () => { check.disabled = !saved && !input.value.trim(); });
   save.addEventListener("click", async () => {
     const key = input.value.trim();
-    if (!key) { state.textContent = "Dán khóa Vibi.pro vào ô trước."; return; }
+    if (!key) { state.textContent = `Dán khóa ${name} vào ô trước.`; return; }
     try {
-      await invoke("ai_key_set", { provider: "vibi", key });
+      await invoke("ai_key_set", { provider, key });
       input.value = "";
-      await refresh();
+      await onSaved();
       await checkKey();
     } catch (error) { state.textContent = message(error); }
   });
   check.addEventListener("click", () => void checkKey(input.value.trim() || undefined));
   remove.addEventListener("click", async () => {
-    try { await invoke("ai_key_delete", { provider: "vibi" }); state.textContent = "Đã xóa khóa Vibi.pro."; await refresh(); }
+    try { await invoke("ai_key_delete", { provider }); state.textContent = `Đã xóa khóa ${name}.`; await onSaved(); }
     catch (error) { state.textContent = message(error); }
   });
+  return { element: card, paint };
+}
+
+/** Cài đặt › Giọng đọc: the Vibi.pro and ElevenLabs keys, their balance, the chosen voice and where it is used. */
+export function mountVibiSettings(container: HTMLElement, invoke: Invoke, studio: VibiStudio, onChange: () => void): { refresh(): void } {
+  const cards = (["vibi", "elevenlabs"] as const).map((provider) => keyCard(invoke, provider, () => refresh()));
+  // One voice serves both rows: a change in either repaints both and the pages' rows.
+  const changed = () => { dubbing.refresh(); documentary.refresh(); onChange(); };
+  const dubbing = vibiVoiceRow(studio, "dubbing", changed);
+  const documentary = vibiVoiceRow(studio, "documentary", changed);
+  const note = element("p", { className: "hint", textContent: "Mỗi khóa được Windows mã hóa và chỉ gửi tới đúng dịch vụ của nó (Vibi.pro hoặc ElevenLabs) khi tạo giọng. Mỗi câu đã đọc được lưu lại trên máy, đọc lại không tốn thêm credit. Hết credit hoặc khóa lỗi khi lồng tiếng: DubFlow tự dùng giọng có sẵn và báo lý do." });
+  container.replaceChildren(...cards.map((card) => card.element), element("div", { className: "vibi-uses" }, dubbing.element, documentary.element), note);
+
+  async function refresh(): Promise<void> {
+    let keys: Record<string, string | null> = {};
+    try { keys = await invoke<Record<string, string | null>>("ai_key_status"); } catch { keys = {}; }
+    cards[0].paint(keys.vibi ?? null);
+    cards[1].paint(keys.elevenlabs ?? null);
+    dubbing.refresh();
+    documentary.refresh();
+  }
   void refresh();
   return { refresh: () => void refresh() };
 }

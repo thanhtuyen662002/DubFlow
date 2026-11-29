@@ -35,11 +35,11 @@ def _narrate(args: argparse.Namespace) -> dict[str, object]:
 
 
 def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict) -> dict[str, object]:
-    """The narration in a Vibi.pro voice (#632): settings in a JSON file, the key in DUBFLOW_VIBI_KEY."""
-    import os
+    """The narration in a Vibi.pro voice (#632), or an ElevenLabs voice with the user's ElevenLabs key: settings in a JSON
+    file, the key in DUBFLOW_VIBI_KEY or DUBFLOW_ELEVENLABS_KEY."""
     from engine.dubflow.tts import vibi
 
-    key = os.environ.pop(vibi.KEY_ENV, "")
+    keys = vibi.take_keys()
     try:
         settings = vibi.VoiceSettings.from_mapping(json.loads(args.vibi.read_text(encoding="utf-8")))
     except (OSError, ValueError) as error:
@@ -50,12 +50,12 @@ def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict) -
 
     def speaker(_report):
         try:
-            return vibi.VibiSpeaker(settings, key, args.ffmpeg, cache_root=args.model_root / "vibi-cache", cancelled=cancel.exists)
+            return vibi.VibiSpeaker(settings, keys[settings.service], args.ffmpeg, cache_root=args.model_root / "vibi-cache", cancelled=cancel.exists)
         except vibi.VibiError as error:
             raise DocuError(error.message) from error
 
     class _Speaker:
-        """Vibi's errors as the page's plain messages."""
+        """Vibi.pro's and ElevenLabs' errors as the page's plain messages."""
 
         def __init__(self, inner):
             self.inner = inner
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         speak.add_argument(f"--{name}", type=Path, required=True)
     speak.add_argument("--voice", required=True)
     speak.add_argument("--speed", type=float, default=1.0)
-    speak.add_argument("--vibi", type=Path, help="a Vibi.pro voice's settings (JSON) instead of the on-device voice")
+    speak.add_argument("--vibi", type=Path, help="a Vibi.pro or ElevenLabs voice's settings (JSON) instead of the on-device voice")
     visuals = commands.add_parser("plan", help="cut the sources into the visual plan the rough cut follows")
     for name in ("run-dir", "app-root", "model-root", "ffmpeg"):
         visuals.add_argument(f"--{name}", type=Path, required=True)

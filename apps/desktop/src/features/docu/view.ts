@@ -600,7 +600,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     $("#docu-voice").closest("label")!.hidden = onVibi;
     $("#docu-speed").closest("label")!.hidden = onVibi;
     $("#docu-narration-note").textContent = onVibi
-      ? "Đọc bằng giọng Vibi.pro với thông số đã chọn (tốc độ chỉnh trong “Đổi giọng…”). Lời đọc được chuẩn hóa ở -16 LUFS; câu đã đọc được lưu lại, tạo lại không tốn thêm credit."
+      ? `Đọc bằng giọng ${cloud?.settings?.service === "elevenlabs" ? "ElevenLabs" : "Vibi.pro"} với thông số đã chọn (tốc độ chỉnh trong “Đổi giọng…”). Lời đọc được chuẩn hóa ở -16 LUFS; câu đã đọc được lưu lại, tạo lại không tốn thêm credit.`
       : "Lần đầu DubFlow tải giọng đọc tiếng Anh (khoảng 370 MB). Lời đọc được chuẩn hóa ở -16 LUFS; câu nào không đổi sẽ không phải đọc lại.";
     $<HTMLButtonElement>("#docu-narrate").disabled = running || !selected || (!voices.length && !onVibi);
     $<HTMLButtonElement>("#docu-narrate").textContent = info.timeline ? "Tạo lại lời đọc" : "Tạo lời đọc";

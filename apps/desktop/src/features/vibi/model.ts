@@ -1,16 +1,23 @@
 /**
- * Vibi.pro voices (ElevenLabs, MiniMax) with the user's own key (#632): the
- * chosen voice and every parameter, kept in WebView storage (not a secret; the
- * key lives in Windows Credential Manager on the host).
+ * Vibi.pro voices (ElevenLabs, MiniMax) with the user's own key (#632), and
+ * ElevenLabs voices straight from ElevenLabs with the user's own ElevenLabs
+ * key: the chosen voice and every parameter, kept in WebView storage (not a
+ * secret; the keys live in Windows Credential Manager on the host).
  */
 
 export type VibiProvider = "elevenlabs" | "minimax";
-export type VibiSource = "shared" | "default" | "system" | "cloned";
+/** Where the speech comes from: Vibi.pro, or ElevenLabs itself (its own key, "khóa riêng"). */
+export type VibiService = "vibi" | "elevenlabs";
+export type VibiSource = "shared" | "default" | "system" | "cloned" | "mine";
 
 /** One voice and all of its parameters, as the engine's VoiceSettings reads them. */
 export type VibiSettings = {
+  /** Absent means Vibi.pro (every choice saved before ElevenLabs could be used directly). */
+  service?: VibiService;
   provider: VibiProvider;
   voice_id: string;
+  /** A shared-library voice's owner (ElevenLabs itself): the host adds the voice to the account when ElevenLabs asks. */
+  owner_id?: string;
   voice_name: string;
   model_id: string;
   language_code?: string;
@@ -38,6 +45,7 @@ export type VibiVoice = {
   image_url: string;
   tags: string[];
   popularity: number | null;
+  owner_id?: string;
 };
 
 export type VibiModel = { model_id: string; name: string; description: string; can_use_style?: boolean; can_use_speaker_boost?: boolean };
@@ -46,12 +54,36 @@ export type VibiModel = { model_id: string; name: string; description: string; c
 export type VibiUse = { dubbing: boolean; documentary: boolean };
 export type VibiChoice = { settings: VibiSettings | null; use: VibiUse };
 
-export const SOURCES: Record<VibiSource, { provider: VibiProvider; label: string; hint: string }> = {
+export type SourceInfo = { provider: VibiProvider; label: string; hint: string };
+
+export const SOURCES: Partial<Record<VibiSource, SourceInfo>> = {
   shared: { provider: "elevenlabs", label: "ElevenLabs · Thư viện", hint: "Hàng nghìn giọng cộng đồng, lọc theo giới tính, tuổi, giọng vùng, mục đích" },
   default: { provider: "elevenlabs", label: "ElevenLabs · Mặc định", hint: "Các giọng gốc của ElevenLabs" },
   system: { provider: "minimax", label: "MiniMax · Hệ thống", hint: "Giọng MiniMax theo ngôn ngữ, giới tính, mục đích" },
   cloned: { provider: "minimax", label: "MiniMax · Nhân bản", hint: "Giọng bạn đã nhân bản trên Vibi.pro" },
 };
+
+export const SERVICES: Record<VibiService, { label: string; hint: string }> = {
+  vibi: { label: "Vibi.pro", hint: "ElevenLabs và MiniMax qua tài khoản Vibi.pro" },
+  elevenlabs: { label: "ElevenLabs (khóa riêng)", hint: "Thẳng từ ElevenLabs bằng khóa API ElevenLabs của bạn" },
+};
+
+/** Each service's voice sources, in tab order. */
+export const SERVICE_SOURCES: Record<VibiService, Partial<Record<VibiSource, SourceInfo>>> = {
+  vibi: SOURCES,
+  elevenlabs: {
+    shared: { provider: "elevenlabs", label: "Thư viện", hint: "Hàng nghìn giọng cộng đồng; dùng qua API cần gói ElevenLabs trả phí" },
+    default: { provider: "elevenlabs", label: "Mặc định", hint: "Các giọng gốc của ElevenLabs, gói nào cũng dùng được" },
+    mine: { provider: "elevenlabs", label: "Giọng của tôi", hint: "Giọng bạn đã nhân bản hoặc đã thêm từ Thư viện trên ElevenLabs" },
+  },
+};
+
+export function sourceInfo(service: VibiService, source: VibiSource): SourceInfo {
+  return SERVICE_SOURCES[service][source] ?? Object.values(SERVICE_SOURCES[service])[0]!;
+}
+
+export const serviceOf = (settings: Pick<VibiSettings, "service"> | null | undefined): VibiService =>
+  settings?.service === "elevenlabs" ? "elevenlabs" : "vibi";
 
 /** Shown before the key lists the account's own models (and if listing fails). */
 export const FALLBACK_MODELS: Record<VibiProvider, VibiModel[]> = {
@@ -89,8 +121,11 @@ const clamp = (value: unknown, low: number, high: number, fallback: number): num
   return Math.round(Math.min(high, Math.max(low, number)) * 1000) / 1000;
 };
 
-export function defaultSettings(provider: VibiProvider, voice?: Pick<VibiVoice, "voice_id" | "name" | "preview_url">): VibiSettings {
+export function defaultSettings(provider: VibiProvider, voice?: Pick<VibiVoice, "voice_id" | "name" | "preview_url"> & { owner_id?: string },
+                                service: VibiService = "vibi"): VibiSettings {
+  const direct = service === "elevenlabs" && provider === "elevenlabs";
   return {
+    ...(direct ? { service: "elevenlabs" as const } : {}), ...(direct && voice?.owner_id ? { owner_id: voice.owner_id } : {}),
     provider, voice_id: voice?.voice_id ?? "", voice_name: voice?.name ?? "", preview_url: voice?.preview_url || undefined,
     model_id: provider === "elevenlabs" ? MEGA_PROJECTS.model_id : FALLBACK_MODELS.minimax[0].model_id,
     ...(provider === "elevenlabs" ? { stability: MEGA_PROJECTS.stability, similarity_boost: MEGA_PROJECTS.similarity_boost, style: MEGA_PROJECTS.style }
@@ -107,7 +142,11 @@ export function normalizeSettings(value: unknown): VibiSettings | null {
   if (!provider || typeof item.voice_id !== "string" || !/^[A-Za-z0-9_.:()\- ]{1,128}$/.test(item.voice_id.trim())) return null;
   const model = typeof item.model_id === "string" && /^[A-Za-z0-9_.:()\- ]{1,80}$/.test(item.model_id) ? item.model_id : defaultSettings(provider).model_id;
   const speed = provider === "elevenlabs" ? LIMITS.elevenlabs.speed : LIMITS.minimax.speed;
+  const direct = item.service === "elevenlabs" && provider === "elevenlabs";
+  if (item.service !== undefined && item.service !== null && item.service !== "vibi" && !direct) return null;
+  const owner = direct && typeof item.owner_id === "string" && /^[A-Za-z0-9]{1,128}$/.test(item.owner_id) ? item.owner_id : null;
   return {
+    ...(direct ? { service: "elevenlabs" as const } : {}), ...(owner ? { owner_id: owner } : {}),
     provider, voice_id: item.voice_id.trim(), model_id: model,
     voice_name: typeof item.voice_name === "string" ? item.voice_name.replace(/\s+/g, " ").trim().slice(0, 120) : "",
     ...(typeof item.language_code === "string" && /^[A-Za-z ()-]{2,40}$/.test(item.language_code) ? { language_code: item.language_code } : {}),
@@ -127,11 +166,18 @@ export function withMegaProjects(settings: VibiSettings): VibiSettings {
   return settings.provider === "elevenlabs" ? { ...settings, ...MEGA_PROJECTS } : settings;
 }
 
-/** What the engine receives for one use: the language set by where the voice speaks. */
+/** What the engine receives for one use: the language set by where the voice speaks. A Vibi voice is sent as it always was. */
 export function settingsFor(settings: VibiSettings, use: "dubbing" | "documentary"): Record<string, unknown> {
   const language = use === "dubbing" ? (settings.provider === "elevenlabs" ? "vi" : "Vietnamese") : (settings.provider === "elevenlabs" ? "en" : "English");
-  const { preview_url: _preview, ...rest } = settings;
-  return { ...rest, language_code: language };
+  const { preview_url: _preview, service, owner_id: owner, ...rest } = settings;
+  const direct = service === "elevenlabs" ? { service, ...(owner ? { owner_id: owner } : {}) } : {};
+  return { ...rest, ...direct, language_code: language };
+}
+
+/** Multilingual v2 has no Vietnamese (https://elevenlabs.io/docs/overview/models): a Vietnamese dub needs another model. */
+export function vietnameseAdvice(settings: VibiSettings, use: "dubbing" | "documentary"): string | null {
+  return use === "dubbing" && settings.provider === "elevenlabs" && settings.model_id === "eleven_multilingual_v2"
+    ? "Multilingual v2 không có tiếng Việt; lồng tiếng Việt nên chọn Turbo v2.5, Flash v2.5 hoặc v3." : null;
 }
 
 const percent = (value: number) => `${Math.round(value * 100)} %`;
@@ -146,7 +192,8 @@ export function settingsSummary(settings: VibiSettings): string {
   if (settings.provider === "minimax") {
     return `${name} · MiniMax ${modelName("minimax", settings.model_id)} · tốc độ ${settings.speed}× · cao độ ${settings.pitch > 0 ? "+" : ""}${settings.pitch} · âm lượng ${settings.vol}`;
   }
-  return `${name} · ElevenLabs ${modelName("elevenlabs", settings.model_id)} · ổn định ${percent(settings.stability)} · rõ ${percent(settings.similarity_boost)} · kịch tính ${percent(settings.style)}` +
+  const source = serviceOf(settings) === "elevenlabs" ? "ElevenLabs (khóa riêng)" : "ElevenLabs";
+  return `${name} · ${source} ${modelName("elevenlabs", settings.model_id)} · ổn định ${percent(settings.stability)} · rõ ${percent(settings.similarity_boost)} · kịch tính ${percent(settings.style)}` +
     (settings.speed !== 1 ? ` · tốc độ ${settings.speed}×` : "");
 }
 
@@ -199,6 +246,7 @@ export function parseVoicePage(value: unknown): { voices: VibiVoice[]; hasMore: 
       image_url: text(item.image_url, 2000).startsWith("https://") ? text(item.image_url, 2000) : "",
       tags: Array.isArray(item.tags) ? item.tags.filter((tag): tag is string => typeof tag === "string").slice(0, 8) : [],
       popularity: typeof item.popularity === "number" ? item.popularity : null,
+      ...(typeof item.owner_id === "string" && /^[A-Za-z0-9]{1,128}$/.test(item.owner_id) ? { owner_id: item.owner_id } : {}),
     }));
   return { voices, hasMore: page.has_more === true, total: typeof page.total === "number" ? page.total : null };
 }

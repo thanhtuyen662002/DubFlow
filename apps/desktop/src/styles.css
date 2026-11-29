@@ -2526,6 +2526,10 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .vibi-balance { display: block; margin-top: 2px; }
 .vibi-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(320px, 1fr); }
 .vibi-browser { display: flex; flex-direction: column; min-height: 0; padding: 14px 16px 12px 20px; border-right: 1px solid var(--line); }
+.vibi-services { display: inline-flex; align-self: flex-start; width: fit-content; gap: 2px; padding: 2px; margin-bottom: 10px; border: 1px solid var(--line-strong); border-radius: 999px; }
+.vibi-service { height: 28px; padding: 0 14px; border: 0; border-radius: 999px; background: transparent; color: var(--text-2); font-weight: 600; font-size: 13px; cursor: pointer; }
+.vibi-service:hover { background: var(--hover); color: var(--text); }
+.vibi-service[aria-checked="true"] { background: var(--select); color: var(--accent-text); }
 .vibi-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .vibi-tab { height: 30px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 999px; background: transparent; color: var(--text-2); font-weight: 600; font-size: 13px; cursor: pointer; }
 .vibi-tab:hover { background: var(--hover); color: var(--text); }
@@ -2580,6 +2584,7 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .vibi-row-summary { display: block; overflow-wrap: anywhere; }
 .vibi-uses { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
 .vibi-key-card { margin-top: 4px; }
+.vibi-key-card + .vibi-key-card { margin-top: 12px; }
 @media (max-width: 860px) {
   .vibi-body { grid-template-columns: 1fr; overflow: auto; }
   .vibi-browser { border-right: 0; border-bottom: 1px solid var(--line); min-height: 420px; }
