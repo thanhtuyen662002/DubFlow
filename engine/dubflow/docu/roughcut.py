@@ -19,7 +19,7 @@ from typing import Any, Callable, Sequence
 from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import graphics, infographic, mapgen, overlays, safezone, soundscape
+from . import audiolib, automix, graphics, infographic, mapgen, overlays, safezone, soundscape
 from .narration import _Status
 from .project import DocuError, Spec, replace, script_path, work_dir, write_json
 from .script import CHAPTERS, load_draft
@@ -255,6 +255,89 @@ def mux_argv(ffmpeg: Path, concat: str, narration: Path, seconds: float, output:
                            "-movflags", "+faststart", "-f", "mp4", str(output)]
 
 
+def auto_mux_argv(ffmpeg: Path, concat: str, narration: Path, seconds: float, output: Path, buses: Sequence[tuple[str, Path]],
+                  gain_db: float = 0.0) -> list[str]:
+    """Picture and the auto mix (#1026): the voice and each bus (music, ambience, transitions, UI) into the -1 dB limiter."""
+    head = [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", concat, "-i", str(narration)]
+    for _name, path in buses:
+        head += ["-i", str(path)]
+    return head + ["-filter_complex", automix.master_filter([name for name, _ in buses], gain_db), "-map", "0:v:0", "-map", "[audio]",
+                   "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{seconds:.3f}",
+                   "-movflags", "+faststart", "-f", "mp4", str(output)]
+
+
+def _bus(name: str, built: tuple[list[str], list[Path]] | None, work: Path, runner: Callable, cancelled: Callable[[], bool],
+         status: Any, message: str) -> Path | None:
+    """One bus WAV, made again only when its recipe or one of its files changed."""
+    if built is None:
+        return None
+    argv, files = built
+    key = {"argv": argv[1:], "files": [[str(path), path.stat().st_size, path.stat().st_mtime_ns] for path in files if path.is_file()]}
+    out = work / f"{name}.wav"
+    if _receipt(work / f"{name}.json") != {"key": key} or not out.is_file():
+        status.write(message=message)
+        runner(argv, work, cancelled)
+        (work / f"{name}.partial.wav").replace(out)
+        write_json(work / f"{name}.json", {"key": key})
+    return out
+
+
+def _auto_mix(run_dir: Path, work: Path, *, ffmpeg: Path, runner: Callable, cancelled: Callable[[], bool], status: Any,
+              measure: Callable[[Path], dict[str, float] | None], script: dict[str, Any], timeline: dict[str, Any],
+              plan: dict[str, Any], events: Sequence[overlays.Event], options: dict[str, Any], narration: Path, seconds: float,
+              output: Path) -> None:
+    """Build the auto mix's buses, mux them under the picture, bring the master into range and write the report."""
+    l_vo, measured_vo = automix.narration_level(measure(narration))
+
+    def r_vocal_of(path: Path) -> float | None:
+        samples = audiolib.decode_mono(ffmpeg, path, seconds=60)
+        return audiolib.vocal_ratio_chunked(samples, 16_000) if samples else None
+    planner = automix.Planner(run_dir, script, timeline, seconds, l_vo, measure, r_vocal_of)
+    buses: list[tuple[str, Path]] = []
+    parts: list[automix.Segment] = []
+    spans: list[automix.MusicSpan] = []
+    layers: list[dict[str, Any]] = []
+    cues: list[automix.Cue] = []
+    if options["music"] != "none":
+        file = None
+        if options["music"] == "file":
+            file = Path(options["music_path"])
+            if not file.is_file():
+                raise DocuError(f"Không tìm thấy file nhạc nền: {file.name}")
+        parts, spans = planner.music(file)
+        bed = _bus("bed", automix.music_argv(ffmpeg, spans, parts, planner.gaps, seconds, work / "bed.partial.wav"), work, runner,
+                   cancelled, status, "Đang tạo nhạc nền theo giọng đọc…")
+        if bed is not None:
+            buses.append(("music", bed))
+    if options["sfx"]:
+        layers = planner.ambience()
+        room = _bus("ambience", automix.ambience_argv(ffmpeg, layers, l_vo, seconds, work / "ambience.partial.wav"), work, runner,
+                    cancelled, status, "Đang tạo âm thanh môi trường…")
+        cues = planner.cues(plan, events)
+        hits = _bus("hits", automix.cues_argv(ffmpeg, [cue for cue in cues if cue.bus == "transitions"], seconds, work / "hits.partial.wav",
+                                              "hits"), work, runner, cancelled, status, "Đang đặt tiếng nhấn chuyển hồi…")
+        ui = _bus("ui", automix.cues_argv(ffmpeg, [cue for cue in cues if cue.bus == "ui"], seconds, work / "ui.partial.wav", "ui"),
+                  work, runner, cancelled, status, "Đang đặt âm thanh đồ họa…")
+        buses += [(name, path) for name, path in (("ambience", room), ("transitions", hits), ("ui", ui)) if path is not None]
+    status.write(message="Đang ghép hình với lời đọc…")
+    if not buses:
+        runner(mux_argv(ffmpeg, "concat.txt", narration, seconds, output), work, cancelled)
+    else:
+        runner(auto_mux_argv(ffmpeg, "concat.txt", narration, seconds, output, buses), work, cancelled)
+    first = (measure(output) or {}).get("integrated_lufs")
+    gain = automix.correction_db(first) if buses else 0.0
+    final = first
+    if gain:
+        status.write(message="Đang chỉnh âm lượng tổng…")
+        runner(auto_mux_argv(ffmpeg, "concat.txt", narration, seconds, output, buses, gain), work, cancelled)
+        final = (measure(output) or {}).get("integrated_lufs")
+    value = automix.report(planner, spans, parts, layers, cues, measured_vo)
+    value["buses_measured_lufs"] = {"voice": l_vo if measured_vo else None,
+                                    **{name: (measure(path) or {}).get("integrated_lufs") for name, path in buses}}
+    value["master"].update({"measured_lufs": first, "correction_db": gain, "final_lufs": final})
+    write_json(work / automix.REPORT, value)
+
+
 def _clock(seconds: float) -> str:
     total = int(seconds)
     return f"{total // 3600}:{total // 60 % 60:02d}:{total % 60:02d}" if total >= 3600 else f"{total // 60}:{total % 60:02d}"
@@ -386,7 +469,9 @@ def _generated(kind: str, graphic: dict[str, Any], *, index: int, count: int, ba
 
 
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner: Callable = run_ffmpeg,
-        encoders: Sequence[str] = ENCODERS, pipe: Callable[[graphics.FrameSource], Callable] = graphics.pipe_runner) -> dict[str, Any]:
+        encoders: Sequence[str] = ENCODERS, pipe: Callable[[graphics.FrameSource], Callable] = graphics.pipe_runner,
+        measure: Callable[[Path], dict[str, float] | None] | None = None) -> dict[str, Any]:
+    """Render documentary.mp4. ``measure`` reads a file's loudness for the auto mix (default: FFmpeg ``ebur128``)."""
     work = work_dir(run_dir) / "render"
     work.mkdir(parents=True, exist_ok=True)
     cancel = work / "cancel"
@@ -545,6 +630,12 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
             parts.append("card.mp4")
             seconds += END_CARD
         (work / "concat.txt").write_text("".join(f"file '{part}'\n" for part in parts), encoding="utf-8")
+        if options.get("mix") == "auto":
+            partial = work / "documentary.partial.mp4"
+            _auto_mix(run_dir, work, ffmpeg=ffmpeg, runner=ffmpeg_runner, cancelled=cancel.exists, status=status,
+                      measure=measure or (lambda path: audiolib.measure(ffmpeg, path)), script=script, timeline=timeline, plan=plan,
+                      events=events, options=options, narration=narration, seconds=seconds, output=partial)
+            return _finish(run_dir, spec, script, timeline, status, partial, seconds, options)
         bed = None
         mega = options.get("mix") == "mega"
         bed_lufs = overlays.MEGA_BED_LUFS if mega else overlays.BED_LUFS
@@ -581,15 +672,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         status.write(message="Đang ghép hình với lời đọc…")
         partial = work / "documentary.partial.mp4"
         ffmpeg_runner(mux_argv(ffmpeg, "concat.txt", narration, seconds, partial, bed, ambience, mega), work, cancel.exists)
-        try:
-            replace(partial, run_dir / VIDEO)
-        except PermissionError as error:
-            raise DocuError("documentary.mp4 đang mở ở chỗ khác (trình phát hay trình chỉnh sửa); hãy đóng nó rồi dựng lại") from error
-        write_json(run_dir / "source_credit.json", {"schema_version": 1, "sources": credits(spec)})
-        (run_dir / "description.txt").write_text(description(script, timeline, spec), encoding="utf-8", newline="\n")
-        status.write(state="COMPLETED", done=status.value["total"], message="Đã dựng bản nháp", path=str(run_dir / VIDEO),
-                     duration=round(seconds, 3), overlays=overlays.describe(options))
-        return status.value
+        return _finish(run_dir, spec, script, timeline, status, partial, seconds, options)
     except Cancelled:
         status.write(state="CANCELLED", message="Đã hủy dựng bản nháp")
         return status.value
@@ -600,6 +683,19 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         traceback.print_exc()
         status.write(state="FAILED", message=f"Không dựng được bản nháp ({type(error).__name__}: {str(error)[:200]}); hãy thử lại")
         return status.value
+
+
+def _finish(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[str, Any], status: Any, partial: Path, seconds: float,
+            options: dict[str, Any]) -> dict[str, Any]:
+    try:
+        replace(partial, run_dir / VIDEO)
+    except PermissionError as error:
+        raise DocuError("documentary.mp4 đang mở ở chỗ khác (trình phát hay trình chỉnh sửa); hãy đóng nó rồi dựng lại") from error
+    write_json(run_dir / "source_credit.json", {"schema_version": 1, "sources": credits(spec)})
+    (run_dir / "description.txt").write_text(description(script, timeline, spec), encoding="utf-8", newline="\n")
+    status.write(state="COMPLETED", done=status.value["total"], message="Đã dựng bản nháp", path=str(run_dir / VIDEO),
+                 duration=round(seconds, 3), overlays=overlays.describe(options))
+    return status.value
 
 
 def _encode(runner: Callable, encoders: Sequence[str], current: str, work: Path, cancelled: Callable[[], bool],

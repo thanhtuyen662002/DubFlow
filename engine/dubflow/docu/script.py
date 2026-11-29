@@ -20,11 +20,16 @@ from .project import DocuError, Spec, context_path
 CHAPTERS = ("HOOK", "PROBLEM", "ENGINEERING_SOLUTION", "CRITICAL_EVALUATION")
 CHAPTER_NAMES = {"HOOK": "Mở đầu", "PROBLEM": "Vấn đề", "ENGINEERING_SOLUTION": "Giải pháp kỹ thuật",
                  "CRITICAL_EVALUATION": "Đánh giá"}
-MOODS = ("cinematic_tension_drone", "epic_build", "curious_pulse", "reflective_ambient", "hopeful_rise", "dark_suspense")
+# #1026 adds dark_engineering (act 3's dark side) and outro_open_loop (the closing question's held chord).
+MOODS = ("cinematic_tension_drone", "epic_build", "curious_pulse", "reflective_ambient", "hopeful_rise", "dark_suspense",
+         "dark_engineering", "outro_open_loop")
 DEFAULT_MOODS = {"HOOK": "cinematic_tension_drone", "PROBLEM": "dark_suspense",
                  "ENGINEERING_SOLUTION": "curious_pulse", "CRITICAL_EVALUATION": "reflective_ambient"}
 SFX_TAGS = ("wind_high_altitude", "heavy_machinery_hum", "water_turbine_roar", "data_beeps", "construction_site",
-            "city_traffic", "flowing_water", "rain", "crowd_murmur", "industrial_metal")
+            "city_traffic", "flowing_water", "rain", "crowd_murmur", "industrial_metal",
+            # #1026
+            "desert_wind_sand", "electrical_hv_hum", "underground_cavern_rumble", "server_room_cooling", "ocean_waves_offshore",
+            "steel_bridge_creak", "steam_pressure_hiss", "sub_zero_ice_crack")
 GRAPHIC_TYPES = ("METRIC_CALLOUT", "LOWER_THIRD", "LABEL")
 MAX_SCENES = 160
 MAX_NARRATION = 600

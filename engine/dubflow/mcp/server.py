@@ -179,8 +179,11 @@ TOOLS = [
     _tool("set_render_options", "What the next render_rough_cut draws and plays: the script's number cards and lower-thirds "
           "(graphics, on by default), English captions burned in (captions, off by default: YouTube takes captions_en.srt), "
           "the music bed (music: generated per chapter mood, file with music_path, or none), ducked under the narration, "
-          "and each scene's ambient sound with a hit between acts (sfx, on by default).",
+          "each scene's ambient sound with a hit between acts (sfx, on by default), and the mix: auto (default) sets the music, "
+          "ambience, transition hits and UI sounds from the narrator's loudness, the act and the pauses, with the real-audio "
+          "library when installed (render/audio_mix_report.json lists every level); standard and mega are the earlier mixes.",
           {"project": _PROJECT, "graphics": {"type": "boolean"}, "captions": {"type": "boolean"}, "sfx": {"type": "boolean"},
+           "mix": {"type": "string", "enum": ["auto", "standard", "mega"]},
            "music": {"type": "string", "enum": ["generated", "file", "none"]},
            "music_path": {"type": "string", "description": "Absolute path of the user's own music file (MP3, WAV, M4A, AAC, FLAC, OGG, OPUS)"}},
           ["project"]),
@@ -390,7 +393,8 @@ class Server:
                                                args.get("width"), args.get("clip_index")))
         if name == "set_render_options":
             chosen = overlays.save_options(run, graphics=args.get("graphics"), captions=args.get("captions"),
-                                           music_path=args.get("music_path"), music=args.get("music"), sfx=args.get("sfx"))
+                                           music_path=args.get("music_path"), music=args.get("music"), sfx=args.get("sfx"),
+                                           mix=args.get("mix"))
             return _text({"options": overlays.describe(chosen), "note": "Dựng lại bản nháp (render_rough_cut) để áp dụng"})
         if name == "set_framing":
             return _text({**visual.reframe(run, args.get("preset")), "note": "Dựng lại bản nháp (render_rough_cut) để thấy khung mới"})

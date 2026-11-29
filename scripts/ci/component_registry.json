@@ -577,7 +577,7 @@
     },
     {
       "id": "documentary",
-      "roots": ["engine/dubflow/docu", "engine/dubflow/mcp", "tests/docu", "apps/desktop/src-tauri/src/docu.rs"],
+      "roots": ["engine/dubflow/docu", "engine/dubflow/mcp", "tests/docu", "apps/desktop/src-tauri/src/docu.rs", "scripts/build_docu_audio_library.py"],
       "commands": [["python", "-B", "-m", "unittest", "discover", "-s", "tests/docu", "-p", "test_*.py"]]
     },
     {

@@ -30,7 +30,7 @@ class MegaMixTests(unittest.TestCase):
     def test_mix_option_is_saved_and_described(self):
         with TemporaryDirectory() as temp:
             run = make_run(Path(temp))
-            self.assertEqual(overlays.load_options(run)["mix"], "standard")
+            self.assertEqual(overlays.load_options(run)["mix"], "auto", "#1026: the auto mix is the default")
             self.assertEqual(overlays.save_options(run, mix="mega")["mix"], "mega")
             self.assertEqual(overlays.describe(overlays.load_options(run))["mix"], "mega")
             with self.assertRaises(Exception):

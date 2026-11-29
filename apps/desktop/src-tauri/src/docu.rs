@@ -629,7 +629,7 @@ pub async fn docu_render_options(dir: String, graphics: bool, captions: bool, mu
                                  sfx: Option<bool>, mix: Option<String>) -> Result<Value, String> {
     let dir = docu_dir(&dir)?;
     if !["generated", "file", "none"].contains(&music.as_str()) { return Err(fail("Lựa chọn nhạc nền không hợp lệ")); }
-    if mix.as_deref().is_some_and(|mix| !["standard", "mega"].contains(&mix)) { return Err(fail("Lựa chọn hậu kỳ âm thanh không hợp lệ")); }
+    if mix.as_deref().is_some_and(|mix| !["auto", "standard", "mega"].contains(&mix)) { return Err(fail("Lựa chọn hậu kỳ âm thanh không hợp lệ")); }
     let path = match music_path.as_deref().filter(|value| !value.is_empty()) {
         Some(value) => Some(absolute_file(value, &["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"], Some(512 * 1024 * 1024))
             .map_err(|_| fail("Chọn file nhạc MP3, WAV, M4A, AAC, FLAC, OGG hoặc OPUS"))?),

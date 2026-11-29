@@ -318,7 +318,13 @@ class RenderTests(unittest.TestCase):
                                                 "stream=nb_read_frames", "-of", "json", str(run / "documentary.mp4")],
                                                capture_output=True, text=True, encoding="utf-8", errors="replace").stdout)["streams"][0]["nb_read_frames"]
             self.assertEqual(int(frames), 180)
-            self.assertTrue((run / ".dubflow-work/render/ambience.wav").is_file(), "the UI sounds play even without room tone")
+            # The auto mix (#1026, the default) puts the UI sounds on their own bus: the old synthesised ones stand in for
+            # the library's map sweep and chart rise, which this test has not got.
+            self.assertTrue((run / ".dubflow-work/render/ui.wav").is_file(), "the UI sounds play even without room tone")
+            mix_report = json.loads((run / ".dubflow-work/render/audio_mix_report.json").read_text(encoding="utf-8"))
+            self.assertEqual([(cue["name"], cue["source"]) for cue in mix_report["ui"]],
+                             [("map_radar_sweep", "synth:telemetry_sweep"), ("chart_bar_rise", "synth:hud_slide_tick")])
+            self.assertIsNotNone(mix_report["master"]["final_lufs"])
             # A second render reuses every slice.
             before = (run / ".dubflow-work/render/slice-0003.mp4").stat().st_mtime_ns
             self.assertEqual(roughcut.run(run, spec, ffmpeg=Path(FFMPEG), probe=lambda video: roughcut.probe_display(Path(FFPROBE), video),
