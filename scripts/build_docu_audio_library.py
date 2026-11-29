@@ -33,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Any, Callable, Iterable
 import urllib.error
 import urllib.parse
@@ -53,6 +54,10 @@ BANNED_TAGS = ("voice", "speech", "singing", "vocal", "vocals", "singer", "spoke
 PREVIEW_HOSTS = ("freesound.org", "cdn.freesound.org")
 MAX_DOWNLOAD = 60 * 1024 * 1024
 LOOP_MIN, LOOP_MAX, LOOP_FADE = 30.0, 60.0, 1.5
+# Freesound allows 60 requests a minute; a search every 1.1 s stays under it.
+SEARCH_PAUSE = 1.1
+# The pick is the best rated and most downloaded among the searches' most relevant results, not the whole list.
+RELEVANT = 10
 AUDIO_SUFFIXES = (".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus", ".aif", ".aiff")
 GROUPS = ("music", "ambient", "transitions", "ui")
 
@@ -65,9 +70,10 @@ class LibraryError(Exception):
 
 def search(query: str, duration: tuple[float, float], key: str, *, opener: Callable[..., Any] = urllib.request.urlopen,
            page_size: int = 30) -> list[dict[str, Any]]:
-    """One Freesound text search, CC0 only, within ``duration`` seconds. The key goes in a header, never the URL."""
+    """One Freesound text search, CC0 only, within ``duration`` seconds, most relevant first. The key goes in a header,
+    never the URL."""
     params = {"query": query, "filter": f"{CC0} duration:[{duration[0]:g} TO {duration[1]:g}]", "fields": FIELDS,
-              "sort": "downloads_desc", "page_size": str(page_size)}
+              "sort": "score", "page_size": str(page_size)}
     request = urllib.request.Request(API + "?" + urllib.parse.urlencode(params),
                                      headers={"Authorization": f"Token {key}", "Accept": "application/json",
                                               "User-Agent": "DubFlow audio library builder"})
@@ -96,17 +102,19 @@ def preview_url(item: dict[str, Any]) -> str | None:
     return None
 
 
-def rank(results: Iterable[dict[str, Any]], used: set[int] = frozenset()) -> list[dict[str, Any]]:
-    """CC0 results with a preview and no voice, not used yet: rated 4 or better first, then by downloads."""
+def rank(results: Iterable[dict[str, Any]], used: set[int] = frozenset(), avoid: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """The most relevant CC0 results with a preview and no voice (nor an ``avoid`` word), not used yet; among them, rated 4
+    or better first, then by downloads."""
+    banned = (*BANNED_TAGS, *avoid)
     kept = []
     for item in results:
         words = " ".join([str(item.get("name") or ""), *(str(tag) for tag in item.get("tags") or [])]).casefold()
         if (not is_cc0(item) or preview_url(item) is None or item.get("id") in used
-                or any(re.search(rf"\b{word}\b", words) for word in BANNED_TAGS)):
+                or any(re.search(rf"\b{word}\b", words) for word in banned)):
             continue
         kept.append(item)
     rating = lambda item: float(item.get("avg_rating") or 0.0)  # noqa: E731
-    return sorted(kept, key=lambda item: (rating(item) >= 4.0, int(item.get("num_downloads") or 0), rating(item)), reverse=True)
+    return sorted(kept[:RELEVANT], key=lambda item: (rating(item) >= 4.0, int(item.get("num_downloads") or 0), rating(item)), reverse=True)
 
 
 def download(url: str, *, opener: Callable[..., Any] = urllib.request.urlopen) -> bytes:
@@ -135,11 +143,15 @@ def ffmpeg_path(chosen: str | None) -> str:
     return str(found)
 
 
-def convert(ffmpeg: str, source: Path, target: Path, kind: str) -> None:
-    """48 kHz stereo 16-bit WAV; music and ambience lose their leading and trailing silence, hits and clicks their lead-in."""
+def convert(ffmpeg: str, source: Path, target: Path, kind: str, longest: float | None = None) -> None:
+    """48 kHz stereo 16-bit WAV; music and ambience lose their leading and trailing silence, hits and clicks their lead-in.
+    ``longest`` cuts a longer hit or click to that length with a short fade-out."""
     trim = "silenceremove=start_periods=1:start_threshold=-55dB:start_silence=0.05"
     if kind in ("music", "ambient"):
         trim += f",areverse,{trim},areverse"
+    if longest:
+        fade = min(0.25, longest / 5)
+        trim += f",atrim=0:{longest:g},afade=t=out:st={longest - fade:g}:d={fade:g}"
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_name(target.stem + ".partial.wav")
     argv = [ffmpeg, "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(source), "-af", trim,
@@ -237,8 +249,8 @@ def slots(only: Iterable[str] = GROUPS) -> list[dict[str, Any]]:
                               "queries": info["queries"][number:] + info["queries"][:number], "duration": info["duration"]})
     for group, names in audiolib.GROUPS.items():
         if group in wanted:
-            for name, query in names.items():
-                found.append({"kind": group, "name": name, "relative": f"sfx/{group}/{name}.wav", "queries": [query],
+            for name, queries in names.items():
+                found.append({"kind": group, "name": name, "relative": f"sfx/{group}/{name}.wav", "queries": list(queries),
                               "duration": audiolib.GROUP_DURATIONS[group]})
     return found
 
@@ -265,7 +277,10 @@ def finish(ffmpeg: str, source: Path, root: Path, slot: dict[str, Any], origin: 
            convert_file: Callable[..., None] = convert, analyzer: Callable[..., dict[str, Any]] = analyze) -> dict[str, Any]:
     """Convert ``source`` into its slot (a seamless loop for ambience), measure it and record it."""
     target = root / slot["relative"]
-    convert_file(ffmpeg, source, target, slot["kind"])
+    if slot.get("trim"):
+        convert_file(ffmpeg, source, target, slot["kind"], slot["trim"])
+    else:
+        convert_file(ffmpeg, source, target, slot["kind"])
     if slot["kind"] == "ambient":
         data, rate = read_wav(target)
         write_wav(target, loop_crossfade(data, rate), rate)
@@ -274,9 +289,24 @@ def finish(ffmpeg: str, source: Path, root: Path, slot: dict[str, Any], origin: 
     return entry
 
 
+def pick(slot: dict[str, Any], key: str, used: set[int], *, opener: Callable[..., Any], pause: float,
+         sleep: Callable[[float], None] = time.sleep) -> tuple[dict[str, Any] | None, bool]:
+    """The best result for a slot: each query in its duration range, then each again in the wider range. Returns the
+    result and whether it came from the wider range (a hit or click then gets cut to its group's length)."""
+    avoid = audiolib.AVOID.get(slot["name"], ())
+    for wide, duration in ((False, slot["duration"]), (True, audiolib.WIDE_DURATIONS[slot["kind"]])):
+        for query in slot["queries"]:
+            sleep(pause)
+            ranked = rank(search(query, duration, key, opener=opener), used, avoid)
+            if ranked:
+                return ranked[0], wide
+    return None, False
+
+
 def fetch(root: Path, key: str, ffmpeg: str, *, only: Iterable[str] = GROUPS, dry_run: bool = False, force: bool = False,
           limit: int | None = None, opener: Callable[..., Any] = urllib.request.urlopen, log: Callable[[str], None] = print,
-          convert_file: Callable[..., None] = convert, analyzer: Callable[..., dict[str, Any]] = analyze) -> dict[str, int]:
+          convert_file: Callable[..., None] = convert, analyzer: Callable[..., dict[str, Any]] = analyze,
+          pause: float = SEARCH_PAUSE, sleep: Callable[[float], None] = time.sleep) -> dict[str, int]:
     """Fill every empty slot from Freesound (CC0). Returns counts: done, skipped (already there), missing (nothing fit)."""
     if not key:
         raise LibraryError(f"set {KEY_ENV} to your Freesound API key (https://freesound.org/apiv2/apply)")
@@ -289,18 +319,17 @@ def fetch(root: Path, key: str, ffmpeg: str, *, only: Iterable[str] = GROUPS, dr
         if (root / slot["relative"]).is_file() and not force:
             counts["skipped"] += 1
             continue
-        choice = None
-        for query in slot["queries"]:
-            ranked = rank(search(query, slot["duration"], key, opener=opener), used)
-            if ranked:
-                choice = ranked[0]
-                break
+        choice, wide = pick(slot, key, used, opener=opener, pause=pause, sleep=sleep)
         if choice is None:
             log(f"  no CC0 sound fits {slot['relative']} ({', '.join(slot['queries'])})")
             counts["missing"] += 1
             continue
         used.add(choice.get("id"))
-        log(f"  {slot['relative']} <- Freesound #{choice.get('id')} \"{choice.get('name')}\" by {choice.get('username')}")
+        trim = audiolib.TRIM_SECONDS.get(slot["kind"]) if wide else None
+        if trim and float(choice.get("duration") or 0) <= trim:
+            trim = None
+        log(f"  {slot['relative']} <- Freesound #{choice.get('id')} \"{choice.get('name')}\" by {choice.get('username')}"
+            + (f" (cut to {trim:g} s)" if trim else ""))
         if dry_run:
             counts["done"] += 1
             continue
@@ -308,7 +337,7 @@ def fetch(root: Path, key: str, ffmpeg: str, *, only: Iterable[str] = GROUPS, dr
             url = preview_url(choice) or ""
             preview = Path(temp) / ("preview" + Path(urllib.parse.urlsplit(url).path).suffix)
             preview.write_bytes(download(url, opener=opener))
-            finish(ffmpeg, preview, root, slot, source_of(choice), convert_file=convert_file, analyzer=analyzer)
+            finish(ffmpeg, preview, root, {**slot, "trim": trim}, source_of(choice), convert_file=convert_file, analyzer=analyzer)
         counts["done"] += 1
     return counts
 
