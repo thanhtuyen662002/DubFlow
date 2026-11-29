@@ -13,6 +13,7 @@ import hashlib
 import json
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 from typing import Any, Callable
 
 from .project import DocuError, write_json
@@ -20,6 +21,8 @@ from .project import DocuError, write_json
 ASR_PROFILE = "models/manifests/production-cpu-v1.json"
 RECIPE = "docu-transcribe-v1"
 Progress = Callable[[str, int, int], None]
+# What faster-whisper's ASR_EMPTY (no speech anywhere in the video) becomes: a recognition with no cues.
+NO_SPEECH = SimpleNamespace(cues=())
 
 
 def _identity(video: Path, language: str) -> dict[str, Any]:
@@ -29,7 +32,10 @@ def _identity(video: Path, language: str) -> dict[str, Any]:
 
 def transcribe(video: Path, out_dir: Path, *, app_root: Path, model_root: Path, ffmpeg: Path, language: str = "zh",
                progress: Progress | None = None, recognise: Callable[..., Any] | None = None) -> Path:
-    """``out_dir/transcript.json`` with the video's speech as cues; reused while the video is unchanged."""
+    """``out_dir/transcript.json`` with the video's speech as cues; reused while the video is unchanged.
+
+    A video with no speech at all gets a transcript with ``speech: false`` and no cues, not an error.
+    """
     if language not in ("zh", "en"):
         raise DocuError("Ngôn ngữ lời gốc phải là zh hoặc en")
     if not video.is_file():
@@ -39,9 +45,9 @@ def transcribe(video: Path, out_dir: Path, *, app_root: Path, model_root: Path, 
     identity = _identity(video, language)
     try:
         saved = json.loads(transcript.read_text(encoding="utf-8"))
-        if saved.get("identity") == identity and saved.get("cues"):
+        if saved.get("identity") == identity and (saved.get("cues") or saved.get("speech") is False):
             return transcript
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         pass
     if recognise is None:
         from engine.dubflow.models.runtime import ModelBootstrapError, ensure_model_profile
@@ -56,6 +62,8 @@ def transcribe(video: Path, out_dir: Path, *, app_root: Path, model_root: Path, 
             try:
                 return _transcribe_with_faster_whisper(audio, model_root, language, **kwargs)
             except ProductionJobError as error:
+                if error.code == "ASR_EMPTY":
+                    return NO_SPEECH
                 raise DocuError(f"Không nhận dạng được lời của {video.name}: {error}") from error
     audio = out_dir / "analysis.wav"
     if progress:
@@ -73,8 +81,9 @@ def transcribe(video: Path, out_dir: Path, *, app_root: Path, model_root: Path, 
     found = recognise(audio, chunks_dir=out_dir / "asr-chunks", model_binding=binding, on_chunk=chunk)
     cues = [{"cue_id": cue.cue_id, "start_ms": cue.start_ms, "end_ms": cue.end_ms, "source_text": cue.source_text}
             for cue in found.cues if cue.source_text.strip()]
-    if not cues:
-        raise DocuError(f"Không nghe thấy lời nói nào trong {video.name}; hãy chọn video có lời thuyết minh hoặc kèm phụ đề .srt")
-    write_json(transcript, {"schema_version": 1, "source": "faster-whisper", "language": language, "identity": identity, "cues": cues})
+    # Music-only B-roll (drone, stock, timelapse) is a normal documentary source: it gives pictures, not lines.
+    # It is kept with no cues and ``speech: false`` instead of failing the whole project at the first such clip.
+    write_json(transcript, {"schema_version": 1, "source": "faster-whisper", "language": language, "identity": identity,
+                            "speech": bool(cues), "cues": cues})
     audio.unlink(missing_ok=True)
     return transcript

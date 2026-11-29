@@ -51,7 +51,7 @@ The page sends a request to the host. The host validates it and creates
 
 Running `python -B -m engine.dubflow.docu context --spec <spec> --ffprobe <ffprobe>`
 writes `.dubflow-work\sources\<id>\source_context.json` for every source. The last
-stdout line is an ASCII JSON summary of the form `{"state": "COMPLETED" | "FAILED", "message", "sources": [{id, duration, segments}]}`.
+stdout line is an ASCII JSON summary of the form `{"state": "COMPLETED" | "FAILED", "message", "sources": [{id, duration, segments, speech}]}`.
 
 ```json
 {
@@ -82,6 +82,7 @@ stdout line is an ASCII JSON summary of the form `{"state": "COMPLETED" | "FAILE
 ```
 
 - **Times.** Times are seconds with millisecond precision.
+- **Speechless sources.** Music-only B-roll (drone, stock, timelapse) is a normal source. When recognition hears no speech at all, `transcript.json` is written with `"speech": false` and no cues instead of failing, and the context has no segments (`speech: false` in the summary). Such a source joins the B-roll pool but offers no lines to cite and no quantities, so it can never vouch for a number. A user `.srt` with no cues is still an error.
 - **Quantities.** `engine/dubflow/docu/units.py` parses quantities: Chinese and Arabic numerals with 万/亿 scales, plus metric, Chinese, imperial and currency units. Code computes the imperial/USD conversions and the comparisons against a fixed benchmark table (Empire State Building, Statue of Liberty, American football field, Boeing 747, Olympic pool, Manhattan, Hoover Dam, …). The yuan-to-dollar rate is a dated constant.
 
 ### Script
@@ -235,7 +236,7 @@ The owner chose to write drafts straight into CapCut's draft folder. CapCut stay
   - `list_projects`;
   - `inspect_timeline_state`: chapters and scenes with narration and times, slices, labels, plan warnings, review flags, pacing, and the rough cut and CapCut state;
   - `replace_timeline_clip`: another source or time for one slice, with the same length; marked `tier: -1` (manual);
-  - `apply_smart_label_overlay` and `remove_label`: English label boxes at a normalized centre and width during a scene. They are stored in `.dubflow-work/labels.json`, burned into that scene's slices on the next render (an ASS box, part of the slice receipt), and added to the editor's first draft as Chữ texts;
+  - `apply_smart_label_overlay` and `remove_label`: English label boxes at a normalized centre and width during a scene. They are stored in `.dubflow-work/labels.json` with a `last_id` counter, so a removed label's id (`l001`…) is never handed out again; burned into that scene's slices on the next render (an ASS box, part of the slice receipt), and added to the editor's first draft as Chữ texts;
   - `adjust_pacing_and_transitions`: the longest slice per chapter (2–8 s; slices shorter than 3 s are allowed at faster paces) and the Ken Burns push (0–10 %), stored in `.dubflow-work/pacing.json`. The visual plan is then rebuilt; the shot and caption scans are cached. Transitions remain hard cuts;
   - `render_rough_cut`;
   - `sync_to_capcut_draft`;

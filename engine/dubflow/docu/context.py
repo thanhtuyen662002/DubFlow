@@ -72,14 +72,18 @@ def read_lines(path: Path) -> list[Line]:
         data = path.read_bytes()
     except OSError as error:
         raise DocuError(f"Không mở được lời gốc: {path.name}") from error
+    speechless = False
     if path.suffix.casefold() == ".srt":
         lines = parse_srt(_decode(data))
     else:
         try:
-            lines = parse_transcript(json.loads(data.decode("utf-8")))
+            value = json.loads(data.decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as error:
             raise DocuError(f"Không đọc được {path.name}") from error
-    if not lines:
+        lines = parse_transcript(value)
+        # DubFlow's own recognition of a music-only video (transcribe.py): a source of pictures with no lines.
+        speechless = value.get("speech") is False and value.get("cues") == []
+    if not lines and not speechless:
         raise DocuError(f"Lời gốc không có câu nào: {path.name}")
     return sorted(lines)[:MAX_SEGMENTS]
 
@@ -104,7 +108,7 @@ def build(source: Source, duration_ms: int) -> dict[str, Any]:
 
 
 def build_all(run_dir: Path, spec: Spec, probe: Callable[[Path], int]) -> list[dict[str, Any]]:
-    """Write every source's context; the summary lists ids, durations and segment counts."""
+    """Write every source's context; the summary lists ids, durations, segment counts and whether anything is said."""
     summary = []
     for source in spec.sources:
         if not source.video.is_file():
@@ -115,5 +119,6 @@ def build_all(run_dir: Path, spec: Spec, probe: Callable[[Path], int]) -> list[d
             raise DocuError(f"Không đọc được thời lượng video: {source.video.name}") from error
         context = build(source, duration_ms)
         write_json(context_path(run_dir, source.id), context)
-        summary.append({"id": source.id, "duration": context["duration"], "segments": len(context["segments"])})
+        summary.append({"id": source.id, "duration": context["duration"], "segments": len(context["segments"]),
+                        "speech": bool(context["segments"])})
     return summary

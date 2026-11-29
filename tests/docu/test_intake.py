@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from engine.dubflow.docu import intake, transcribe
-from engine.dubflow.docu.project import DocuError, load_spec, script_path, spec_path
+from engine.dubflow.docu import context, intake, script, transcribe, visual
+from engine.dubflow.docu.project import DocuError, load_spec, script_path, spec_path, write_json
 from engine.dubflow.mcp.server import TOOLS
 
 
@@ -99,6 +99,91 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(saved["scenes"], 4)
         self.assertIn("9 billion dollars", saved["needs_review"][0]["notes"][0])
         self.assertTrue(script_path(run).is_file())
+
+    def test_music_only_b_roll_is_a_source_of_pictures(self):
+        # 2026-11-29: a drone clip with only music stopped create_project at ASR_EMPTY; nine shot-log .srt files had to be
+        # written by hand to get past it.
+        heard = []
+
+        def silent(audio, **kwargs):
+            heard.append(audio)
+            return SimpleNamespace(cues=[SimpleNamespace(cue_id="c1", start_ms=0, end_ms=900, source_text="  ")])
+        created = self.create(recognise=silent)
+        run = Path(created["project"])
+        self.assertEqual([(item["id"], item["segments"], item["speech"]) for item in created["sources"]],
+                         [("src_01", 0, False), ("src_02", 1, True)])
+        self.assertEqual(len(created["notes"]), 1)
+        self.assertIn("src_01", created["notes"][0])
+        spec = load_spec(spec_path(run))
+        transcript = spec.sources[0].transcript
+        saved = json.loads(transcript.read_text(encoding="utf-8"))
+        self.assertEqual((saved["speech"], saved["cues"]), (False, []))
+        self.assertFalse((transcript.parent / "analysis.wav").exists())
+        # Heard once: the same clip is not recognised again.
+        again = transcribe.transcribe(self.videos[0], transcript.parent, app_root=self.base, model_root=self.base, ffmpeg=Path("ffmpeg"),
+                                      recognise=lambda *a, **k: self.fail("recognised again"))
+        self.assertEqual((again, len(heard)), (transcript, 1))
+
+        contexts = script.load_contexts(run, spec)
+        self.assertEqual(contexts["src_01"]["segments"], [])
+        brief = intake.script_brief(run)
+        self.assertEqual([item["speech"] for item in brief["sources"]], [False, True])
+        self.assertNotIn("[src_01:", brief["source_lines"])
+        self.assertIn("[src_02:1.0-3.0]", brief["source_lines"])
+
+        # Its pictures can be cited; it vouches for no number.
+        draft = {"project_title": "Pig Tower", "chapters": [{"chapter_type": kind, "scenes": [{
+            "narration_text": "The tower climbs 26 floors above the farm.",
+            "matched_source_refs": [{"source_id": "src_01", "start": 2, "end": 9}]}]} for kind in intake.CHAPTERS]}
+        checked = intake.save_script(run, draft)
+        self.assertEqual(len(checked["needs_review"]), 4)
+        self.assertIn("26", checked["needs_review"][0]["notes"][0])
+        written = json.loads(script_path(run).read_text(encoding="utf-8"))
+        self.assertEqual(written["chapters"][0]["scenes"][0]["matched_source_refs"], [{"source_id": "src_01", "start": 2.0, "end": 9.0}])
+
+        # The planner takes it: no speech to look for captions in, its footage still cut into slices.
+        write_json(run / "master_audio_timeline.json", {"script_sha256": written["script_sha256"], "duration": 20.0, "scenes": [
+            {"scene_id": f"sc_{index:03d}", "start": index * 5 - 5, "end": index * 5 - 0.5, "slot_end": index * 5} for index in range(1, 5)]})
+        speech_seen = {}
+
+        class Scanner:
+            def scan(self, video, duration_s, speech_ms):
+                speech_seen[Path(video).name] = list(speech_ms)
+                return SimpleNamespace(caption_rows=(), frame_size=(1920, 1080), summary=lambda: {})
+
+            def scan_frame_text(self, video, duration_s, band_top=None):
+                return [], []
+
+        def cuts(argv, cwd, cancelled):
+            (cwd / "scdet.txt").write_text("lavfi.scd.time=12\nlavfi.scd.time=30\n", encoding="utf-8")
+        status = visual.run(run, spec, ffmpeg=Path("ffmpeg"), scanner=Scanner, ocr_identity={"recipe": "r"}, ffmpeg_runner=cuts)
+        self.assertEqual(status["state"], "COMPLETED", status)
+        self.assertEqual(speech_seen, {"a.mp4": [], "b.mp4": [(1000, 3000)]})
+        plan = json.loads((run / "visual_plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(plan["sources"][0]["framing"]["band"], None)
+        self.assertIn("src_01", {piece["source_id"] for piece in plan["scenes"][0]["slices"]})
+
+    def test_faster_whisper_hearing_nothing_is_not_a_failure(self):
+        from engine.dubflow.worker.production_job import ProductionJobError
+
+        def failing(code):
+            def recognise(audio, model_root, language, **kwargs):
+                raise ProductionJobError(code, "ASR produced no source-owned speech groups" if code == "ASR_EMPTY" else "model crashed")
+            return recognise
+        for code, out in (("ASR_EMPTY", self.base / "silent"), ("ASR_FAILED", self.base / "broken")):
+            with self.subTest(code), patch("engine.dubflow.models.runtime.ensure_model_profile"), \
+                    patch("engine.dubflow.worker.production_job._transcribe_with_faster_whisper", failing(code)), \
+                    patch.object(transcribe.subprocess, "run", fake_audio):
+                if code == "ASR_EMPTY":
+                    path = transcribe.transcribe(self.videos[0], out, app_root=self.base, model_root=self.base, ffmpeg=Path("ffmpeg"))
+                    self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["speech"], False)
+                    self.assertEqual(context.read_lines(path), [])
+                else:
+                    # Any other recognition failure still stops the project.
+                    with self.assertRaises(DocuError) as caught:
+                        transcribe.transcribe(self.videos[0], out, app_root=self.base, model_root=self.base, ffmpeg=Path("ffmpeg"))
+                    self.assertIn("ASR_FAILED", caught.exception.message)
+                    self.assertFalse((out / "transcript.json").exists())
 
     def test_bad_requests_are_refused(self):
         for changes, words in (({"framing": "wide"}, "framing"), ({"sources": [{"video": str(self.videos[0])}]}, "2 đến 15"),

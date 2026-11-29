@@ -33,7 +33,8 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "frame) -> save_edit with export true -> get_edit_job until COMPLETED (the app must be open). "
                 "Documentary projects (Phim tài liệu): "
                 "search_sources -> download_video (2-15 sources, 6-12 give the richest B-roll) -> "
-                "create_project (speech is recognised when a source has no .srt) -> get_script_brief -> write the script yourself and "
+                "create_project (speech is recognised when a source has no .srt; music-only B-roll is fine) -> get_script_brief -> "
+                "write the script yourself and "
                 "save_script -> narrate -> plan_visuals -> render_rough_cut. An existing one: list_projects, then inspect_timeline_state. "
                 "Plan edits (replace_timeline_clip, apply_smart_label_overlay, adjust_pacing_and_transitions, set_framing) take effect after "
                 "render_rough_cut. Use get_frame to look at a moment, e.g. to read a foreign label before covering it.")
@@ -65,7 +66,9 @@ TOOLS = [
           "right to use.",
           {"url": {"type": "string"}}, ["url"]),
     _tool("create_project", "Create a documentary project from 2-15 local videos (6-12 give a rich B-roll pool), like the page's Tạo dự án. "
-          "A source without subtitles has its speech recognised (faster-whisper on this computer, a few minutes per video).",
+          "A source without subtitles has its speech recognised (faster-whisper on this computer, a few minutes per video). "
+          "Music-only B-roll (drone, stock, timelapse) needs no .srt: a source with no speech is kept as pictures, marked "
+          "speech false in the result's sources (with a note), and has no source lines to cite or numbers to vouch for.",
           {"title": {"type": "string", "maxLength": 120}, "topic": {"type": "string", "maxLength": 600},
            "target_minutes": {"type": "integer", "minimum": 3, "maximum": 20},
            "framing": {"type": "string", "enum": ["none", "letterbox_235", "overscan_108"], "description": "letterbox_235 hides low captions best"},
@@ -73,7 +76,8 @@ TOOLS = [
            "sources": {"type": "array", "minItems": 2, "maxItems": 15, "items": _SOURCE}},
           ["title", "target_minutes", "sources"]),
     _tool("get_script_brief", "What to write the script from: the rules, each chapter's purpose and word budget, the timed source lines "
-          "and the quantity facts with US conversions.", {"project": _PROJECT}, ["project"], read_only=True),
+          "and the quantity facts with US conversions. A source with speech false has no lines; plan_visuals still uses its "
+          "pictures as B-roll.", {"project": _PROJECT}, ["project"], read_only=True),
     _tool("save_script", "Check and save a script you wrote (format in get_script_brief). Numbers the sources do not support are "
           "flagged, not removed; add them to a scene's acknowledged_numbers once checked.",
           {"project": _PROJECT, "script": {"type": "object"}}, ["project", "script"]),
@@ -100,8 +104,10 @@ TOOLS = [
           ["project", "scene_id", "clip_index", "new_source_id", "start_time"]),
     _tool("apply_smart_label_overlay", "Put an English label box (dark slate, white words) over the picture during one B-roll slice "
           "(clip_index) or the whole scene, e.g. over a Chinese label in a technical graphic. Positions are fractions of the 16:9 output "
-          "frame (centre x/y, width): check them with get_frame on the rough cut. Burned into the rough cut on the next render and "
-          "offered in the editor's first draft.",
+          "frame (centre x/y, width): check them with get_frame on the rough cut. The box hugs the words (leading and trailing spaces "
+          "are dropped); width only sets where they wrap, the box never grows to fill it. "
+          "Returns the label with an id that stays unique (a removed label's id is not reused); pass it to remove_label. Burned into "
+          "the rough cut on the next render and offered in the editor's first draft.",
           {"project": _PROJECT, "scene_id": {"type": "string"},
            "clip_index": {"type": "integer", "minimum": 0, "description": "Only during this slice of the scene (recommended); omit for the whole scene"},
            "text_en": {"type": "string", "maxLength": 160},
