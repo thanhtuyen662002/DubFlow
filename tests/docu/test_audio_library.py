@@ -184,6 +184,13 @@ class FreesoundTests(unittest.TestCase):
         self.assertEqual({slot["relative"] for slot in slots if slot["name"] == "06_outro_open_loop"},
                          {"music/06_outro_open_loop/06_outro_open_loop_01.wav", "music/06_outro_open_loop/06_outro_open_loop_02.wav"})
         self.assertEqual(next(slot for slot in slots if slot["name"] == "act_sub_drop")["duration"], (0.4, 3.5))
+        # #1032: each track of a folder starts its fallbacks at a different query; music avoids beats and sound effects.
+        pulse = [slot["queries"] for slot in slots if slot["name"] == "03_engineering_pulse"]
+        spec = audiolib.MUSIC["03_engineering_pulse"]["queries"]
+        self.assertTrue(all(queries[:len(spec)] == spec for queries in pulse), "the spec's queries first")
+        self.assertEqual(len({queries[len(spec)] for queries in pulse}), 4)
+        self.assertEqual([item["id"] for item in library.rank([result(1, tags=("dark", "beat")), result(2, tags=("dark", "ambient"))],
+                                                              avoid=audiolib.AVOID["02_problem_crisis"])], [2])
 
 
 class LoopTests(unittest.TestCase):

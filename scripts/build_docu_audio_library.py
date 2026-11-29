@@ -244,9 +244,11 @@ def slots(only: Iterable[str] = GROUPS) -> list[dict[str, Any]]:
     found = []
     if "music" in wanted:
         for folder, info in audiolib.MUSIC.items():
+            fallbacks = list(info.get("fallbacks", []))
             for number in range(info["count"]):
+                turn = number % len(fallbacks) if fallbacks else 0
                 found.append({"kind": "music", "name": folder, "relative": f"music/{folder}/{folder}_{number + 1:02d}.wav",
-                              "queries": info["queries"][number:] + info["queries"][:number], "duration": info["duration"]})
+                              "queries": info["queries"] + fallbacks[turn:] + fallbacks[:turn], "duration": info["duration"]})
     for group, names in audiolib.GROUPS.items():
         if group in wanted:
             for name, queries in names.items():
