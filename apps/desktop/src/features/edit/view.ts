@@ -19,7 +19,7 @@ import {
   samePath, serializeProject, setOverlayTime, setOverlayVolume, setSpeed, setTransition, setVolume, sourceToOutput, openingTime, resolveTarget, modeOffered,
   SPEED_PRESETS, split, thumbGrid, tickStep, transitionAt, transitionRoom, trim, zoomScale,
   addMarker, copySegment, duplicateSegment, keepRange, moveSegment, nearbyPoint, pasteSegment, removeMarker, removeRange, segmentLength,
-  setMarker, snapPoints, snapTime, MAX_MARKERS, type SegmentClip, lookOf, playsForward, sourceAt,
+  setMarker, snapPoints, snapTime, MAX_MARKERS, type SegmentClip, lookOf, playsForward, shownSegment, sourceAt, trimmedNote,
   isStillPath, overlayLanes, moveOverlayLayer, overlaps, overlayStyle, setOverlayStyle, rangeEdit, overlayAt, placementOf, setOverlayFades, setOverlayMotion,
   type OverlayKey,
   type Cue, type Edit, type StemKey, type Media, type MediaInfo, type Overlay, type OverlayPreset, type Quality, type Segment, type TransitionType,
@@ -238,6 +238,11 @@ type Mode = "template" | "cut" | "insert" | "subs" | "cover" | "audio" | "text" 
 type Where = "playhead" | "end" | "overlay";
 type LibraryItem = { key: string; path: string; title: string; meta: string; kind: "job" | "file"; duration: number | null };
 type Box = { element: HTMLDivElement; video: HTMLVideoElement; image: HTMLImageElement; path: string };
+/** requestVideoFrameCallback, where the WebView has it: called as each frame is put on screen, with its source time. */
+type FramePlayer = HTMLVideoElement & {
+  requestVideoFrameCallback?(callback: (now: number, frame: { mediaTime: number }) => void): number;
+  cancelVideoFrameCallback?(handle: number): void;
+};
 
 /** Room left of time 0 for the lane names (CapCut-style track heads). */
 const PAD = 92;
@@ -445,6 +450,12 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
   let clock: { at: number; output: number } | null = null;
   /** Joint whose outgoing frame the ghost holds (dissolve preview), or -1. */
   let ghostJoint = -1;
+  /**
+   * The source time of the frame the active player last put on screen while playing forward (Issue #1035), so a
+   * segment's look lands with its own first frame: the playhead moves on to the next segment a little before that.
+   */
+  let shown: { player: HTMLVideoElement; mediaTime: number } | null = null;
+  let frameWatch: { player: HTMLVideoElement; handle: number } | null = null;
   /** The transition popover's joint (id of the segment before it). */
   let popFor: string | null = null;
   // Kết quả list and export progress for the selected job.
@@ -645,7 +656,10 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
     if (!session) return;
     const edit = current();
     session.outputTime = clamp(time, 0, outputDuration(edit));
-    if (!keepGhost) ghostJoint = -1;
+    if (!keepGhost) {
+      ghostJoint = -1;
+      shown = null;
+    }
     const point = outputToSource(edit, session.outputTime);
     if (point) {
       session.index = point.index;
@@ -807,6 +821,7 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
   function restorePlayer(): void {
     if (loop) cancelAnimationFrame(loop);
     loop = 0;
+    unwatchFrames();
     activate(video);
     for (const player of alts.values()) release(player);
     alts.clear();
@@ -833,6 +848,46 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
     const scale = (canvasView.fill() === "fill" ? Math.max : Math.min)(width / sourceWidth, height / sourceHeight);
     const shownWidth = sourceWidth * scale, shownHeight = sourceHeight * scale;
     return { left: (width - shownWidth) / 2, top: (height - shownHeight) / 2, width: shownWidth, height: shownHeight };
+  }
+
+  /** Follow the frames the active player presents while it plays forward; anything else goes by the playhead. */
+  function watchFrames(): void {
+    const player = active as FramePlayer;
+    if (frameWatch?.player === player) return;
+    unwatchFrames();
+    if (typeof player.requestVideoFrameCallback !== "function") return;
+    const onFrame = (_now: number, frame: { mediaTime: number }): void => {
+      if (frameWatch?.player !== player) return;
+      if (!session?.playing || active !== player) {
+        unwatchFrames();
+        return;
+      }
+      shown = { player, mediaTime: frame.mediaTime };
+      // in the same rendering step as the frame, so its look and the picture change together
+      renderLook(current());
+      frameWatch.handle = player.requestVideoFrameCallback!(onFrame);
+    };
+    frameWatch = { player, handle: player.requestVideoFrameCallback(onFrame) };
+  }
+
+  function unwatchFrames(): void {
+    if (frameWatch) (frameWatch.player as FramePlayer).cancelVideoFrameCallback?.(frameWatch.handle);
+    frameWatch = null;
+    shown = null;
+  }
+
+  /** The look of the segment whose frame is on screen: the presented frame while playing forward, else the playhead. */
+  function renderLook(edit: Edit): void {
+    if (!session) return;
+    const playing = edit.segments[session.index];
+    if (!playing) return;
+    const seen = shown && session.playing && shown.player === active && playsForward(playing)
+      ? shownSegment(edit, session.index, playing.mediaId, shown.mediaTime) : null;
+    const index = seen?.index ?? session.index;
+    const segment = edit.segments[index];
+    const progress = seen ? seen.progress : (session.outputTime - outputStarts(edit)[index]) / Math.max(0.001, segmentLength(segment));
+    const media = mediaOf(edit, segment.mediaId);
+    lookPanel.apply(active, segment, progress, pictureRect(), { width: media?.width || active.videoWidth || 16, height: media?.height || active.videoHeight || 9 });
   }
 
   function renderEffects(): void {
@@ -862,11 +917,9 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
     drawHandover(handover);
     const segment = edit.segments[session.index];
     if (segment) applyLevel(segment, active);
-    if (segment) {
-      const media = mediaOf(edit, segment.mediaId);
-      const progress = (time - starts[session.index]) / Math.max(0.001, segmentLength(segment));
-      lookPanel.apply(active, segment, progress, pictureRect(), { width: media?.width || active.videoWidth || 16, height: media?.height || active.videoHeight || 9 });
-    }
+    if (segment && session.playing && playsForward(segment)) watchFrames();
+    else unwatchFrames();
+    renderLook(edit);
     renderOverlays(edit, time);
     canvasView.frame();
     subs.frame();
@@ -3619,7 +3672,8 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
         outputTime: start, index: 0, playing: false, exporting: null, recent: project?.recent ?? [], plainCover: false,
         // a draft on disk that could not be read now (held by another program, Issue #929) is set aside by the first
         // save once it can be, never written over
-        keepOld: carry ? carry.keepOld : !!loaded.draft_problem || (!!loaded.project && !project),
+        // a draft over the editor's limits opens without its last items: the whole of it is kept aside too (Issue #1035)
+        keepOld: carry ? carry.keepOld : !!loaded.draft_problem || (!!loaded.project && !project) || !!project?.trimmed,
         oldKept: carry ? carry.oldKept : !!loaded.draft_problem || (!!loaded.project && !project), plainSubs: null, subsTouched: false,
         steps: [], redoSteps: [], subsPast: [], subsFuture: [], subsShadow: "", subsAt: 0, subsBurst: null, markIn: null, markOut: null, shuttle: 1,
       };
@@ -3669,7 +3723,8 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
       // a draft on disk that cannot be read is said, and kept aside on the first save, never silently replaced
       $("#edit-save-state").textContent = loaded.draft_problem
         ? `Bản nháp cũ không mở được (${String(loaded.draft_problem).slice(0, 80)}); DubFlow giữ lại bản đó và bắt đầu bản nháp mới.`
-        : loaded.project && !project ? "Bản nháp cũ không mở được (có thể làm cho bản dựng khác của video); DubFlow giữ lại bản đó và bắt đầu bản nháp mới." : "";
+        : loaded.project && !project ? "Bản nháp cũ không mở được (có thể làm cho bản dựng khác của video); DubFlow giữ lại bản đó và bắt đầu bản nháp mới."
+        : trimmedNote(project?.trimmed);
       $("#edit-hint").textContent = "";
       // still not on disk: written when the backoff of the write that failed allows
       if (carry && drafts.take(carry)) scheduleSave();

@@ -353,6 +353,26 @@ export function playsForward(segment: Segment): boolean {
   return !segment.look || (!segment.look.reverse && segment.look.freeze === null);
 }
 
+/** Segment boundaries are often written rounded down to the millisecond: a frame this close before one is past it. */
+const SHOWN_SLACK = 0.0005;
+
+/**
+ * The segment that holds a frame the player presents, and how far into that segment it is (0–1): the playing
+ * segment `around` or one next to it on the same media, playing forwards. The preview takes its look from this
+ * (Issue #1035), because the playhead hands over to the next segment a little before its first frame is shown.
+ */
+export function shownSegment(edit: Edit, around: number, mediaId: string, mediaTime: number): { index: number; progress: number } | null {
+  if (!Number.isFinite(mediaTime)) return null;
+  for (const index of [around, around + 1, around - 1]) {
+    const segment = edit.segments[index];
+    if (!segment || segment.mediaId !== mediaId || !playsForward(segment)) continue;
+    if (mediaTime >= segment.start - SHOWN_SLACK && mediaTime < segment.end - SHOWN_SLACK) {
+      return { index, progress: clamp((mediaTime - segment.start) / Math.max(0.001, segment.end - segment.start), 0, 1) };
+    }
+  }
+  return null;
+}
+
 /**
  * The transition at the joint after segment `index` as it renders: its
  * duration kept within 0.2–2 s and half of each neighbour; null for a cut or
@@ -1748,7 +1768,10 @@ export class EditHistory {
 
 // ---------- Draft file ----------
 
-export type Project = { edit: Edit; changes: number; selected: string | null; recent: Media[] };
+/** How many sounds, texts and markers of a draft were over the editor's limits and not opened (Issue #1035). */
+export type Trimmed = { audio: number; texts: number; markers: number };
+
+export type Project = { edit: Edit; changes: number; selected: string | null; recent: Media[]; trimmed?: Trimmed };
 
 function serializeMedia({ id, path, title, duration, width, height, fps, hasAudio, kind }: Media): Record<string, unknown> {
   return { id, path, title, duration, width, height, fps, hasAudio, kind };
@@ -2032,7 +2055,23 @@ export function parseProject(value: unknown, duration: number, info: Partial<Omi
     ...(data.main_denoise === true ? { mainDenoise: true } : {}), ...(isEq(data.main_eq) ? { mainEq: data.main_eq } : {}),
     ...(schema === 4 && parseStems(data.main_stems) ? { mainStems: parseStems(data.main_stems) } : {}),
     ...(schema === 4 && normalizeCanvas(data.canvas) ? { canvas: normalizeCanvas(data.canvas)! } : {}) });
-  return { edit, changes, selected, recent };
+  const over = (list: unknown, max: number) => (Array.isArray(list) ? Math.max(0, list.length - max) : 0);
+  const trimmed = { audio: schema === 3 || schema === 4 ? over(data.audio, MAX_AUDIO) : 0, texts: schema === 4 ? over(data.texts, MAX_TEXTS) : 0,
+    markers: schema === 4 ? over(data.markers, MAX_MARKERS) : 0 };
+  return { edit, changes, selected, recent, ...(trimmed.audio || trimmed.texts || trimmed.markers ? { trimmed } : {}) };
+}
+
+/** What the editor says when a draft over its limits opens; empty when nothing was left out. */
+export function trimmedNote(trimmed: Trimmed | undefined): string {
+  if (!trimmed) return "";
+  const parts = [
+    trimmed.audio ? `${trimmed.audio} âm thanh (tối đa ${MAX_AUDIO})` : "",
+    trimmed.texts ? `${trimmed.texts} chữ (tối đa ${MAX_TEXTS})` : "",
+    trimmed.markers ? `${trimmed.markers} mốc (tối đa ${MAX_MARKERS})` : "",
+  ].filter(Boolean);
+  return parts.length
+    ? `Bản nháp vượt giới hạn của Chỉnh sửa: không mở ${parts.join(", ")} ở cuối danh sách; lần lưu đầu giữ lại bản đầy đủ trong thư mục làm việc (project.unreadable-….json).`
+    : "";
 }
 
 function fileStem(path: string): string {

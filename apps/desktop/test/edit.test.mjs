@@ -470,3 +470,48 @@ for (const kind of ["docu", "product", "compilation", "file"]) assert.equal(more
 // Issue #510: Che for every video.
 for (const kind of ["job", "docu", "product", "compilation", "file"]) assert.equal(modeOffered("cover", kind, false), true, `${kind}: cover`);
 console.log("edit target tests passed");
+
+// ---------- Issue #1035: the look of the frame on screen; drafts over the limits ----------
+{
+  const { addMarker, shownSegment, trimmedNote, MAX_AUDIO, MAX_TEXTS, MAX_MARKERS } = await import("../src/features/edit/model.ts");
+  // Boundaries written rounded down to the millisecond (30 fps: frame 365 is at 12.1666…): that frame is the next segment's.
+  const film = { ...createEdit(30), segments: [
+    { id: "s1", mediaId: "main", start: 0, end: 12.166, speed: 1, volume: 1 },
+    { id: "s2", mediaId: "main", start: 12.166, end: 20, speed: 1, volume: 1 },
+    { id: "s3", mediaId: "main", start: 20, end: 30, speed: 2, volume: 1 },
+  ] };
+  assert.deepEqual(shownSegment(film, 1, "main", 365 / 30), { index: 1, progress: (365 / 30 - 12.166) / (20 - 12.166) });
+  // The playhead is on s2 already (it hands over about 20 ms early) while s1's last frame is still on screen.
+  assert.equal(shownSegment(film, 1, "main", 364 / 30)?.index, 0, "the frame before the cut keeps the look of its own segment");
+  assert.equal(shownSegment(film, 0, "main", 12.1661)?.index, 1, "the next segment, when the playhead is behind");
+  // Rounded up instead: a frame within half a millisecond before the boundary is past it.
+  const up = { ...film, segments: [{ ...film.segments[0], end: 12.167 }, { ...film.segments[1], start: 12.167 }, film.segments[2]] };
+  assert.equal(shownSegment(up, 0, "main", 365 / 30)?.index, 1);
+  // Progress through a sped-up segment goes by source time: half of 20..30 s is half of its output.
+  close(shownSegment(film, 2, "main", 25).progress, 0.5);
+  assert.equal(shownSegment(film, 2, "main", 30), null, "the end is past the last segment");
+  // Only neighbours of the playhead, only the same media, only forward playback.
+  assert.equal(shownSegment(film, 0, "main", 25), null, "two segments away is a seek, not a handover");
+  assert.equal(shownSegment(film, 1, "m2", 15), null);
+  const held = { ...film, segments: [film.segments[0], { ...film.segments[1], look: { ...film.segments[1].look, reverse: true, freeze: null } }, film.segments[2]] };
+  assert.equal(shownSegment(held, 1, "main", 15), null, "a reverse segment is drawn by seeking");
+  assert.equal(shownSegment(film, 1, "main", Number.NaN), null);
+
+  // A draft written by another tool with more than the editor holds: the counts left out are reported, not lost silently.
+  let full = createEdit(100);
+  full = addAudio(full, { source: { kind: "sfx", id: "whoosh-01" }, title: "Vút nhanh", duration: 0.601 }, 5);
+  full = addText(full, 10);
+  full = addMarker(full, 20, "mốc");
+  const doc = serializeProject(full, 0, null, []);
+  const many = (list, prefix, count) => Array.from({ length: count }, (_, n) => ({ ...list[0], id: `${prefix}${n + 1}`, at: list[0].at + n * 0.25 }));
+  const crowded = { ...doc, next_id: 1000, audio: many(doc.audio, "a", MAX_AUDIO + 23), texts: many(doc.texts, "t", MAX_TEXTS + 2), markers: many(doc.markers, "k", MAX_MARKERS) };
+  const opened = parseProject(crowded, 100);
+  assert.equal(opened.edit.audio.length, MAX_AUDIO);
+  assert.equal(opened.edit.texts.length, MAX_TEXTS);
+  assert.equal(opened.edit.markers.length, MAX_MARKERS);
+  assert.deepEqual(opened.trimmed, { audio: 23, texts: 2, markers: 0 });
+  assert.equal(trimmedNote(opened.trimmed), "Bản nháp vượt giới hạn của Chỉnh sửa: không mở 23 âm thanh (tối đa 100), 2 chữ (tối đa 50) ở cuối danh sách; lần lưu đầu giữ lại bản đầy đủ trong thư mục làm việc (project.unreadable-….json).");
+  assert.equal(parseProject(doc, 100).trimmed, undefined, "a draft within the limits");
+  assert.equal(trimmedNote(undefined), "");
+  console.log("shown frame and draft limit tests passed");
+}
