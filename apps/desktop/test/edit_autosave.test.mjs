@@ -2149,7 +2149,9 @@ for (const action of ["close", "exit"]) {
   assert.match(opening, /if \(carry && drafts\.take\(carry\)\) scheduleSave\(\);/, "the reopened editor writes it on, through its video's saver, after its backoff");
   assert.match(opening, /edits = 0;\s*savedEdits = 0;\s*session = \{/, "a new editor's own draft starts as on disk, counted before anything can change it");
   // a draft on disk that could not be read now (held) is kept aside by the first save that can, never written over
-  assert.match(opening, /keepOld: carry \? carry\.keepOld : !!loaded\.draft_problem \|\| \(!!loaded\.project && !project\),/);
+  // Issue #1035: so is a draft over the editor's limits, opened without its last items
+  assert.match(opening, /keepOld: carry \? carry\.keepOld : !!loaded\.draft_problem \|\| \(!!loaded\.project && !project\) \|\| !!project\?\.trimmed,/);
+  assert.match(opening, /: trimmedNote\(project\?\.trimmed\);/, "and the counts left out are said when it opens");
   // a reopen the user left while it loaded opens nothing: checked after the load, before the editor is made
   assert.match(opening, /async function open\(target: EditTarget, wanted: \(\) => boolean = \(\) => true\): Promise<boolean>/);
   const wantedAt = opening.indexOf("|| !wanted()) return false;");
