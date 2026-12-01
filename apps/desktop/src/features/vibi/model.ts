@@ -259,3 +259,58 @@ export function voiceTraits(voice: VibiVoice): string {
     voice.accent, voice.languages.length ? `tiếng ${voice.languages.join(", ")}` : voice.language ? `tiếng ${voice.language}` : ""];
   return parts.filter(Boolean).join(" · ");
 }
+
+// ---------- Several keys per service (Issue #1042) ----------
+
+/** One saved key as Cài đặt › Giọng đọc checks it: never the key, only its last four characters. */
+export type KeyCheck = {
+  index: number; masked?: string; ok: boolean; credit_balance?: number | null; email?: string; name?: string;
+  limit?: number | null; resets_at?: number | null; code?: string; message?: string;
+};
+export type KeyTone = "ok" | "low" | "bad" | "wait";
+
+export function parseKeyChecks(value: unknown): KeyCheck[] {
+  const number = (item: unknown) => (typeof item === "number" && Number.isFinite(item) ? item : null);
+  const text = (item: unknown, limit = 200) => (typeof item === "string" ? item.slice(0, limit) : undefined);
+  return (Array.isArray(value) ? value : []).flatMap((raw): KeyCheck[] => {
+    const item = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
+    if (!item || typeof item.index !== "number" || !Number.isInteger(item.index) || item.index < 0) return [];
+    return [{ index: item.index, masked: text(item.masked, 8), ok: item.ok === true, credit_balance: number(item.credit_balance),
+      email: text(item.email), name: text(item.name, 60), limit: number(item.limit), resets_at: number(item.resets_at),
+      code: text(item.code, 40), message: text(item.message, 300) }];
+  });
+}
+
+const REFUSALS: Record<string, string> = {
+  NO_CREDITS: "Hết credit", KEY_INVALID: "Khóa sai hoặc đã bị thu hồi", RATE_LIMITED: "Đang bị giới hạn số yêu cầu, thử lại sau",
+  NETWORK: "Không kết nối được", KEY_MISSING: "Khóa trống",
+};
+
+/** What a key's row says: its credits left (and when they renew), or why it cannot be used now. */
+export function keyState(check: KeyCheck | undefined): { text: string; tone: KeyTone } {
+  if (!check) return { text: "Đang kiểm tra…", tone: "wait" };
+  if (!check.ok) return { text: REFUSALS[check.code ?? ""] ?? (check.message || "Không kiểm tra được"), tone: "bad" };
+  const credits = check.credit_balance;
+  const renew = check.resets_at ? new Date(check.resets_at * 1000) : null;
+  const when = renew && Number.isFinite(renew.getTime())
+    ? ` · làm mới ${String(renew.getDate()).padStart(2, "0")}/${String(renew.getMonth() + 1).padStart(2, "0")}` : "";
+  const who = check.email ? ` · ${check.email}` : "";
+  if (typeof credits !== "number") return { text: `Dùng được (không đọc được số dư)${when}${who}`, tone: "ok" };
+  if (credits <= 0) return { text: `Hết credit${when}${who}`, tone: "bad" };
+  const of = typeof check.limit === "number" && check.limit > 0 ? ` / ${check.limit.toLocaleString("vi-VN")}` : "";
+  const low = typeof check.limit === "number" && check.limit > 0 && credits < check.limit * 0.1;
+  return { text: `Còn ${credits.toLocaleString("vi-VN")}${of} credit${when}${who}`, tone: low ? "low" : "ok" };
+}
+
+/** The credits left on every key that answered, or null when none told its balance. */
+export function keysTotal(checks: readonly KeyCheck[]): number | null {
+  const known = checks.filter((check) => check.ok && typeof check.credit_balance === "number").map((check) => check.credit_balance as number);
+  return known.length ? known.reduce((sum, value) => sum + value, 0) : null;
+}
+
+/** The checks after the key at `index` moved to the front, renumbered (no new check is needed for a reorder). */
+export function promoteCheck(checks: readonly KeyCheck[], index: number): KeyCheck[] {
+  const moved = checks.find((check) => check.index === index);
+  const rest = checks.filter((check) => check.index !== index);
+  return [...(moved ? [moved] : []), ...rest].map((check, position) => ({ ...check, index: position }));
+}

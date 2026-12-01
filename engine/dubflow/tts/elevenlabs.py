@@ -151,8 +151,10 @@ class ElevenLabsClient:
             raise VibiError("BAD_RESPONSE", "ElevenLabs trả về dữ liệu không đọc được")
         used, limit = value.get("character_count"), value.get("character_limit")
         numbers = all(isinstance(item, int) and not isinstance(item, bool) for item in (used, limit))
+        reset = value.get("next_character_count_reset_unix")
         return {"email": "", "name": _text_of(value.get("tier"), 40),
-                "credit_balance": max(0, limit - used) if numbers else None}
+                "credit_balance": max(0, limit - used) if numbers else None, "limit": limit if numbers else None,
+                "resets_at": reset if isinstance(reset, int) and not isinstance(reset, bool) and reset > 0 else None}
 
     def models(self, provider: str) -> list[dict[str, Any]]:
         if provider != "elevenlabs":
