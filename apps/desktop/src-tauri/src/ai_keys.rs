@@ -586,10 +586,12 @@ mod tests {
         assert_eq!(status_in(false, None, &STAND_IN).unwrap()["gemini"], "…0042");
         assert_eq!(status_in(false, None, &STAND_IN).unwrap()["keysClosed"], json!(false));
         assert_eq!(set_in(false, &STAND_IN, "claude", "stand-in-key-not-real-0042").unwrap(), "…0042");
-        delete_in(false, &STAND_IN, "vibi").unwrap();
+        // A voice service's key goes through its list (a_voice_service_keeps_several_keys_in_order, #1042); an AI key is
+        // deleted where it is.
+        delete_in(false, &STAND_IN, "gemini").unwrap();
         let seen = calls();
         assert_eq!(seen.first().map(String::as_str), Some("read DubFlow/ai-key/claude"));
-        assert!(seen.contains(&"write DubFlow/ai-key/claude".to_owned()) && seen.contains(&"delete DubFlow/ai-key/vibi".to_owned()));
+        assert!(seen.contains(&"write DubFlow/ai-key/claude".to_owned()) && seen.contains(&"delete DubFlow/ai-key/gemini".to_owned()));
     }
 
     #[test]
