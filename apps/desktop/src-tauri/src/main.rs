@@ -2526,6 +2526,56 @@ fn bilibili_profile_cookies(app: &tauri::AppHandle) -> Result<Vec<(String, Strin
         .into_iter().map(|cookie| (cookie.name().to_owned(), cookie.value().to_owned())).collect())
 }
 
+/// The last answer Bilibili gave for a login (its tag, the verdict, when).
+fn bilibili_check_cache() -> &'static std::sync::Mutex<Option<(String, bilibili_session::Check, u64)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Option<(String, bilibili_session::Check, u64)>>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn forget_bilibili_check() {
+    if let Ok(mut cache) = bilibili_check_cache().lock() {
+        *cache = None;
+    }
+}
+
+/// Whether the profile's `SESSDATA` is a live Bilibili login, as Bilibili's nav says (through
+/// `python -m engine.dubflow.discovery bilibili account`, the value in the environment only). `None` when the
+/// profile has no `SESSDATA`. A QR login left half way keeps the cookie, so the cookie alone is no login.
+async fn check_bilibili_login(cookies: &[(String, String)]) -> Option<bilibili_session::Check> {
+    use bilibili_session::Check;
+    let login = bilibili_session::login_tag(cookies)?;
+    let now = unix_now();
+    let kept = match bilibili_check_cache().lock() {
+        Ok(cache) => bilibili_session::cached(cache.as_ref(), &login, now),
+        Err(_) => None,
+    };
+    if let Some(check) = kept {
+        return Some(check);
+    }
+    let value = bilibili_session::sessdata(cookies)?.to_owned();
+    let check = match version_root() {
+        Ok(root) => {
+            let mut command = Command::new(root.join("runtime").join("python.exe"));
+            command.current_dir(root.join("app")).args(["-B", "-m", "engine.dubflow.discovery", "bilibili", "account"])
+                .env("DUBFLOW_BILIBILI_SESSDATA", value)
+                .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            #[cfg(windows)]
+            command.creation_flags(CREATE_NO_WINDOW);
+            match tauri::async_runtime::spawn_blocking(move || command.output()).await {
+                Ok(Ok(output)) => bilibili_session::parse_check(String::from_utf8_lossy(&output.stdout).lines().last().unwrap_or_default()),
+                _ => Check::Unverified,
+            }
+        }
+        Err(_) => Check::Unverified,
+    };
+    if check != Check::Unverified {
+        if let Ok(mut cache) = bilibili_check_cache().lock() {
+            *cache = Some((login, check, now));
+        }
+    }
+    Some(check)
+}
+
 /// Save the profile's Bilibili login as the protected session link downloads use. Returns how many cookies were kept.
 async fn store_bilibili_session(sources: std::sync::Arc<source::Sources>, cookies: Vec<(String, String)>) -> Result<usize, String> {
     let login = bilibili_session::login_tag(&cookies)
@@ -2587,6 +2637,10 @@ async fn bilibili_view_close(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 async fn save_bilibili_session(app: tauri::AppHandle, sources: tauri::State<'_, std::sync::Arc<source::Sources>>) -> Result<usize, String> {
     let cookies = bilibili_profile_cookies(&app)?;
+    // A QR login not confirmed on the phone yet (or one that ended) is not saved as a login.
+    if check_bilibili_login(&cookies).await == Some(bilibili_session::Check::NotLoggedIn) {
+        return Err(fail("Bạn chưa đăng nhập xong: quét mã QR, xác nhận trên app Bilibili rồi bấm Xong."));
+    }
     let count = store_bilibili_session(std::sync::Arc::clone(&sources), cookies).await?;
     let _ = bilibili_view_close(app).await;
     Ok(count)
@@ -2605,7 +2659,13 @@ async fn ensure_bilibili_session(app: tauri::AppHandle, sources: tauri::State<'_
     let cookies = bilibili_profile_cookies(&app)?;
     let login = bilibili_session::login_tag(&cookies);
     let sources = std::sync::Arc::clone(&sources);
-    Ok(match bilibili_session::plan(login.as_deref(), bilibili_saved().as_ref(), unix_now(), source::session_fresh) {
+    let saved = bilibili_saved();
+    let mut plan = bilibili_session::plan(login.as_deref(), saved.as_ref(), unix_now(), source::session_fresh);
+    // Before saving a login, ask Bilibili: a cookie it does not accept (a login left half way) is no login.
+    if matches!(plan, bilibili_session::Plan::Save(_)) && check_bilibili_login(&cookies).await == Some(bilibili_session::Check::NotLoggedIn) {
+        plan = bilibili_session::plan(None, saved.as_ref(), unix_now(), source::session_fresh);
+    }
+    Ok(match plan {
         bilibili_session::Plan::Keep => "logged_in",
         bilibili_session::Plan::Save(_) => {
             store_bilibili_session(sources, cookies).await?;
@@ -2619,25 +2679,46 @@ async fn ensure_bilibili_session(app: tauri::AppHandle, sources: tauri::State<'_
     }.into())
 }
 
-/// Whether the shared browser profile is logged in to Bilibili.
+/// Whether the shared browser profile is logged in to Bilibili, as Bilibili itself says:
+/// `{logged_in, state: "logged_in" | "anonymous" | "not_logged_in" | "unverified", vip}`.
 #[tauri::command]
 async fn bilibili_account(app: tauri::AppHandle) -> Result<Value, String> {
     let cookies = bilibili_profile_cookies(&app)?;
-    Ok(json!({"logged_in": bilibili_session::login_tag(&cookies).is_some()}))
+    Ok(bilibili_session::account(check_bilibili_login(&cookies).await))
 }
 
-/// Log out of Bilibili: the protected session first (so no link uses it after a logout that fails half way), then
-/// every bilibili.com cookie of the browser profile.
+/// Log out of Bilibili. The saved session first, when this app saved one, so no link uses it afterwards; when the
+/// link service cannot remove it now its state file stays and the next Bilibili link removes it before starting.
+/// Then every bilibili.com cookie of the browser profile, past any one that refuses, and the logout only counts once
+/// `SESSDATA` is really gone. Returns a note for the user, or null.
 #[tauri::command]
-async fn bilibili_logout(app: tauri::AppHandle, sources: tauri::State<'_, std::sync::Arc<source::Sources>>) -> Result<(), String> {
+async fn bilibili_logout(app: tauri::AppHandle, sources: tauri::State<'_, std::sync::Arc<source::Sources>>) -> Result<Option<String>, String> {
     use tauri::Manager;
-    clear_bilibili_session(std::sync::Arc::clone(&sources)).await?;
+    use tauri::webview::cookie::Cookie;
+    let service = if bilibili_state_path()?.exists() {
+        clear_bilibili_session(std::sync::Arc::clone(&sources)).await.err()
+    } else {
+        None
+    };
     let main = app.get_webview_window(MAIN_WINDOW).ok_or_else(|| fail("Không thấy cửa sổ DubFlow"))?;
     let cookies = main.cookies().map_err(|error| fail(format!("Không đọc được cookie Bilibili: {error}")))?;
     for cookie in cookies.into_iter().filter(|cookie| cookie.domain().is_some_and(bilibili_session::is_bilibili_domain)) {
-        main.delete_cookie(cookie).map_err(|error| fail(format!("Không xóa được cookie Bilibili: {error}")))?;
+        // Name, value, domain and path only: WebView2 deletes by name, domain and path, and the other attributes'
+        // setters (expiry, SameSite, Secure) can refuse a cookie, which used to stop the logout half way.
+        let mut bare = Cookie::new(cookie.name().to_owned(), cookie.value().to_owned());
+        if let Some(domain) = cookie.domain() {
+            bare.set_domain(domain.to_owned());
+        }
+        bare.set_path(cookie.path().unwrap_or("/").to_owned());
+        if main.delete_cookie(bare).is_err() {
+            let _ = main.delete_cookie(cookie);
+        }
     }
-    Ok(())
+    forget_bilibili_check();
+    if bilibili_session::login_tag(&bilibili_profile_cookies(&app)?).is_some() {
+        return Err(fail("Không xóa được cookie đăng nhập Bilibili. Hãy đóng DubFlow, mở lại rồi bấm Đăng xuất lần nữa."));
+    }
+    Ok(service.map(|_| "Đã đăng xuất. Dịch vụ tải chưa xóa được phiên đã lưu; link Bilibili tiếp theo sẽ tự xóa trước khi tải.".to_owned()))
 }
 
 fn main() {
