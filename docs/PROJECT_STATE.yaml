@@ -42,7 +42,8 @@ direct_main_push_allowed: false
 # Main Integration #46635996136 used BASE_SHA be22147f and selected tts, production-b2-dubbing and desktop-editor-subtitles (3 components). It did not select documentary and is not full-registry 61/61 evidence. Logs contain skipped tests and VOICE_MANIFEST_UNAVAILABLE; neither is proof of real voice generation.
 # PR #1043 source HEAD dfc786b0db8aa75db41d11883ae3c5f75e4e65d0 / tested base be22147f: PR Fast #46634146625, PR Integration #46634146312 and PR Desktop Editor Windows #46634146719 SUCCESS. Integration selected 3 components. Windows lane reported 324 host tests passed / 2 ignored and source-rule tests 28 passed including 6 real junction assertions with none skipped. This is pre-merge PR evidence, not a Windows Release/Soak or current-Main documentary qualification.
 # No current-Main 61/61 full-registry, documentary-selected Integration, documentary-windows Python/MCP junction, Windows Release/Soak or real-media Desktop/Tauri qualification is evidenced.
-state_validated_base_sha: d657e57d8c345e1e7db7b5644bd5acc2376ac00b# Last known full-registry result: 59/59 on 713bd23 (#250 / PR #470).
+state_validated_base_sha: d657e57d8c345e1e7db7b5644bd5acc2376ac00b
+# Last known full-registry result: 59/59 on 713bd23 (#250 / PR #470).
 # Later product merges mean this is historical, not current-Main 61/61.
 last_full_integration_run: 41780693790
 last_full_integration_sha: 713bd2365db313f0f4ffb662e2190e5c6a5b2394
