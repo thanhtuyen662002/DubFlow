@@ -59,4 +59,27 @@ const twins = distinctTitles([{ title: "Nồi · video 1", modified: new Date(20
   { title: "Nồi · video 1", modified: new Date(2026, 10, 1, 23, 11).getTime() / 1000 }, { title: "Khác", modified: 5 }]);
 assert.deepEqual(twins.map((entry) => entry.title), ["Nồi · video 1 · 02/11 00:14", "Nồi · video 1 · 01/11 23:11", "Khác"]);
 
+// A card's corner buttons sit side by side: Đổi tên (names.ts adds it to the card) moves left of
+// Bỏ khỏi danh sách / Xóa dự án, so the delete button can always be clicked.
+{
+  const { readFileSync } = await import("node:fs");
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const rule = (selector) => {
+    const found = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, sel]) => sel.split(",").some((part) => part.trim() === selector));
+    assert.ok(found.length, `${selector} has a rule`);
+    return Object.fromEntries(found.flatMap(([, , body]) => body.split(";").map((decl) => decl.split(":").map((part) => part.trim())).filter(([name, value]) => name && value)));
+  };
+  const px = (value) => Number(String(value).replace(/px$/, ""));
+  const forget = rule(".el-forget");
+  const rename = rule(".el-card > .rename-btn");
+  const shifted = rule(".el-card:has(> .el-forget) > .rename-btn");
+  assert.equal(forget.top, rename.top, "both buttons on one line");
+  assert.ok(px(shifted.right) >= px(forget.right) + px(forget.width), `Đổi tên (right ${shifted.right}) clears the delete button (right ${forget.right}, ${forget.width} wide)`);
+  assert.ok(px(forget["z-index"]) >= 1 && px(rename["z-index"]) >= 1, "both above the card's Chỉnh sửa overlay");
+  const view = readFileSync(new URL("../src/features/edit/library_view.ts", import.meta.url), "utf8");
+  const names = readFileSync(new URL("../src/shell/names.ts", import.meta.url), "utf8");
+  assert.match(view, /element\("button", "el-forget el-delete"\)/);
+  assert.match(names, /closest<HTMLElement>\("li, \.el-card"\)/, "Đổi tên is a direct child of the card, like the delete button");
+}
+
 console.log("edit library: ok");
