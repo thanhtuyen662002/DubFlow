@@ -7,6 +7,10 @@ files). These tools read and change them with full access: every setting has a f
 description (``describe_settings``), and ``raw`` writes reach any profile key. A save is compare-and-swap on the
 profile's revision, so a change the app made meanwhile is re-read, never overwritten. The open app applies a change
 within seconds; ``queue_dubbing_job`` takes a profile for its video.
+
+A profile's note is that project's working memory (cách làm): how the channel's videos are made, what worked, what
+to avoid. It is as long as it needs to be (a technical cap of 1 MiB); ``get_profile`` returns it whole, and
+``update_profile_note`` replaces it or appends a lesson to it.
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable
@@ -24,11 +29,12 @@ from engine.dubflow.docu.project import DocuError, write_json
 SCHEMA_VERSION = 1
 MAX_PROFILES = 50
 MAX_NAME = 60
-MAX_NOTE = 300
+MAX_NOTE = 1024 * 1024  # bytes of UTF-8 text, a few hundred pages; the note is the project's memory, not a caption
+NOTE_PREVIEW = 300  # characters of each note list_profiles shows; get_profile has all of it
 MAX_KEYS = 64
 MAX_VALUE = 256 * 1024
 MAX_SETTINGS = 2 * 1024 * 1024
-MAX_FILE = 3 * 1024 * 1024
+MAX_FILE = 5 * 1024 * 1024  # settings, the note and JSON's escapes; a write that would not fit is refused
 PROFILE_ID = re.compile(r"^p-[0-9a-f]{8}$")
 KEY = re.compile(r"^dubflow\.[A-Za-z0-9._-]{1,80}$")
 FIRST_NAME = "Hồ sơ chính"
@@ -324,8 +330,10 @@ def _state(folder: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     return {"schema_version": SCHEMA_VERSION, "active": active, "order": ids}, found
 
 
-def _summary(profile: dict[str, Any], active: str) -> dict[str, Any]:
-    return {"id": profile["id"], "name": profile["name"], "note": profile.get("note") or "", "active": profile["id"] == active,
+def _summary(profile: dict[str, Any], active: str, *, whole_note: bool = False) -> dict[str, Any]:
+    note = profile.get("note") or ""
+    shown = note if whole_note or len(note) <= NOTE_PREVIEW else note[:NOTE_PREVIEW].rstrip() + "…"
+    return {"id": profile["id"], "name": profile["name"], "note": shown, "note_chars": len(note), "active": profile["id"] == active,
             "revision": profile["revision"], "updated_at": profile.get("updated_at"), "updated_by": profile.get("updated_by") or "",
             "settings_set": len(profile["settings"])}
 
@@ -352,9 +360,12 @@ def _clean_name(value: Any) -> str:
 
 
 def _clean_note(value: Any) -> str:
-    note = str(value or "").strip()
-    if len(note) > MAX_NOTE or any(ord(ch) < 32 and ch != "\n" for ch in note):
-        raise DocuError("Ghi chú tối đa 300 ký tự")
+    """A note of many lines (Windows line ends become ``\\n``; tabs are kept), up to ``MAX_NOTE`` bytes."""
+    note = str(value or "").replace("\r\n", "\n").strip()
+    if len(note.encode("utf-8")) > MAX_NOTE:
+        raise DocuError("Ghi chú quá dài (tối đa 1 MiB, khoảng vài trăm trang)")
+    if any(ch not in "\n\t" and unicodedata.category(ch) == "Cc" for ch in note):
+        raise DocuError("Ghi chú có ký tự điều khiển không hợp lệ")
     return note
 
 
@@ -382,6 +393,9 @@ def resolve(folder: Path, value: Any) -> dict[str, Any]:
 
 def _write_profile(folder: Path, profile: dict[str, Any]) -> None:
     _check_settings(profile["settings"])
+    # write_json's own form (UTF-8, indent 1): what reaches the disk must stay readable (MAX_FILE).
+    if len(json.dumps(profile, ensure_ascii=False, indent=1).encode("utf-8")) + 1 > MAX_FILE:
+        raise DocuError("Hồ sơ quá lớn để lưu (cài đặt và ghi chú tối đa 5 MiB)")
     write_json(folder / f"{profile['id']}.json", profile)
 
 
@@ -412,7 +426,7 @@ def _decoded(profile: dict[str, Any]) -> dict[str, Any]:
 def _view(profile: dict[str, Any], active: str) -> dict[str, Any]:
     settings = profile["settings"]
     known = {setting.key for setting in SETTINGS}
-    return {**_summary(profile, active), "settings": _decoded(profile),
+    return {**_summary(profile, active, whole_note=True), "settings": _decoded(profile),
             "using_default": [setting.name for setting in SETTINGS if setting.key not in settings],
             "other_keys": {key: value for key, value in settings.items() if key not in known}}
 
@@ -512,6 +526,30 @@ def rename_profile(data_root: Path, args: dict[str, Any]) -> dict[str, Any]:
     return _summary(renamed, index["active"])
 
 
+def update_note(data_root: Path, args: dict[str, Any]) -> dict[str, Any]:
+    """Replace the note (``note``) or add to its end (``append``, as a new paragraph)."""
+    folder = profiles_dir(data_root)
+    has_note, has_append = args.get("note") is not None, args.get("append") is not None
+    if has_note == has_append:
+        raise DocuError("Cần đúng một trong hai: note (thay cả ghi chú) hoặc append (ghi thêm vào cuối)")
+    target = resolve(folder, args.get("profile"))
+    # The latest copy of the file, so a settings save or note the app wrote meanwhile is kept (a note is no settings
+    # revision: the app does not reload for it).
+    latest = read_profile(folder, target["id"]) or target
+    if has_note:
+        note = _clean_note(args["note"])
+    else:
+        addition = _clean_note(args["append"])
+        if not addition:
+            raise DocuError("append trống: không có gì để ghi thêm")
+        current = (latest.get("note") or "").rstrip()
+        note = _clean_note(f"{current}\n\n{addition}" if current else addition)
+    saved = {**latest, "note": note, "updated_at": _now_ms(), "updated_by": "mcp"}
+    _write_profile(folder, saved)
+    index, _ = _state(folder)
+    return {**_summary(saved, index["active"]), "message": f"Đã lưu ghi chú của “{saved['name']}” ({len(note)} ký tự)"}
+
+
 def set_active(data_root: Path, profile: Any) -> dict[str, Any]:
     folder = profiles_dir(data_root)
     target = resolve(folder, profile)
@@ -552,12 +590,14 @@ _SET = {"type": "object", "description": "{setting name: value}, names and value
         "setting to the app's default", "additionalProperties": True}
 _RAW = {"type": "object", "description": "Advanced: {storage_key: stored string or null}, written as is to any profile key "
         "(describe_settings lists them)", "additionalProperties": {"type": ["string", "null"]}}
+_NOTE = {"type": "string", "description": "The project's working memory: as many lines as it needs (up to 1 MiB of text)"}
 
 TOOLS = [
-    _tool("list_profiles", "Settings profiles (one per project or channel): id, name, note, which one is active, revision. Each "
-          "holds that channel's own job defaults, folders, subtitle and cover look, AI, glossaries, cloud voice and more.", {}, [],
-          read_only=True),
-    _tool("get_profile", "A profile's settings by friendly name (using_default lists the ones at the app's default).",
+    _tool("list_profiles", "Settings profiles (one per project or channel): id, name, the start of its note (note_chars is "
+          "the whole length), which one is active, revision. Each holds that channel's own job defaults, folders, subtitle and "
+          "cover look, AI, glossaries, cloud voice and more.", {}, [], read_only=True),
+    _tool("get_profile", "A profile's whole note, the project's working memory (how its videos are made: read it before "
+          "working for that channel), and its settings by friendly name (using_default lists the ones at the app's default).",
           {"profile": PROFILE_ARG}, [], read_only=True),
     _tool("describe_settings", "Every profile setting: name, storage key, kind, default, description and JSON Schema of its value.",
           {}, [], read_only=True),
@@ -570,13 +610,16 @@ TOOLS = [
     _tool("create_profile", "Create a profile for a project or channel: blank (every setting at its default), or a copy of "
           "another profile, then optionally set values (same as update_profile_settings) and make it active.",
           {"name": {"type": "string", "maxLength": MAX_NAME, "description": "1–60 characters, unique"},
-           "note": {"type": "string", "maxLength": MAX_NOTE}, "copy_from": {**PROFILE_ARG, "description": "A profile to copy "
-                                                                                       "(id or name); default none: blank"},
+           "note": _NOTE, "copy_from": {**PROFILE_ARG, "description": "A profile to copy (id or name); default none: blank"},
            "set": _SET, "raw": _RAW, "activate": {"type": "boolean", "description": "Make it the active profile (default false)"}},
           ["name"]),
-    _tool("rename_profile", "Rename a profile and/or change its note.",
-          {"profile": PROFILE_ARG, "name": {"type": "string", "maxLength": MAX_NAME}, "note": {"type": "string", "maxLength": MAX_NOTE}},
+    _tool("rename_profile", "Rename a profile and/or replace its note.",
+          {"profile": PROFILE_ARG, "name": {"type": "string", "maxLength": MAX_NAME}, "note": _NOTE},
           ["profile"]),
+    _tool("update_profile_note", "Keep a project's working memory current: replace the profile's note (note) or add a new "
+          "paragraph at its end (append), e.g. a step that worked, a rule of the channel, a mistake to avoid. Give exactly one.",
+          {"profile": PROFILE_ARG, "note": _NOTE, "append": {"type": "string", "description": "Text added as a new paragraph at "
+                                                                             "the end of the note"}}, []),
     _tool("set_active_profile", "Switch DubFlow to a profile: the app (if open) applies it within seconds and new videos use it.",
           {"profile": PROFILE_ARG}, ["profile"]),
     _tool("delete_profile", "Delete a profile (not the active one, not the last one); a copy stays in profiles\\deleted.",
@@ -599,6 +642,8 @@ def call(name: str, args: dict[str, Any], *, data_root: Path) -> Any:
         return create_profile(data_root, args)
     if name == "rename_profile":
         return rename_profile(data_root, args)
+    if name == "update_profile_note":
+        return update_note(data_root, args)
     if name == "set_active_profile":
         return set_active(data_root, args.get("profile"))
     if name == "delete_profile":

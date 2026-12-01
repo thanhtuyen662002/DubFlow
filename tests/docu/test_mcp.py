@@ -385,7 +385,7 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual([reply.get("id") for reply in replies], [1, 2, 3, 4, 5, 6, 7, None])
             self.assertEqual(replies[0]["result"]["protocolVersion"], "2024-11-05")
             self.assertEqual({tool["name"] for tool in replies[1]["result"]["tools"]}, {tool["name"] for tool in TOOLS})
-            self.assertEqual(len(TOOLS), 56)  # 23 docu, #994's 4 source, #996's 4 Bán hàng, #998's 3 dubbing, #1000's 11 output, #1002's 3 edit, #1044's 8 profile
+            self.assertEqual(len(TOOLS), 57)  # 23 docu, #994's 4 source, #996's 4 Bán hàng, #998's 3 dubbing, #1000's 11 output, #1002's 3 edit, #1044's 8 profile, update_profile_note
             self.assertFalse(replies[2]["result"]["isError"])
             self.assertEqual(len(json.loads(replies[2]["result"]["content"][0]["text"])), 1)
             self.assertTrue(replies[3]["result"]["isError"])

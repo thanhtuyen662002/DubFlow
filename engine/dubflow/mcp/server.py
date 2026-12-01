@@ -43,7 +43,9 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "Use get_frame to look at a moment, e.g. to read a foreign label before covering it. "
                 "Settings profiles (one per project or channel: job defaults, folders, subtitle and cover look, AI, glossaries, "
                 "cloud voice…): list_profiles, get_profile, describe_settings, update_profile_settings (full access), "
-                "create_profile, set_active_profile; queue_dubbing_job takes profile.")
+                "create_profile, set_active_profile; queue_dubbing_job takes profile. A profile's note is that project's working "
+                "memory (how its videos are made, any length): read it with get_profile before working for a channel, and keep "
+                "it current with update_profile_note (append a lesson, or replace it).")
 
 _PROJECT = {"type": "string", "description": "The project's run folder (…\\Phim tai lieu - <title>\\run-<id>), from list_projects; "
             "it must be in the default DubFlow Output folder or one passed to list_projects as root"}

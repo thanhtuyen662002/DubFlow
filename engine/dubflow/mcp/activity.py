@@ -95,6 +95,8 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "update_profile_settings": lambda: f"Đổi cài đặt hồ sơ {arg('profile', 60) or 'đang dùng'}",
         "create_profile": lambda: f"Tạo hồ sơ {arg('name', 60)}",
         "rename_profile": lambda: f"Đổi tên hồ sơ {arg('profile', 60)}",
+        "update_profile_note": lambda: ("Ghi thêm vào" if args.get("append") is not None else "Sửa")
+        + f" ghi chú hồ sơ {arg('profile', 60) or 'đang dùng'}",
         "set_active_profile": lambda: f"Chuyển sang hồ sơ {arg('profile', 60)}",
         "delete_profile": lambda: f"Xóa hồ sơ {arg('profile', 60)}",
     }
