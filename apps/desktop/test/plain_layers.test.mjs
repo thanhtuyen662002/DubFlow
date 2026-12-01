@@ -33,10 +33,14 @@ assert.deepEqual(burns.burn.lines.map((line) => line.text), ["大家好", "谢�
 assert.deepEqual(burns.burnExtra.map((burn) => burn.lines.map((line) => line.text)), [["Chào mọi người", "Cảm ơn"]]);
 assert.deepEqual(srtLines(empty).map((line) => line.text), ["Chào mọi người", "Cảm ơn"]);
 
-// A hidden layer is neither burned nor in the .srt.
+// A hidden layer is not burned, but still gives the .srt (#1040: subtitles hidden for a clean picture keep their file).
 made.vi.hidden = true;
 assert.deepEqual(burnRequests(empty, whole), { burn: burns.burn });
-assert.deepEqual(srtLines(empty).map((line) => line.text), ["大家好", "谢谢"]);
+assert.deepEqual(srtLines(empty).map((line) => line.text), ["Chào mọi người", "Cảm ơn"]);
+made.source.hidden = true;
+assert.deepEqual(burnRequests(empty, whole), {}, "every layer hidden: a clean picture");
+assert.deepEqual(srtLines(empty).map((line) => line.text), ["Chào mọi người", "Cảm ơn"], "and the .srt is still written");
+made.source.hidden = false;
 made.vi.hidden = false;
 
 // Saved and read back, with the edited layer at the top level for older versions.
