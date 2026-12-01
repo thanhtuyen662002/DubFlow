@@ -310,10 +310,12 @@ const none = { saved: () => null, options: () => ({}) };
   inOrder(startJob, [
     "let aiContext: AiContext = \"off\";",
     "await aiRestored;",
-    // An agent's video (ADR-0058) is never asked: the user's own choice, else offline (unattendedAiContext).
-    "aiContext = isAgentJob(job) ? unattendedAiContext(claudeKey) : await decideAiContext(claudeKey, \"start\");",
+    // An agent's video (ADR-0058) is never asked: the user's own choice, else offline (unattendedAiContext). Another
+    // profile's video (ADR-0061) follows that profile's answer, with its provider (ai); only "ask" asks.
+    "aiContext = isAgentJob(job) || (settings !== window.localStorage && loadAiContext(settings) !== \"ask\")",
+    "? unattendedAiContext(aiFor(settings), settings) : await decideAiContext(claudeKey, \"start\");",
     "await invoke<{ output_dir: string } | null>(\"start_job\", {",
-    "...translationJobArgs(loadPrefs(), claudeKey, current.displayName, aiContext),",
+    "...translationJobArgs(loadPrefs(settings), aiFor(settings), current.displayName, aiContext),",
   ], "startJob");
   assert.equal(startJob.match(/\baiContext\b/g).length, 3, "startJob: the answer is only declared (off), set from the question and passed on");
   has(main, /const aiRestored = Promise\.all\(\[\s*claudeKey\.restore\(\)\.catch\(\(\) => undefined\),\s*invoke<Record<string, unknown> \| null>\("ai_key_status"\)\s*\.then\(\(status\) => setKeysClosed\(status\?\.keysClosed === true, status\?\.testEndpoint\)/, "aiRestored");
@@ -380,7 +382,9 @@ const none = { saved: () => null, options: () => ({}) };
   order([
     "if (awaitingAnswer || !canStart(job)) return;",
     "awaitingAnswer = true;",
-    "aiContext = isAgentJob(job) ? unattendedAiContext(claudeKey) : await decideAiContext(claudeKey, \"start\");",
+    // The video's profile (ADR-0061) is read only once the question is open, so no second start slips in meanwhile.
+    "if (profiles) settings = (await profiles.settingsFor(job.profileId).catch(() => null))?.store ?? settings;",
+    "? unattendedAiContext(aiFor(settings), settings) : await decideAiContext(claudeKey, \"start\");",
     "} finally {\n    awaitingAnswer = false;\n  }",
     "const current = queue.getSnapshot().jobs.find((candidate) => candidate.id === job.id);",
     "if (!current || !canStart(current)) {",

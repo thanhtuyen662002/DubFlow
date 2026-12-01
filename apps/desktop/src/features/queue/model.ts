@@ -48,6 +48,8 @@ export type QueueJob = {
   speakerVoices?: Record<string, string>;
   /** Thuật ngữ & ngữ cảnh of this video (Issue #903); undefined: only the shared glossaries marked for every video. */
   glossary?: JobGlossary;
+  /** The settings profile this video runs with (ADR-0061); undefined: the active one (a job from before profiles). */
+  profileId?: string;
   /** When processing first ran and when it reached a terminal state (ISO). */
   startedAt?: string;
   finishedAt?: string;
@@ -214,6 +216,7 @@ function isQueueJob(value: unknown): value is QueueJob {
     (job.mastering === undefined || isMasteringLevel(job.mastering)) &&
     (job.speakerVoices === undefined || isSpeakerVoices(job.speakerVoices)) &&
     (job.glossary === undefined || isJobGlossary(job.glossary)) &&
+    (job.profileId === undefined || isProfileId(job.profileId)) &&
     (job.startedAt === undefined || !Number.isNaN(Date.parse(job.startedAt))) &&
     (job.finishedAt === undefined || !Number.isNaN(Date.parse(job.finishedAt)))
   );
@@ -290,8 +293,14 @@ export function siblingRunDir(outputDir: string, jobId: string): string {
   return `${parent}${separator}run-${tag}`;
 }
 
+/** A settings profile's id (profiles.rs): p- and 8 hex digits. */
+export function isProfileId(value: unknown): value is string {
+  return typeof value === "string" && /^p-[0-9a-f]{8}$/.test(value);
+}
+
 /** Processing options a rerun keeps from the job it repeats. */
 function copyOptions(from: QueueJob, to: QueueJob): void {
+  if (from.profileId !== undefined) to.profileId = from.profileId;
   if (from.burnIn !== undefined) to.burnIn = from.burnIn;
   if (from.subtitleBox !== undefined) to.subtitleBox = from.subtitleBox;
   if (from.sourceLanguage !== undefined) to.sourceLanguage = from.sourceLanguage;
@@ -334,6 +343,8 @@ export class QueueController {
   private readonly clock: QueueClock;
   private readonly queueLimit: number;
   private readonly idFactory: QueueIdFactory;
+  /** The profile a new video gets (ADR-0061): the active one. */
+  private profileSource: () => string | null = () => null;
 
   constructor(
     storage: SnapshotStorage,
@@ -351,6 +362,26 @@ export class QueueController {
       selected_job_id: null,
       jobs: [],
     };
+  }
+
+  /** Where new videos take their settings profile from (the app's active profile). */
+  setProfileSource(source: () => string | null): void {
+    this.profileSource = source;
+  }
+
+  private stampProfile(job: QueueJob, profileId?: string | null): void {
+    const id = profileId ?? this.profileSource();
+    if (isProfileId(id)) job.profileId = id;
+  }
+
+  /** The settings profile of a video not started yet; null: the active one when it starts. */
+  setProfile(jobId: string, profileId: string | null): void {
+    const job = this.requireJob(jobId);
+    if (job.status.state !== "QUEUED") throw new Error("Options can only change before processing");
+    if (profileId === null) delete job.profileId;
+    else if (isProfileId(profileId)) job.profileId = profileId;
+    else throw new Error("Invalid profile id");
+    this.commit();
   }
 
   subscribe(listener: QueueListener): () => void {
@@ -377,6 +408,7 @@ export class QueueController {
         throw new Error(`Queue limit of ${this.queueLimit} jobs reached`);
       }
       const job = createQueueJob(this.allocateId(), trimmed, this.clock());
+      this.stampProfile(job);
       this.snapshot.jobs.push(job);
       existing.add(trimmed);
       added.push(job.id);
@@ -397,6 +429,7 @@ export class QueueController {
     job.displayName = displayName.trim() || job.displayName;
     job.originUrl = url;
     job.outputDir = outputDir;
+    this.stampProfile(job);
     this.snapshot.jobs.push(job);
     this.snapshot.selected_job_id = job.id;
     this.commit();
@@ -404,12 +437,13 @@ export class QueueController {
   }
 
   /** Queue an agent's request (ADR-0058) under its own id; null when that id is already in the list. */
-  addAgentJob(id: string, path: string, title: string): string | null {
+  addAgentJob(id: string, path: string, title: string, profileId: string | null = null): string | null {
     if (!/^mcp-[0-9a-z-]{8,64}$/.test(id)) throw new Error("An agent job id is mcp-…");
     if (this.snapshot.jobs.some((job) => job.id === id)) return null;
     if (this.snapshot.jobs.length >= this.queueLimit) throw new Error(`Queue limit of ${this.queueLimit} jobs reached`);
     const job = createQueueJob(id, path, this.clock());
     job.displayName = title.trim() || job.displayName;
+    this.stampProfile(job, profileId);
     this.snapshot.jobs.push(job);
     this.snapshot.selected_job_id ??= job.id;
     this.commit();

@@ -44,6 +44,8 @@ pub struct InboxRequest {
     pub source_path: String,
     pub title: String,
     pub options: InboxOptions,
+    /// The settings profile the job runs with (ADR-0061); `None` is the active one.
+    pub profile: Option<String>,
 }
 
 /// Xuất video's options an edit request may ask for; `None` is the editor's default.
@@ -262,6 +264,11 @@ pub(crate) fn parse_request(value: &Value, file_id: &str) -> Result<InboxRequest
         Some(Value::String(text)) => text.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).take(200).collect::<String>().trim().to_string(),
         Some(_) => return Err("title must be text".into()),
     };
+    let profile = match object.get("profile") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if crate::profiles::valid_profile_id(id) => Some(id.clone()),
+        Some(_) => return Err("profile must be a profile id (p-…)".into()),
+    };
     let empty = Map::new();
     let options = match object.get("options") {
         None | Some(Value::Null) => &empty,
@@ -290,6 +297,7 @@ pub(crate) fn parse_request(value: &Value, file_id: &str) -> Result<InboxRequest
             multi_voice: optional_bool(options, "multi_voice")?,
             translation_engine: optional_choice(options, "translation_engine", &["argos", "hachimi"])?,
         },
+        profile,
     })
 }
 
@@ -319,7 +327,11 @@ mod tests {
         fs::write(&video, b"x").unwrap();
         let inbox = base.join("inbox");
         for id in ["mcp-20261128-100001-bbbbbbbb", "mcp-20261128-100000-aaaaaaaa"] {
-            fs::write(inbox.join(format!("{id}.json")), request(id, &video).to_string()).unwrap();
+            let mut value = request(id, &video);
+            if id.ends_with('b') {
+                value["profile"] = json!("p-0a1b2c3d");
+            }
+            fs::write(inbox.join(format!("{id}.json")), value.to_string()).unwrap();
         }
         fs::write(inbox.join("mcp-20261128-100002-cccccccc.json.partial"), b"{").unwrap();
         let taken = take_from(&inbox);
@@ -328,6 +340,9 @@ mod tests {
         assert_eq!(serde_json::to_value(&taken[0]).unwrap()["kind"], "dubbing", "the frontend tells the kinds apart");
         assert_eq!(first.title, "Đập Tam Hiệp");
         assert_eq!(first.options, InboxOptions { dub: Some(true), voice_id: Some("vi-a".into()), source_language: Some("zh".into()), blur_auto: Some(true), translation_engine: Some("argos".into()), ..InboxOptions::default() });
+        assert_eq!(first.profile, None, "no profile: the active one");
+        let Taken::Dubbing(second) = &taken[1] else { panic!("a dubbing request") };
+        assert_eq!(second.profile.as_deref(), Some("p-0a1b2c3d"));
         assert!(inbox.join("accepted").join("mcp-20261128-100000-aaaaaaaa.json").is_file());
         assert!(inbox.join("mcp-20261128-100002-cccccccc.json.partial").is_file(), "a file still being written is left alone");
         assert!(take_from(&inbox).is_empty(), "each request is taken once");
@@ -347,6 +362,7 @@ mod tests {
             ("mcp-20261128-100000-00000004", { let mut v = request("mcp-20261128-100000-00000004", &video); v["options"]["dub"] = json!("yes"); v }, "options.dub"),
             ("mcp-20261128-100000-00000005", { let mut v = request("mcp-20261128-100000-00000005", &video); v["source_path"] = json!("clip.mp4"); v }, "absolute"),
             ("mcp-20261128-100000-00000006", { let mut v = request("mcp-20261128-100000-00000006", &video); v["schema_version"] = json!(2); v }, "unsupported"),
+            ("mcp-20261128-100000-00000009", { let mut v = request("mcp-20261128-100000-00000009", &video); v["profile"] = json!("../index"); v }, "profile"),
         ];
         for (id, value, _) in &cases {
             fs::write(inbox.join(format!("{id}.json")), value.to_string()).unwrap();

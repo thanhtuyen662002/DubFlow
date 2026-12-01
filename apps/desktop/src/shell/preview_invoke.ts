@@ -416,8 +416,105 @@ let previewVersions: Array<{ id: string; name: string; saved_at: number; summary
 /** Project folders deleted in the preview (Phim tài liệu, Tổng hợp, Bán hàng). */
 const deletedRuns = new Set<string>();
 
+/** Settings profiles in the preview (ADR-0061): kept in the browser's storage, so a switch survives its reload. */
+type PreviewProfile = { id: string; name: string; note: string; created_at: number; updated_at: number; revision: number; updated_by: string;
+  settings: Record<string, string> };
+const PREVIEW_PROFILES_KEY = "dubflow.preview.profiles";
+function previewProfiles(): { active: string; list: PreviewProfile[] } {
+  try {
+    const value = JSON.parse(window.localStorage.getItem(PREVIEW_PROFILES_KEY) ?? "null") as { active: string; list: PreviewProfile[] } | null;
+    if (value && Array.isArray(value.list)) return value;
+  } catch { /* a fresh store */ }
+  return { active: "", list: [] };
+}
+function savePreviewProfiles(value: { active: string; list: PreviewProfile[] }): void {
+  window.localStorage.setItem(PREVIEW_PROFILES_KEY, JSON.stringify(value));
+}
+function profileOut(profile: PreviewProfile, active: string, full = true): Record<string, unknown> {
+  const { settings, ...rest } = profile;
+  return { ...rest, keys: Object.keys(settings).length, active: profile.id === active, ...(full ? { settings } : {}) };
+}
+function newPreviewProfile(name: string, note: string, settings: Record<string, string>): PreviewProfile {
+  const now = Date.now();
+  const id = `p-${Math.floor(Math.random() * 0xffffffff).toString(16).padStart(8, "0")}`;
+  return { id, name, note, created_at: now, updated_at: now, revision: 1, updated_by: "app", settings };
+}
+function previewProfileCall(command: string, args: Record<string, unknown>): unknown {
+  const store = previewProfiles();
+  const find = (id: unknown) => {
+    const found = store.list.find((profile) => profile.id === id);
+    if (!found) throw new Error("Không tìm thấy hồ sơ này");
+    return found;
+  };
+  const cleanName = (value: unknown) => {
+    const name = String(value ?? "").split(/\s+/).filter(Boolean).join(" ");
+    if (!name || name.length > 60) throw new Error("Tên hồ sơ cần 1–60 ký tự");
+    return name;
+  };
+  const taken = (name: string, except?: string) => store.list.some((profile) => profile.id !== except && profile.name.toLowerCase() === name.toLowerCase());
+  switch (command) {
+    case "profiles_list": return { active: store.active, profiles: store.list.map((profile) => profileOut(profile, store.active, false)) };
+    case "profiles_state": {
+      const active = store.list.find((profile) => profile.id === store.active);
+      return { active: active?.id ?? null, name: active?.name ?? null, revision: active?.revision ?? 0, count: store.list.length };
+    }
+    case "profiles_boot": {
+      if (!store.list.length) {
+        const first = newPreviewProfile("Hồ sơ chính", "", { ...(args.local as Record<string, string>) });
+        store.list.push(first, newPreviewProfile("Kênh Du lịch", "Phim 16:9, giọng nữ", { "dubflow.accent.v1": "teal" }));
+        store.active = first.id;
+        savePreviewProfiles(store);
+      }
+      return profileOut(find(store.active), store.active);
+    }
+    case "profile_read": return profileOut(find(args.id), store.active);
+    case "profile_save": {
+      const profile = find(args.id);
+      if (profile.revision !== args.baseRevision) return { saved: false, profile: profileOut(profile, store.active) };
+      profile.settings = { ...(args.settings as Record<string, string>) };
+      profile.revision += 1;
+      profile.updated_at = Date.now();
+      profile.updated_by = "app";
+      savePreviewProfiles(store);
+      return { saved: true, revision: profile.revision };
+    }
+    case "profile_create": {
+      const name = cleanName(args.name);
+      if (taken(name)) throw new Error("Đã có hồ sơ cùng tên");
+      const settings = args.copyFrom ? { ...find(args.copyFrom).settings } : {};
+      const profile = newPreviewProfile(name, String(args.note ?? "").trim(), settings);
+      store.list.push(profile);
+      savePreviewProfiles(store);
+      return profileOut(profile, store.active);
+    }
+    case "profile_rename": {
+      const profile = find(args.id);
+      const name = cleanName(args.name);
+      if (taken(name, profile.id)) throw new Error("Đã có hồ sơ cùng tên");
+      profile.name = name;
+      if (typeof args.note === "string") profile.note = args.note.trim();
+      savePreviewProfiles(store);
+      return profileOut(profile, store.active, false);
+    }
+    case "profile_activate": {
+      store.active = find(args.id).id;
+      savePreviewProfiles(store);
+      return profileOut(find(store.active), store.active);
+    }
+    case "profile_delete": {
+      if (args.id === store.active) throw new Error("Không xóa được hồ sơ đang dùng; hãy chuyển sang hồ sơ khác trước");
+      find(args.id);
+      store.list = store.list.filter((profile) => profile.id !== args.id);
+      savePreviewProfiles(store);
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
 export async function previewInvoke<T>(command: string, args: Record<string, unknown> = {}): Promise<T> {
-  await new Promise((resolve) => setTimeout(resolve, 120));
+  await new Promise((resolve) => setTimeout(resolve, command.startsWith("profile") ? 5 : 120));
+  if (command.startsWith("profile")) return previewProfileCall(command, args) as T;
   switch (command) {
     case "project_delete": {
       const dir = String(args.dir);

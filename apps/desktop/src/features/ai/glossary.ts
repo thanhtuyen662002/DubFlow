@@ -197,9 +197,10 @@ export function normalizeBooks(value: unknown): GlossBook[] {
   }).slice(0, MAX_BOOKS);
 }
 
-export function loadBooks(): GlossBook[] {
+/** The shared glossaries in local storage, or in `store` (a settings profile's values, ADR-0061). */
+export function loadBooks(store?: Pick<Storage, "getItem">): GlossBook[] {
   try {
-    const text = window.localStorage.getItem(STORAGE);
+    const text = (store ?? window.localStorage).getItem(STORAGE);
     return text ? normalizeBooks(JSON.parse(text)) : [];
   } catch {
     return [];

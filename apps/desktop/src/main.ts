@@ -54,13 +54,15 @@ import { finishedDubFor, mediaUse, MEDIA_STORAGE_KEY, openMedia, seedFromJobs, U
 import { mountMediaScreen, pauseMedia, type DownloadRow, type MediaScreen } from "./features/media/view.ts";
 import { pickFromMedia } from "./features/media/picker.ts";
 import { COVER_STORAGE_KEY, describeCoverStyle, normalizeCoverStyle, storedCoverStyle, type CoverMode, type CoverStyle } from "./features/edit/cover.ts";
-import { configureHostAi, createAiSession, isKeyError, PROVIDERS } from "./features/ai/provider.ts";
+import { configureHostAi, createAiSession, isKeyError, PROVIDERS, type AiSession } from "./features/ai/provider.ts";
 import { loadPrefs, translationJobArgs } from "./features/ai/translation_prefs.ts";
-import { decideAiContext, providerReady, setKeysClosed, unattendedAiContext, type AiContext } from "./features/ai/ai_context.ts";
-import { glossaryArgs, resolveGuide } from "./features/ai/glossary.ts";
+import { decideAiContext, loadAiContext, providerReady, setKeysClosed, unattendedAiContext, type AiContext } from "./features/ai/ai_context.ts";
+import { glossaryArgs, loadBooks, resolveGuide } from "./features/ai/glossary.ts";
+import { bootProfiles, parseProfileList, watchStorage, type ProfileSession } from "./features/profiles/sync.ts";
+import { mountProfiles } from "./features/profiles/view.ts";
 import { mountGlossaryBooks, mountJobGlossary } from "./features/ai/glossary_view.ts";
 import { narrationTermsNote, rewriteAsNarration, type NarrationStyle, type NarrationTerms } from "./features/narration/ai.ts";
-import { hostKeyStore, mountAiSettings } from "./features/ai/settings.ts";
+import { hostKeyStore, mountAiSettings, profileAiSession } from "./features/ai/settings.ts";
 import { ReviewDraftHistory } from "./features/review/history.ts";
 import {
   applySourceLanguage, chooseTranslator, effectiveTranslator, FAST_PHRASE_SYLLABLES_PER_SECOND, hachimiAllowed,
@@ -81,6 +83,31 @@ const FORMAT_LIST = "MP4, MKV, MOV, AVI, WEBM, M4V, FLV, TS, 3GP, WMV, MPG";
 const ACTIVE: JobStatusState[] = ["RUNNING", "RETRYING", "RECOVERED", "WORKER_LOST"];
 const isTauri = "__TAURI_INTERNALS__" in window;
 const invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T> = isTauri ? tauriInvoke : previewInvoke;
+// Settings profiles, one per project or channel (ADR-0061, Issue #1044): the host's active profile is in local storage
+// before anything below reads it, and every later change to one of its keys is saved back to the host.
+const profiles: ProfileSession | null = await (async () => {
+  try {
+    const session = await bootProfiles(invoke, window.localStorage);
+    if (session) watchStorage(session, window.localStorage);
+    return session;
+  } catch {
+    return null;
+  }
+})();
+/** Cài đặt › Hồ sơ, mounted with the settings dialog below. */
+let profileView: ReturnType<typeof mountProfiles> | null = null;
+/** Profile names by id, for the videos of another profile in Hàng đợi. */
+const profileNames = new Map<string, string>();
+async function loadProfileNames(): Promise<void> {
+  if (!profiles) return;
+  try {
+    const listed = parseProfileList(await invoke<unknown>("profiles_list"));
+    profileNames.clear();
+    for (const profile of listed.profiles) profileNames.set(profile.id, profile.name);
+  } catch {
+    // names come with the next look
+  }
+}
 
 function browserStorage(): SnapshotStorage {
   return {
@@ -102,6 +129,8 @@ function browserStorage(): SnapshotStorage {
 }
 
 const queue = new QueueController(browserStorage());
+// A new video runs with the profile active when it was added (ADR-0061).
+queue.setProfileSource(() => profiles?.id ?? null);
 const pollers = new Map<string, number>();
 type FetchEntry = {
   status: FetchStatus; outputDir: string; timer: number;
@@ -418,6 +447,7 @@ function renderQueue(view: DesktopShellModel["view"]): void {
   // Videos with the same name (several links of one channel) read apart by when they were added.
   const named = new Map<string, number>();
   for (const row of view.rows) named.set(row.title, (named.get(row.title) ?? 0) + 1);
+  const jobProfiles = new Map(queue.getSnapshot().jobs.map((job) => [job.id, job.profileId]));
   for (const row of rows) {
     const selected = row.selected && selectedFetchId === null;
     const added = (named.get(row.title) ?? 0) > 1 ? shortDate(Math.floor(Date.parse(row.created) / 1000)) : "";
@@ -431,6 +461,10 @@ function renderQueue(view: DesktopShellModel["view"]): void {
     meta.append(element("span", `dot ${tone(row.state, row.cancelled)}`), element("span", "msg", working ? row.status || row.stateLabel : row.stateLabel));
     if (working && row.fraction !== null) meta.append(element("span", "pct", row.progress));
     if (row.revision) meta.append(element("span", "mini-tag muted", "Bản sửa"));
+    const profileId = jobProfiles.get(row.id);
+    if (profiles && profileId && profileId !== profiles.id) {
+      meta.append(element("span", "mini-tag muted", profileNames.get(profileId) ?? "Hồ sơ khác"));
+    }
     main.append(element("span", "job-title", title), meta);
     if (working) main.append(progressBar(row.fraction, row.state));
     item.append(jobThumb(row.id, VIDEO_ICON, knownDurations.get(row.id), row.sourcePath), main);
@@ -1075,18 +1109,19 @@ function beginPolling(jobId: string): void {
 // so a batch needs its dubbing/voice/burn-in set once (per-viewer convenience).
 // "Ghi nhớ thiết lập lần trước" off: new videos start from the first-run defaults.
 const REMEMBER_KEY = "dubflow.rememberDefaults.v1";
-function rememberEnabled(): boolean {
+function rememberEnabled(store: Pick<Storage, "getItem"> = window.localStorage): boolean {
   try {
-    return window.localStorage.getItem(REMEMBER_KEY) !== "0";
+    return store.getItem(REMEMBER_KEY) !== "0";
   } catch {
     return true;
   }
 }
 
-function currentDefaults(): JobDefaults {
-  if (!rememberEnabled()) return FIRST_RUN_DEFAULTS;
+/** The defaults of new videos: the active profile's (local storage), or another profile's values. */
+function currentDefaults(store: Pick<Storage, "getItem"> = window.localStorage): JobDefaults {
+  if (!rememberEnabled(store)) return FIRST_RUN_DEFAULTS;
   try {
-    return readJobDefaults(window.localStorage.getItem(DEFAULTS_KEY), window.localStorage.getItem(LEGACY_DEFAULTS_KEY)) ?? FIRST_RUN_DEFAULTS;
+    return readJobDefaults(store.getItem(DEFAULTS_KEY), store.getItem(LEGACY_DEFAULTS_KEY)) ?? FIRST_RUN_DEFAULTS;
   } catch {
     return FIRST_RUN_DEFAULTS;
   }
@@ -1315,20 +1350,36 @@ function applyAgentPlan(id: string, plan: AgentJobPlan): void {
   if (plan.dubbing) applyDubbingDefault(id, plan.voiceId);
 }
 
+/** A profile an agent changed or activated (MCP, ADR-0061): applied at once, so new videos use it. */
+async function pollProfiles(): Promise<void> {
+  if (!profiles) return;
+  const result = await profiles.poll().catch(() => "none" as const);
+  if (result === "none") return;
+  await loadProfileNames();
+  if (lastModel) renderQueue(lastModel.view);
+  profileView?.announce(result === "switched"
+    ? `Agent đã chuyển DubFlow sang hồ sơ “${profiles.name}”. Video mới dùng hồ sơ này.`
+    : `Agent vừa đổi cài đặt của hồ sơ “${profiles.name}”. Video mới dùng cài đặt mới.`);
+}
+
 let takingInbox = false;
 async function takeInbox(): Promise<void> {
   // After the voice catalog: an agent's voice is checked against it, never swapped for the default later.
   if (!isTauri || takingInbox || !voiceCatalog) return;
   takingInbox = true;
   try {
+    // A profile switched or changed by an agent first, so its videos below take the right defaults.
+    await pollProfiles();
     let added = 0;
     const taken = await invoke<unknown>("take_inbox");
     for (const request of parseInboxRequests(taken)) {
       try {
-        const id = queue.addAgentJob(request.id, request.source_path, request.title);
+        const defaults = profiles && request.profile && request.profile !== profiles.id
+          ? currentDefaults((await profiles.settingsFor(request.profile)).store) : currentDefaults();
+        const id = queue.addAgentJob(request.id, request.source_path, request.title, request.profile);
         if (!id) continue;
         added += 1;
-        applyAgentPlan(id, agentJobPlan(request.options, currentDefaults()));
+        applyAgentPlan(id, agentJobPlan(request.options, defaults));
       } catch {
         // The queue is full, or the job changed meanwhile: it stays as it is.
       }
@@ -1365,9 +1416,9 @@ window.setInterval(() => void takeInbox(), 4000);
 
 // Results folder: next to each source (default) or one chosen folder.
 const OUTPUT_ROOT_KEY = "dubflow.outputRoot.v1";
-function outputRoot(): string | null {
+function outputRoot(store: Pick<Storage, "getItem"> = window.localStorage): string | null {
   try {
-    return window.localStorage.getItem(OUTPUT_ROOT_KEY);
+    return store.getItem(OUTPUT_ROOT_KEY);
   } catch {
     return null;
   }
@@ -1450,21 +1501,26 @@ for (const id of ["#create-report", "#create-report-done"]) {
 }
 
 /** The look last applied in Phụ đề, the default for new videos (none: today's look). */
-function rememberedSubtitleStyle(): SubtitleStyle | null {
+function rememberedSubtitleStyle(store: Pick<Storage, "getItem"> = window.localStorage): SubtitleStyle | null {
   try {
-    return storedStyle(window.localStorage.getItem(STYLE_STORAGE_KEY));
+    return storedStyle(store.getItem(STYLE_STORAGE_KEY));
   } catch {
     return null;
   }
 }
 
 /** The cover last applied in Che or chosen in Thiết lập, the default for new videos (none: edge stretch). */
-function rememberedCoverStyle(): CoverStyle {
+function rememberedCoverStyle(store: Pick<Storage, "getItem"> = window.localStorage): CoverStyle {
   try {
-    return storedCoverStyle(window.localStorage.getItem(COVER_STORAGE_KEY));
+    return storedCoverStyle(store.getItem(COVER_STORAGE_KEY));
   } catch {
     return storedCoverStyle(null);
   }
+}
+
+/** The AI choices a video runs with: the open profile's session, or another profile's provider and options (ADR-0061). */
+function aiFor(settings: Pick<Storage, "getItem">): Pick<AiSession, "provider" | "saved" | "options"> {
+  return settings === window.localStorage ? claudeKey : profileAiSession(claudeKey, settings);
 }
 
 async function startJob(job: QueueJob): Promise<void> {
@@ -1473,11 +1529,16 @@ async function startJob(job: QueueJob): Promise<void> {
   // Asked once, before a saved key is first used for translation. "Không", Esc, a click beside it or nothing ready:
   // no AI.
   let aiContext: AiContext = "off";
+  // The video's own profile (ADR-0061): the active one's choices are in local storage, another's come from the host.
+  let settings: Pick<Storage, "getItem" | "setItem"> = window.localStorage;
   awaitingAnswer = true;
   try {
+    if (profiles) settings = (await profiles.settingsFor(job.profileId).catch(() => null))?.store ?? settings;
     await aiRestored;
-    // An agent's video (ADR-0058): nobody is there to answer, so the user's own choice, else offline.
-    aiContext = isAgentJob(job) ? unattendedAiContext(claudeKey) : await decideAiContext(claudeKey, "start");
+    // An agent's video (ADR-0058): nobody is there to answer, so the user's own choice, else offline. Another profile's
+    // video follows that profile's answer, with that profile's provider; only "ask" asks.
+    aiContext = isAgentJob(job) || (settings !== window.localStorage && loadAiContext(settings) !== "ask")
+      ? unattendedAiContext(aiFor(settings), settings) : await decideAiContext(claudeKey, "start");
   } catch {
     // no answer: no AI
   } finally {
@@ -1493,15 +1554,15 @@ async function startJob(job: QueueJob): Promise<void> {
   }
   queue.updateStatus(current.id, { ...current.status, state: "RUNNING", reason: "starting", message: "Đang khởi động xử lý" });
   try {
-    const request = startJobRequest(current, outputRoot(), cpuOnly(), rememberedSubtitleStyle(), rememberedCoverStyle());
+    const request = startJobRequest(current, outputRoot(settings), cpuOnly(), rememberedSubtitleStyle(settings), rememberedCoverStyle(settings));
     const started = await invoke<{ output_dir: string } | null>("start_job", {
       ...request,
       // The Vibi.pro voice when "Giọng Vibi.pro" is on; the host adds the saved key.
-      cloudVoice: dubbingVoice(loadVibiChoice(), request.enableDubbing === true),
+      cloudVoice: dubbingVoice(loadVibiChoice(settings), request.enableDubbing === true),
       // "Dịch phụ đề bằng AI theo ngữ cảnh" and "Từ nhạy cảm" (Cài đặt › Tài khoản); the host adds the saved key.
-      ...translationJobArgs(loadPrefs(), claudeKey, current.displayName, aiContext),
+      ...translationJobArgs(loadPrefs(settings), aiFor(settings), current.displayName, aiContext),
       // Thuật ngữ & ngữ cảnh (Issue #903): read only by the translation step.
-      glossary: glossaryArgs(current.glossary, glossaryBooks.books()),
+      glossary: glossaryArgs(current.glossary, settings === window.localStorage ? glossaryBooks.books() : loadBooks(settings)),
     });
     // Resumes must reuse the folder the first start chose, even if the
     // results-folder setting changes later.
@@ -3026,6 +3087,7 @@ function settingsTabOf(name: string | null): HTMLButtonElement | undefined {
 }
 function showSettingsTab(name: string, focus = false): void {
   const chosen = settingsTabOf(name) ?? settingsTabs[0];
+  if (chosen.dataset.tab === "profiles") void profileView?.refresh();
   for (const tab of settingsTabs) {
     const on = tab === chosen;
     tab.setAttribute("aria-selected", String(on));
@@ -3046,6 +3108,19 @@ function rememberedSettingsTab(): string {
   return "account";
 }
 for (const tab of settingsTabs) tab.addEventListener("click", () => showSettingsTab(tab.dataset.tab ?? "account"));
+// Cài đặt › Hồ sơ and the header's profile (ADR-0061); without the host's profiles the tab is hidden.
+profileView = profiles ? mountProfiles({
+  invoke, session: profiles, openSettings: (tab) => openSettings(tab), mayReload: () => mayQuit(),
+  reload: () => window.location.reload(),
+  onListed: (listed) => {
+    profileNames.clear();
+    for (const profile of listed) profileNames.set(profile.id, profile.name);
+    if (lastModel) renderQueue(lastModel.view);
+  },
+}) : null;
+$("#settings-tab-profiles").hidden = !profileView;
+void profileView?.refresh();
+window.addEventListener("focus", () => void pollProfiles());
 $("#settings-dialog .settings-tabs").addEventListener("keydown", (event) => {
   const index = settingsTabs.findIndex((tab) => tab === document.activeElement);
   if (index < 0) return;

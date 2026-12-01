@@ -77,9 +77,10 @@ export function sensitiveArgs(prefs: TranslationPrefs): Record<string, unknown> 
   return { mode: "beep", words: prefs.words, sound, ...(custom ? { sound_file: prefs.beepFile } : {}) };
 }
 
-export function loadPrefs(): TranslationPrefs {
+/** The prefs in local storage, or in `store` (a settings profile's values, ADR-0061). */
+export function loadPrefs(store?: Pick<Storage, "getItem">): TranslationPrefs {
   try {
-    const text = window.localStorage.getItem(STORAGE);
+    const text = (store ?? window.localStorage).getItem(STORAGE);
     return text ? normalizePrefs(JSON.parse(text)) : { ...DEFAULT_PREFS, words: [...DEFAULT_SENSITIVE_WORDS] };
   } catch {
     return { ...DEFAULT_PREFS, words: [...DEFAULT_SENSITIVE_WORDS] };

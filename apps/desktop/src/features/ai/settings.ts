@@ -35,33 +35,49 @@ function rememberModels(provider: Provider, names: readonly string[]): void {
   } catch { /* the list is fetched again next time */ }
 }
 
+/** The provider chosen in `store` (local storage, or a settings profile's values, ADR-0061). */
+export function storedProvider(store: Pick<Storage, "getItem">): Provider | null {
+  try {
+    const value = store.getItem(PROVIDER_STORAGE);
+    return isProvider(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Each provider's model and server address in `store`. */
+export function storedOptions(store: Pick<Storage, "getItem">): Partial<Record<Provider, ProviderOptions>> {
+  try {
+    const value = JSON.parse(store.getItem(OPTIONS_STORAGE) ?? "{}") as Record<string, ProviderOptions>;
+    return Object.fromEntries(Object.entries(value).filter(([id, item]) => isProvider(id) && item && typeof item === "object")
+      .map(([id, item]) => [id, { ...(typeof item.model === "string" ? { model: item.model } : {}),
+        ...(typeof item.baseUrl === "string" ? { baseUrl: item.baseUrl } : {}) }]));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The AI choices of a settings profile other than the open one, for a video of that profile: its provider and options,
+ * with the keys (shared by every profile) from `session`.
+ */
+export function profileAiSession(session: AiSession, store: Pick<Storage, "getItem">): Pick<AiSession, "provider" | "saved" | "options"> {
+  const provider = storedProvider(store) ?? session.provider();
+  const options = storedOptions(store);
+  return { provider: () => provider, saved: (id) => session.saved(id), options: (id) => options[id] ?? {} };
+}
+
 /** Keys in the host's Windows Credential Manager (`ai_key_*`), the provider choice and models in local storage. */
 export function hostKeyStore(invoke: Invoke): KeyStore {
   return {
     load: (provider) => invoke<string | null>("ai_key_get", { provider }),
     save: (provider, key) => invoke<string>("ai_key_set", { provider, key }),
     remove: (provider) => invoke<void>("ai_key_delete", { provider }),
-    loadProvider: () => {
-      try {
-        const value = window.localStorage.getItem(PROVIDER_STORAGE);
-        return isProvider(value) ? value : null;
-      } catch {
-        return null;
-      }
-    },
+    loadProvider: () => storedProvider(window.localStorage),
     saveProvider: (provider) => {
       try { window.localStorage.setItem(PROVIDER_STORAGE, provider); } catch { /* the choice just resets next start */ }
     },
-    loadOptions: () => {
-      try {
-        const value = JSON.parse(window.localStorage.getItem(OPTIONS_STORAGE) ?? "{}") as Record<string, ProviderOptions>;
-        return Object.fromEntries(Object.entries(value).filter(([id, item]) => isProvider(id) && item && typeof item === "object")
-          .map(([id, item]) => [id, { ...(typeof item.model === "string" ? { model: item.model } : {}),
-            ...(typeof item.baseUrl === "string" ? { baseUrl: item.baseUrl } : {}) }]));
-      } catch {
-        return {};
-      }
-    },
+    loadOptions: () => storedOptions(window.localStorage),
     saveOptions: (options) => {
       try { window.localStorage.setItem(OPTIONS_STORAGE, JSON.stringify(options)); } catch { /* defaults next start */ }
     },

@@ -64,6 +64,9 @@
             <span id="page-meta" class="header-meta" hidden></span>
           </div>
           <div class="header-drag"></div>
+          <button id="header-profile" class="header-profile" type="button" hidden>
+            <span class="profile-dot" aria-hidden="true"></span><span class="header-profile-label">Hồ sơ</span><strong id="header-profile-name"></strong>
+          </button>
           <button id="header-update" class="header-update" type="button" hidden title="Có bản mới; mở Cài đặt để cập nhật">
             <span class="update-dot" aria-hidden="true"></span><span id="header-update-label">Cập nhật</span>
           </button>
@@ -1623,13 +1626,17 @@
     <div id="settings-dialog" class="review settings-dialog" role="dialog" aria-modal="false" aria-labelledby="settings-title" hidden>
       <div class="review-panel settings-panel">
         <header class="review-head">
-          <div><span class="eyebrow">Cài đặt</span><h2 id="settings-title">Thiết lập DubFlow</h2><p class="subtitle">Áp dụng cho mọi video mới. Từng video vẫn chỉnh riêng được khi làm.</p></div>
+          <div><span class="eyebrow">Cài đặt</span><h2 id="settings-title">Thiết lập DubFlow</h2><p class="subtitle">Áp dụng cho mọi video mới của hồ sơ đang dùng. Từng video vẫn chỉnh riêng được khi làm.</p></div>
           <button id="settings-close" class="icon-btn" type="button" aria-label="Đóng cài đặt">
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
           </button>
         </header>
         <div class="settings-body">
           <nav class="settings-tabs" role="tablist" aria-orientation="vertical" aria-label="Nhóm cài đặt">
+            <button id="settings-tab-profiles" class="settings-tab" type="button" role="tab" data-tab="profiles" aria-controls="settings-pane-profiles" aria-selected="false" tabindex="-1">
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5" stroke="currentColor" stroke-width="1.7" fill="none"/><circle cx="9" cy="11" r="2.2" stroke="currentColor" stroke-width="1.6" fill="none"/><path d="M5.8 16.2c.6-1.6 1.8-2.4 3.2-2.4s2.6.8 3.2 2.4M14.5 10h3.5M14.5 13.5h3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" fill="none"/></svg>
+              <span>Hồ sơ</span>
+            </button>
             <button id="settings-tab-account" class="settings-tab" type="button" role="tab" data-tab="account" aria-controls="settings-pane-account" aria-selected="true">
               <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><circle cx="12" cy="8" r="3.6" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M5 20c.8-3.6 3.6-5.6 7-5.6s6.2 2 7 5.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg>
               <span>Tài khoản</span>
@@ -1672,6 +1679,27 @@
             </button>
           </nav>
           <div class="settings-panes">
+            <section id="settings-pane-profiles" class="settings-pane" role="tabpanel" aria-labelledby="settings-tab-profiles" tabindex="0" hidden>
+              <header class="settings-pane-head">
+                <h3>Hồ sơ</h3>
+                <p>Mỗi dự án hoặc kênh một bộ cài đặt riêng: mặc định của video mới, thư mục kết quả, kiểu phụ đề, cách che chữ, AI, thuật ngữ, từ nhạy cảm, giọng đọc và màu giao diện. Khóa API, cấu hình máy và Hàng đợi dùng chung.</p>
+              </header>
+              <p class="hint">Mỗi video nhớ hồ sơ lúc được thêm vào và chạy đúng cài đặt của hồ sơ đó, kể cả khi bạn đã chuyển sang hồ sơ khác. Agent (MCP) cũng đọc, sửa, tạo và chuyển hồ sơ được.</p>
+              <ul id="profiles-list" class="profiles-list"></ul>
+              <form id="profile-create" class="settings-section profile-create">
+                <div class="settings-section-head"><h4>Tạo hồ sơ mới</h4></div>
+                <div class="profile-fields">
+                  <label>Tên<input id="profile-name" maxlength="60" placeholder="Ví dụ: Kênh Du lịch" autocomplete="off"></label>
+                  <label>Ghi chú<input id="profile-note" maxlength="300" placeholder="Kênh, định dạng, giọng… (không bắt buộc)" autocomplete="off"></label>
+                  <label>Bắt đầu từ<select id="profile-source"></select></label>
+                </div>
+                <div class="profile-create-actions">
+                  <label class="check"><input id="profile-activate" type="checkbox" checked> Chuyển sang hồ sơ mới</label>
+                  <button class="btn primary" type="submit">Tạo hồ sơ</button>
+                </div>
+              </form>
+              <p id="profiles-state" class="discover-state" role="status"></p>
+            </section>
             <section id="settings-pane-account" class="settings-pane" role="tabpanel" aria-labelledby="settings-tab-account" tabindex="0">
               <header class="settings-pane-head">
                 <h3>Tài khoản</h3>
@@ -1935,7 +1963,7 @@
             <section id="settings-pane-agent" class="settings-pane agent-mcp" role="tabpanel" aria-labelledby="settings-tab-agent" tabindex="0" hidden>
               <header class="settings-pane-head">
                 <h3>Agent AI (MCP)</h3>
-                <p>Cho Claude (hoặc agent hỗ trợ MCP) điều khiển DubFlow thay bạn: tìm footage trên Bilibili, YouTube, SkyPixel và tải về; làm video bán hàng; làm phim tài liệu; lồng tiếng; cắt Shorts, đổi khung 16:9, đóng gói đăng bài, ghép video; và chỉnh sửa rồi xuất video trong Chỉnh sửa.</p>
+                <p>Cho Claude (hoặc agent hỗ trợ MCP) điều khiển DubFlow thay bạn: tìm footage trên Bilibili, YouTube, SkyPixel và tải về; làm video bán hàng; làm phim tài liệu; lồng tiếng; cắt Shorts, đổi khung 16:9, đóng gói đăng bài, ghép video; chỉnh sửa rồi xuất video trong Chỉnh sửa; và đọc, sửa, tạo, chuyển hồ sơ cài đặt của từng kênh.</p>
               </header>
               <p class="hint">Lồng tiếng và chỉnh sửa do agent gửi sẽ chạy trong ứng dụng này: hãy để DubFlow mở. Video của agent vào Hàng đợi và tự chạy lần lượt; bản chỉnh sửa của agent không ghi đè bản nháp của bạn (bản cũ được giữ riêng).</p>
               <div class="settings-pane-head settings-subhead"><h3>Kết nối</h3><p id="agent-mcp-connect-note">Sau mỗi lần cập nhật DubFlow, hãy thêm lại lệnh này (đường dẫn đổi theo phiên bản).</p></div>

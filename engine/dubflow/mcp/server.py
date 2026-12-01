@@ -12,7 +12,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
-from engine.dubflow.mcp import dubbing, editing, outputs, sources, studio
+from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio
 from engine.dubflow.mcp.activity import Activity, default_path
 from engine.dubflow.docu import capcut_draft, intake, mcp_tools, overlays, roughcut, visual
 from engine.dubflow.docu.project import DocuError, load_spec, spec_path
@@ -40,7 +40,10 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "render_rough_cut. Not limited to the planned slices: edit_scene_cuts cuts a scene freely (any number of cuts, any "
                 "length, source and start, each with its own cover), edit_timeline_cuts lays cuts along the film's time across "
                 "scenes, set_source_cover sets a source's caption band and logo boxes, reset_scene_cuts gives scenes back to the plan. "
-                "Use get_frame to look at a moment, e.g. to read a foreign label before covering it.")
+                "Use get_frame to look at a moment, e.g. to read a foreign label before covering it. "
+                "Settings profiles (one per project or channel: job defaults, folders, subtitle and cover look, AI, glossaries, "
+                "cloud voice…): list_profiles, get_profile, describe_settings, update_profile_settings (full access), "
+                "create_profile, set_active_profile; queue_dubbing_job takes profile.")
 
 _PROJECT = {"type": "string", "description": "The project's run folder (…\\Phim tai lieu - <title>\\run-<id>), from list_projects; "
             "it must be in the default DubFlow Output folder or one passed to list_projects as root"}
@@ -200,6 +203,7 @@ TOOLS = [
     *dubbing.TOOLS,
     *outputs.TOOLS,
     *editing.TOOLS,
+    *profiles.TOOLS,
 ]
 _SOURCE_TOOLS = {tool["name"] for tool in sources.TOOLS}
 _STUDIO_TOOLS = {tool["name"] for tool in studio.TOOLS}
@@ -336,6 +340,8 @@ class Server:
             return _text(editing.edit_job(args.get("id"), data_root=install.model_root.parent))
         if name in _OUTPUT_TOOLS:
             return _text(self._outputs(name, args))
+        if name in profiles.NAMES:
+            return _text(profiles.call(name, args, data_root=install.model_root.parent))
         if name == "download_video":
             page = str(args.get("url") or "")
             fetch, extra = sources.resolve_download_url(page)
