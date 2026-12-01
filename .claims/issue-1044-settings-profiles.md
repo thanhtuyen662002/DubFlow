@@ -2,7 +2,7 @@ DUBFLOW_PR_V1
 Issue: #1044
 Lease-Owner: Claude/issue-1044-settings-profiles
 Lease-Heartbeat: 2026-12-01T20:00:00Z
-Tested-Base-SHA: d657e57d8c345e1e7db7b5644bd5acc2376ac00b
+Tested-Base-SHA: beeefb9d2653fe0b52ce177843d0ca2bfeb05ad4
 Conflict-Domains: desktop-settings, desktop-queue, desktop-build, mcp-tools
 Expected-Paths:
 - .claims/issue-1044-settings-profiles.md
