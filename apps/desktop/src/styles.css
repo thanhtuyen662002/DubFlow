@@ -181,10 +181,10 @@ select { color-scheme: dark; }
 .el-info { display: grid; gap: 2px; padding: 9px 12px 11px; }
 .el-title { display: -webkit-box; min-height: 2.7em; overflow: hidden; color: var(--text); font-size: 13.5px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .el-meta { overflow: hidden; color: var(--text-3); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.el-forget { position: absolute; top: 6px; right: 6px; display: grid; place-items: center; width: 24px; height: 24px; border: 0; border-radius: 6px; background: oklch(0.13 0.006 260 / .82); color: var(--text-2); font-size: 16px; line-height: 1; opacity: 0; cursor: pointer; transition: opacity .15s var(--ease); }
-.el-card:hover .el-forget, .el-forget:focus-visible { opacity: 1; }
+/* The corner buttons on a card (Bỏ khỏi danh sách / Xóa dự án, and Đổi tên from names.ts) sit side by side, never on top of each other. */
+.el-forget { position: absolute; z-index: 2; top: 8px; right: 8px; display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 8px; background: oklch(0.13 0.006 260 / .82); color: var(--text-2); font-size: 16px; line-height: 1; opacity: 0; cursor: pointer; transition: opacity .15s var(--ease); }
+.el-card:hover .el-forget, .el-card:focus-within .el-forget, .el-forget:focus-visible { opacity: 1; }
 .el-forget:hover { background: var(--err-bg); color: var(--err); }
-.el-delete { width: 28px; height: 28px; }
 .el-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: 460px; margin: 12vh auto 0; text-align: center; }
 .el-empty-icon { display: grid; place-items: center; width: 56px; height: 56px; margin-bottom: 4px; border-radius: 14px; background: var(--raised); color: var(--accent-text); }
 .el-empty-title { font-size: 15px; font-weight: 600; }
@@ -2387,8 +2387,6 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
   .settings-pane .settings-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0; border: 0; background: none; }
   .settings-pane .settings-list .settings-row { align-items: flex-start; padding: 16px 18px; border: 1px solid oklch(0.25 0.010 260); border-radius: 14px; background: var(--card-grad); }
   .settings-pane .settings-list .settings-row:last-child { border-bottom: 1px solid oklch(0.25 0.010 260); }
-  /* Dịch phụ đề: the two cards side by side. */
-  #settings-pane-translate .settings-section { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   /* Tài khoản: providers on the left, the chosen provider's key and model on the right. */
   .ai-settings-keys { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 420px); column-gap: 20px; row-gap: 10px; align-items: start; }
   .ai-settings-keys > * { grid-column: 1; min-width: 0; }
@@ -2440,7 +2438,9 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .queue-list li:hover > .rename-btn, .queue-list li:focus-within > .rename-btn, .queue-list li.selected > .rename-btn, .queue-list li:has(.selected) > .rename-btn { opacity: 1; }
 .queue-list li:has(.project-delete) > .rename-btn { right: 34px; }
 .rename-btn:hover { color: var(--text); background: oklch(0.27 0.012 260); }
-.el-card > .rename-btn { top: 10px; right: 10px; }
+.el-card > .rename-btn { z-index: 2; top: 8px; right: 8px; width: 28px; height: 28px; border-radius: 8px; background: oklch(0.13 0.006 260 / .82); }
+.el-card > .rename-btn:hover { background: oklch(0.24 0.012 260 / .92); }
+.el-card:has(> .el-forget) > .rename-btn { right: 42px; }
 .el-card:hover > .rename-btn, .el-card:focus-within > .rename-btn { opacity: 1; }
 .rename-input { width: 100%; height: 26px; padding: 0 8px; border: 1px solid var(--accent); border-radius: 6px; background: var(--canvas); color: var(--text); font: inherit; font-weight: 600; outline: none; }
 /* Lớp âm thanh on the timeline: one lane per part (Lời, Nhạc, SFX…), its line is the part's level for the whole video. */
@@ -2450,9 +2450,13 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .tl-stemlane[data-stem="sfx"] .tl-va:not(.muted) { background: oklch(0.26 0.05 60 / .5); box-shadow: inset 0 0 0 1px oklch(0.75 0.12 60 / .35); }
 .tl-stemlane[data-stem="voice"] .tl-va:not(.muted) { background: oklch(0.26 0.05 310 / .5); box-shadow: inset 0 0 0 1px oklch(0.7 0.12 310 / .35); }
 
-/* Cài đặt › Dịch phụ đề: the sound over flagged words. */
-.sensitive-sound-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.sensitive-sound-row .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+/* Cài đặt › Dịch phụ đề: one card each for AI, Từ nhạy cảm and the glossaries. */
+.translate-ai-row { padding: 0; }
+.translate-ai-row strong { font-size: 14px; font-weight: 600; }
+.sensitive-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px 16px; align-items: start; }
+.settings-button-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.settings-button-row .hint { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.settings-button-row .gloss-delete { margin-left: auto; }
 
 /* Tỉ lệ khung hình (Issue #626): the output frame's shape under the preview. */
 .ratio-btn { display: inline-flex; flex: none; align-items: center; gap: 7px; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: transparent; color: var(--text-2); font-size: 13px; cursor: pointer; }
@@ -2692,11 +2696,10 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 #product-render-state { white-space: pre-line; }
 
 /* Thuật ngữ & ngữ cảnh (Issue #903) */
-.gloss-card { display: flex; flex-direction: column; gap: 10px; }
-.gloss-head { display: flex; flex-direction: column; gap: 2px; }
-.gloss-head small { color: var(--text-3); }
 .gloss-books-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
 .gloss-books-row select { min-width: 220px; flex: 1; }
+.gloss-books-row .gloss-toggle { height: 34px; margin: 0; gap: 8px; }
+.gloss-card :is(input, select):not([type="checkbox"]) { font-size: 13px; }
 .gloss-name { flex: 1; min-width: 200px; }
 .gloss-body { display: flex; flex-direction: column; gap: 8px; }
 .gloss-search { width: 100%; }
@@ -2705,7 +2708,6 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .gloss-row input:not([type="checkbox"]) { width: 100%; min-width: 0; }
 .gloss-row input[type="checkbox"] { justify-self: center; }
 .gloss-header { font-size: 12px; color: var(--text-3); position: sticky; top: 0; background: var(--surface, inherit); }
-.gloss-new-row { grid-template-columns: minmax(90px, 1fr) minmax(110px, 1.2fr); }
 .gloss-row.flagged input:not([type="checkbox"]) { border-color: var(--warn, #f59e0b); }
 .job-gloss { display: flex; flex-direction: column; gap: 8px; }
 .job-gloss-books { display: flex; flex-wrap: wrap; gap: 6px 14px; }
@@ -2730,9 +2732,15 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .profile-text .hint { margin: 0; }
 .profile-row .settings-actions { flex-wrap: wrap; justify-content: flex-end; }
 .profile-edit { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; }
-.profile-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr); gap: 10px; }
-.profile-fields label { display: grid; gap: 6px; color: var(--text-2); font-size: 13px; }
+.profile-edit input { width: 100%; font-size: 13px; }
+.profile-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr); gap: 10px 14px; }
 .profile-create-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .profile-create-actions .check { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 13px; }
 .profile-toast { position: fixed; right: 24px; bottom: 24px; z-index: 30; display: flex; align-items: center; gap: 10px; max-width: min(640px, calc(100vw - 48px)); padding: 12px 14px; border: 1px solid color-mix(in oklch, var(--accent) 45%, transparent); border-radius: 12px; background: var(--card-grad, var(--surface)); box-shadow: 0 8px 28px oklch(0 0 0 / .35); color: var(--text); font-size: 13px; }
 .profile-toast span { flex: 1; }
+
+/* Cài đặt: a text box or list without a style of its own looks like the others (.ai-field).
+   Zero specificity, so any rule written for a field still wins. */
+:where(.settings-pane) :where(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="url"], input[type="password"], select, textarea) { min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--canvas); color: var(--text); font-size: 13px; }
+:where(.settings-pane) :where(textarea) { height: auto; padding: 7px 10px; line-height: 1.5; }
+:where(.settings-pane) :where(input, textarea)::placeholder { color: var(--text-3); }

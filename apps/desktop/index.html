@@ -1689,9 +1689,9 @@
               <form id="profile-create" class="settings-section profile-create">
                 <div class="settings-section-head"><h4>Tạo hồ sơ mới</h4></div>
                 <div class="profile-fields">
-                  <label>Tên<input id="profile-name" maxlength="60" placeholder="Ví dụ: Kênh Du lịch" autocomplete="off"></label>
-                  <label>Ghi chú<input id="profile-note" maxlength="300" placeholder="Kênh, định dạng, giọng… (không bắt buộc)" autocomplete="off"></label>
-                  <label>Bắt đầu từ<select id="profile-source"></select></label>
+                  <label class="ai-field">Tên<input id="profile-name" maxlength="60" placeholder="Ví dụ: Kênh Du lịch" autocomplete="off"></label>
+                  <label class="ai-field">Ghi chú<input id="profile-note" maxlength="300" placeholder="Kênh, định dạng, giọng… (không bắt buộc)" autocomplete="off"></label>
+                  <label class="ai-field">Bắt đầu từ<select id="profile-source"></select></label>
                 </div>
                 <div class="profile-create-actions">
                   <label class="check"><input id="profile-activate" type="checkbox" checked> Chuyển sang hồ sơ mới</label>
@@ -1746,12 +1746,17 @@
                 <p>Cách DubFlow dịch lời thoại và xử lý từ dễ bị nền tảng hạn chế.</p>
               </header>
               <div class="settings-section">
-                <section class="ai-key-card ai-subs-card">
-                  <label class="gloss-toggle"><input id="ai-translate-subs" type="checkbox" /> Dịch phụ đề bằng AI theo ngữ cảnh</label>
-                  <p id="ai-translate-hint" class="hint"></p>
-                </section>
-                <section class="ai-key-card ai-subs-card">
-                  <label class="ai-field">Từ nhạy cảm (chính sách cộng đồng)
+                <label class="switch-row translate-ai-row">
+                  <span><strong>Dịch phụ đề bằng AI theo ngữ cảnh</strong></span>
+                  <input id="ai-translate-subs" class="switch" type="checkbox" role="switch" />
+                </label>
+                <p id="ai-translate-hint" class="hint"></p>
+              </div>
+              <div class="settings-section">
+                <div class="settings-section-head"><h4>Từ nhạy cảm</h4></div>
+                <p class="hint">Từ dễ bị nền tảng hạn chế theo chính sách cộng đồng: đổi cách viết, hoặc che chữ trong phụ đề và che tiếng trong giọng đọc.</p>
+                <div class="sensitive-grid">
+                  <label class="ai-field">Cách xử lý
                     <select id="sensitive-mode">
                       <option value="off">Tắt</option>
                       <option value="variant">Đổi cách viết: chết → chớt, giết → giớt (phụ đề và giọng đọc)</option>
@@ -1767,52 +1772,50 @@
                         <option value="custom">Âm thanh tự chọn…</option>
                       </select>
                     </label>
-                    <div class="sensitive-sound-row">
-                      <button id="sensitive-sound-play" class="secondary" type="button">▶ Nghe thử</button>
-                      <button id="sensitive-sound-pick" class="secondary" type="button">Chọn file âm thanh…</button>
+                    <div class="settings-button-row">
+                      <button id="sensitive-sound-play" class="btn small" type="button"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>Nghe thử</button>
+                      <button id="sensitive-sound-pick" class="btn small" type="button">Chọn file âm thanh…</button>
                       <span id="sensitive-sound-file" class="hint"></span>
                     </div>
                   </div>
-                  <div id="sensitive-words-box" class="ai-fields" hidden>
-                    <label class="ai-field">Danh sách từ, mỗi dòng “từ = cách viết thay”
-                      <textarea id="sensitive-words" rows="7" spellcheck="false"></textarea>
-                    </label>
-                    <p class="hint">Chỉ thay đúng cả từ (“dao động” vẫn giữ nguyên). Áp dụng cho video xử lý từ giờ trở đi; bản dịch gốc để sửa vẫn giữ nguyên. <button id="sensitive-reset" class="link" type="button">Dùng danh sách mặc định</button></p>
-                  </div>
-                </section>
-                <section id="gloss-card" class="ai-key-card ai-subs-card gloss-card">
-                  <div class="gloss-head">
-                    <strong>Bộ thuật ngữ dùng chung</strong>
-                    <small>Tên riêng, thương hiệu, thuật ngữ dịch thống nhất cho nhiều video. Lưu trên máy này; chỉ gửi kèm khi bạn bật dịch bằng AI.</small>
-                  </div>
+                </div>
+                <div id="sensitive-words-box" class="ai-fields" hidden>
+                  <label class="ai-field">Danh sách từ, mỗi dòng “từ = cách viết thay”
+                    <textarea id="sensitive-words" rows="7" spellcheck="false"></textarea>
+                  </label>
+                  <p class="hint">Chỉ thay đúng cả từ (“dao động” vẫn giữ nguyên). Áp dụng cho video xử lý từ giờ trở đi; bản dịch gốc để sửa vẫn giữ nguyên. <button id="sensitive-reset" class="link" type="button">Dùng danh sách mặc định</button></p>
+                </div>
+              </div>
+              <div id="gloss-card" class="settings-section gloss-card">
+                <div class="settings-section-head"><h4>Bộ thuật ngữ dùng chung</h4></div>
+                <p class="hint">Tên riêng, thương hiệu, thuật ngữ dịch thống nhất cho nhiều video. Lưu trên máy này; chỉ gửi kèm khi bạn bật dịch bằng AI.</p>
+                <div class="gloss-books-row">
+                  <select id="gloss-book" aria-label="Bộ thuật ngữ"></select>
+                  <button id="gloss-new" class="btn" type="button"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Bộ mới</button>
+                </div>
+                <p id="gloss-empty" class="hint">Chưa có bộ thuật ngữ nào. Tạo một bộ, hoặc nhập từ file CSV/TSV/JSON.</p>
+                <div id="gloss-body" class="gloss-body" hidden>
                   <div class="gloss-books-row">
-                    <select id="gloss-book" aria-label="Bộ thuật ngữ"></select>
-                    <button id="gloss-new" class="secondary" type="button">+ Bộ mới</button>
+                    <label class="ai-field gloss-name">Tên bộ<input id="gloss-name" maxlength="60" /></label>
+                    <label class="gloss-toggle"><input id="gloss-auto" class="switch" type="checkbox" role="switch" /> Dùng cho mọi video mới</label>
                   </div>
-                  <p id="gloss-empty" class="hint">Chưa có bộ thuật ngữ nào. Tạo một bộ, hoặc nhập từ file CSV/TSV/JSON.</p>
-                  <div id="gloss-body" class="gloss-body" hidden>
-                    <div class="gloss-books-row">
-                      <label class="ai-field gloss-name">Tên bộ<input id="gloss-name" maxlength="60" /></label>
-                      <label class="gloss-toggle"><input id="gloss-auto" type="checkbox" /> Dùng cho mọi video mới</label>
+                  <input id="gloss-search" class="gloss-search" type="search" placeholder="Tìm thuật ngữ (gõ không dấu cũng được)" aria-label="Tìm thuật ngữ" />
+                  <div class="gloss-table" role="table" aria-label="Thuật ngữ">
+                    <div class="gloss-row gloss-header" role="row">
+                      <span role="columnheader">Nguồn</span><span role="columnheader">Tiếng Việt</span><span role="columnheader" title="Bắt buộc">Bắt buộc</span><span role="columnheader">Ghi chú</span><span></span>
                     </div>
-                    <input id="gloss-search" class="gloss-search" type="search" placeholder="Tìm thuật ngữ (gõ không dấu cũng được)" aria-label="Tìm thuật ngữ" />
-                    <div class="gloss-table" role="table" aria-label="Thuật ngữ">
-                      <div class="gloss-row gloss-header" role="row">
-                        <span role="columnheader">Nguồn</span><span role="columnheader">Tiếng Việt</span><span role="columnheader" title="Bắt buộc">Bắt buộc</span><span role="columnheader">Ghi chú</span><span></span>
-                      </div>
-                      <div id="gloss-rows"></div>
-                    </div>
-                    <p id="gloss-issues" class="hint" role="status"></p>
-                    <div class="sensitive-sound-row">
-                      <button id="gloss-add" class="secondary" type="button">+ Thêm thuật ngữ</button>
-                      <button id="gloss-import" class="secondary" type="button">Nhập từ file…</button>
-                      <button id="gloss-export" class="secondary" type="button">Xuất CSV…</button>
-                      <button id="gloss-delete" class="link danger" type="button">Xóa bộ này</button>
-                      <input id="gloss-file" type="file" accept=".csv,.tsv,.txt,.json" hidden />
-                    </div>
+                    <div id="gloss-rows"></div>
                   </div>
-                  <p id="gloss-state" class="hint" role="status" aria-live="polite"></p>
-                </section>
+                  <p id="gloss-issues" class="hint" role="status"></p>
+                  <div class="settings-button-row">
+                    <button id="gloss-add" class="btn small" type="button"><svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>Thêm thuật ngữ</button>
+                    <button id="gloss-import" class="btn small" type="button">Nhập từ file…</button>
+                    <button id="gloss-export" class="btn small" type="button">Xuất CSV…</button>
+                    <button id="gloss-delete" class="btn small danger gloss-delete" type="button">Xóa bộ này</button>
+                    <input id="gloss-file" type="file" accept=".csv,.tsv,.txt,.json" hidden />
+                  </div>
+                </div>
+                <p id="gloss-state" class="hint" role="status" aria-live="polite"></p>
               </div>
             </section>
             <section id="settings-pane-voices" class="settings-pane" role="tabpanel" aria-labelledby="settings-tab-voices" tabindex="0" hidden>

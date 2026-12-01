@@ -226,4 +226,25 @@ assert.equal(updatedLabel(now - 3 * 3_600_000, now), "3 giờ trước");
 assert.equal(updatedLabel(now - 26 * 3_600_000, now), "hôm qua");
 assert.equal(updatedLabel(0, now), "");
 
+// Cài đặt looks like one tool: every class on a button in the page has a style (an unknown class such as
+// "secondary" leaves the browser's grey button), and a text box or list with no style of its own (the
+// Hồ sơ form, a glossary row) gets the same look as the other fields.
+{
+  const { readFileSync } = await import("node:fs");
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8").replace(/<!--[\s\S]*?-->/g, "");
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const selectors = [...css.matchAll(/([^{}]+)\{/g)].map(([, selector]) => selector).join(" ");
+  for (const [, classes] of html.matchAll(/<button\b[^>]*\bclass="([^"]*)"/g)) {
+    for (const name of classes.split(/\s+/).filter(Boolean)) {
+      assert.match(selectors, new RegExp(`\\.${name.replace(/[-]/g, "\\-")}(?![\\w-])`), `button class "${name}" has a style`);
+    }
+  }
+  const base = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, selector]) => selector.trim().startsWith(":where(.settings-pane) :where(input:not([type])"));
+  assert.ok(base, "Cài đặt has a base look for its fields");
+  for (const decl of ["height: 34px", "border: 1px solid var(--line-strong)", "background: var(--canvas)"]) assert.ok(base[2].includes(decl), `the base look sets ${decl}`);
+  for (const id of ["profile-name", "profile-note", "profile-source"]) {
+    assert.match(html, new RegExp(`<label class="ai-field">[^<]*<(input|select) id="${id}"`), `#${id} is an .ai-field like the other settings fields`);
+  }
+}
+
 console.log("profiles tests passed");
