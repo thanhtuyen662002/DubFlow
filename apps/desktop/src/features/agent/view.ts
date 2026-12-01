@@ -1,5 +1,6 @@
 import { parseMcp, parseMcpActivity, readable } from "../docu/model.ts";
 import { callTime } from "./model.ts";
+import { wireCopyButton } from "../../shell/copy.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
@@ -17,14 +18,7 @@ export function mountAgentSettings(invoke: Invoke): void {
   const pane = $("#settings-pane-agent");
   for (const [button, field, idle] of [["#agent-mcp-copy-code", "#agent-mcp-code", "Sao chép lệnh"],
     ["#agent-mcp-copy-desktop", "#agent-mcp-desktop", "Sao chép cấu hình"]] as const) {
-    $(button).addEventListener("click", () => {
-      const text = $<HTMLTextAreaElement>(field).value;
-      if (!text) return;
-      void navigator.clipboard?.writeText(text).then(() => {
-        $(button).textContent = "Đã sao chép";
-        window.setTimeout(() => { $(button).textContent = idle; }, 1500);
-      }).catch(() => undefined);
-    });
+    wireCopyButton($(button), () => $<HTMLTextAreaElement>(field).value, idle, () => $<HTMLTextAreaElement>(field));
   }
   void invoke("docu_mcp_connection").then((value) => {
     const connection = parseMcp(value);

@@ -2353,7 +2353,12 @@ async function pollFetch(scanId: string): Promise<void> {
 $("#link-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = $<HTMLInputElement>("#link-input");
-  if (!input.value.trim()) return;
+  if (!input.value.trim()) {
+    // An empty box: say what the button needs instead of doing nothing.
+    input.focus();
+    showError("Dán link video vào ô rồi bấm Tải về.");
+    return;
+  }
   // Several links (pasted lines or a share message) start one download each;
   // a bad link reports its own error and never blocks the others.
   const { links, tooLong, dropped } = extractLinks(input.value);
