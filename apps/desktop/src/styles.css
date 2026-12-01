@@ -2712,3 +2712,27 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .job-gloss-context > summary { cursor: pointer; padding: 4px 0; }
 .job-gloss-context > summary small { color: var(--text-3); }
 .job-gloss-context[open] { display: flex; flex-direction: column; gap: 8px; }
+
+/* Hồ sơ (ADR-0061): the active profile in the header and the profile list in Cài đặt. */
+.header-profile { display: flex; flex: none; align-items: center; align-self: center; gap: 7px; max-width: 260px; height: 32px; margin: 0 4px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--text-2); font-size: 13px; white-space: nowrap; cursor: pointer; }
+.header-profile:hover { background: var(--hover); color: var(--text); }
+.header-profile strong { overflow: hidden; color: var(--text); font-weight: 600; text-overflow: ellipsis; }
+.header-profile-label { color: var(--text-3, var(--text-2)); }
+.profile-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.profiles-list { display: grid; gap: 10px; margin: 16px 0 0; padding: 0; list-style: none; }
+.profile-row { display: flex; align-items: center; gap: 16px; padding: 14px 18px; border: 1px solid oklch(0.25 0.010 260); border-radius: 14px; background: var(--card-grad); }
+.profile-row.active { border-color: color-mix(in oklch, var(--accent) 55%, transparent); }
+.profile-text { display: grid; flex: 1; gap: 4px; min-width: 0; }
+.profile-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.profile-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-badge { flex: none; padding: 1px 8px; border-radius: 999px; background: color-mix(in oklch, var(--accent) 22%, transparent); color: var(--accent-text, var(--text)); font-size: 12px; }
+.profile-note { margin: 0; color: var(--text-2); font-size: 13px; }
+.profile-text .hint { margin: 0; }
+.profile-row .settings-actions { flex-wrap: wrap; justify-content: flex-end; }
+.profile-edit { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 8px; }
+.profile-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1.2fr); gap: 10px; }
+.profile-fields label { display: grid; gap: 6px; color: var(--text-2); font-size: 13px; }
+.profile-create-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.profile-create-actions .check { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 13px; }
+.profile-toast { position: fixed; right: 24px; bottom: 24px; z-index: 30; display: flex; align-items: center; gap: 10px; max-width: min(640px, calc(100vw - 48px)); padding: 12px 14px; border: 1px solid color-mix(in oklch, var(--accent) 45%, transparent); border-radius: 12px; background: var(--card-grad, var(--surface)); box-shadow: 0 8px 28px oklch(0 0 0 / .35); color: var(--text); font-size: 13px; }
+.profile-toast span { flex: 1; }

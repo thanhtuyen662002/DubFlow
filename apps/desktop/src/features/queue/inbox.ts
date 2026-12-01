@@ -16,7 +16,8 @@ export type InboxOptions = {
   translation_engine: "argos" | "hachimi" | null;
 };
 
-export type InboxRequest = { id: string; source_path: string; title: string; options: InboxOptions };
+/** `profile`: the settings profile the agent chose for the video (ADR-0061); null runs it with the active one. */
+export type InboxRequest = { id: string; source_path: string; title: string; options: InboxOptions; profile: string | null };
 
 /** The ids the MCP server gives (dubbing.py ID): an agent's video in Hàng đợi. */
 export const AGENT_JOB_ID = /^mcp-[0-9a-z-]{8,64}$/;
@@ -53,7 +54,9 @@ function parseRequest(value: unknown): InboxRequest | null {
   };
   if (Object.values(options).some((option) => option === undefined)) return null;
   const title = typeof item.title === "string" ? item.title.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200) : "";
-  return { id: item.id, source_path: item.source_path, title, options };
+  const profile = item.profile === undefined || item.profile === null ? null : item.profile;
+  if (profile !== null && !(typeof profile === "string" && /^p-[0-9a-f]{8}$/.test(profile))) return null;
+  return { id: item.id, source_path: item.source_path, title, options, profile };
 }
 
 export function parseInboxRequests(value: unknown): InboxRequest[] {

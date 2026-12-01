@@ -89,6 +89,14 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "get_edit": lambda: f"Mở bản nháp Chỉnh sửa của {_folder(args.get('video'))}",
         "save_edit": lambda: ("Lưu và xuất" if args.get("export") else "Lưu") + f" bản chỉnh sửa của {_folder(args.get('video'))}",
         "get_edit_job": lambda: f"Xem kết quả chỉnh sửa {arg('id', 40)}",
+        "list_profiles": lambda: "Xem danh sách hồ sơ",
+        "get_profile": lambda: f"Xem hồ sơ {arg('profile', 60) or 'đang dùng'}",
+        "describe_settings": lambda: "Xem các mục cài đặt",
+        "update_profile_settings": lambda: f"Đổi cài đặt hồ sơ {arg('profile', 60) or 'đang dùng'}",
+        "create_profile": lambda: f"Tạo hồ sơ {arg('name', 60)}",
+        "rename_profile": lambda: f"Đổi tên hồ sơ {arg('profile', 60)}",
+        "set_active_profile": lambda: f"Chuyển sang hồ sơ {arg('profile', 60)}",
+        "delete_profile": lambda: f"Xóa hồ sơ {arg('profile', 60)}",
     }
     return labels.get(tool, lambda: tool)()
 
