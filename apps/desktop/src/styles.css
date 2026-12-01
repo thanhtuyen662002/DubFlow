@@ -84,7 +84,7 @@ select { color-scheme: dark; }
 .link-form { display: flex; flex: 0 1 460px; align-items: center; gap: 8px; min-width: 160px; height: 34px; padding: 0 4px 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); color: var(--text-3); }
 .link-form:focus-within { border-color: var(--accent); }
 .link-form svg { flex: none; }
-.link-form input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font-size: 13.5px; }
+.link-form input { flex: 1; min-width: 0; padding: 1px 2px; border: 0; outline: none; background: transparent; color: var(--text); font-size: 13.5px; }
 .link-form input::placeholder { color: var(--text-3); }
 .link-form .btn { flex: none; height: 26px; padding: 0 10px; border-radius: 6px; font-size: 13px; font-weight: 500; }
 #add-files { flex: none; }
@@ -152,7 +152,7 @@ select { color-scheme: dark; }
 .el-actions .btn.primary { margin-left: auto; }
 .el-search { display: flex; flex: 1 1 200px; max-width: 420px; align-items: center; gap: 8px; min-width: 150px; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text-3); }
 .el-search:focus-within { border-color: var(--accent); }
-.el-search input { flex: 1; min-width: 0; height: 100%; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 13px; }
+.el-search input { flex: 1; min-width: 0; height: 100%; padding: 1px 2px; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 13px; }
 .el-body { flex: 1; min-height: 0; padding: 4px 24px 24px; overflow: auto; }
 .el-group { margin-top: 18px; }
 .el-group-title { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; color: var(--text-2); font-size: 13px; font-weight: 600; }
@@ -2738,6 +2738,11 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .profile-create-actions .check { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 13px; }
 .profile-toast { position: fixed; right: 24px; bottom: 24px; z-index: 30; display: flex; align-items: center; gap: 10px; max-width: min(640px, calc(100vw - 48px)); padding: 12px 14px; border: 1px solid color-mix(in oklch, var(--accent) 45%, transparent); border-radius: 12px; background: var(--card-grad, var(--surface)); box-shadow: 0 8px 28px oklch(0 0 0 / .35); color: var(--text); font-size: 13px; }
 .profile-toast span { flex: 1; }
+
+/* Anywhere in the app: a text box or list without a style of its own looks like the tool's fields,
+   never the browser's grey default. Zero specificity, so any rule written for a field still wins. */
+:where(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="url"], input[type="password"], input[type="email"], input[type="tel"], select, textarea) { padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); }
+:where(input, textarea)::placeholder { color: var(--text-3); }
 
 /* Cài đặt: a text box or list without a style of its own looks like the others (.ai-field).
    Zero specificity, so any rule written for a field still wins. */

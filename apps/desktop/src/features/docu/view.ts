@@ -10,6 +10,7 @@ import {
 } from "./model.ts";
 import { writeScript } from "./ai.ts";
 import { closeDrawerOutside } from "../../shell/drawer.ts";
+import { wireCopyButton } from "../../shell/copy.ts";
 import { addText, type Edit } from "../edit/model.ts";
 import { loadChoice as loadVibiChoice, settingsFor as vibiSettingsFor } from "../vibi/model.ts";
 import { vibiVoiceRow, type VibiStudio } from "../vibi/view.ts";
@@ -931,11 +932,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
       edit => callouts.reduce((draft, callout) => addText(draft, callout.at, callout.text, callout.look, callout.seconds), edit));
   });
   $("#docu-capcut-export").addEventListener("click", () => void exportCapcut());
-  for (const [button, field] of [["#docu-mcp-copy-code", "#docu-mcp-code"], ["#docu-mcp-copy-desktop", "#docu-mcp-desktop"]] as const) {
-    $(button).addEventListener("click", () => {
-      const text = $<HTMLTextAreaElement>(field).value;
-      void navigator.clipboard?.writeText(text).then(() => { $(button).textContent = "Đã sao chép"; setTimeout(() => { $(button).textContent = button.endsWith("code") ? "Sao chép lệnh" : "Sao chép cấu hình"; }, 1500); });
-    });
+  for (const [button, field, idle] of [["#docu-mcp-copy-code", "#docu-mcp-code", "Sao chép lệnh"], ["#docu-mcp-copy-desktop", "#docu-mcp-desktop", "Sao chép cấu hình"]] as const) {
+    wireCopyButton($(button), () => $<HTMLTextAreaElement>(field).value, idle, () => $<HTMLTextAreaElement>(field));
   }
   void invoke("docu_mcp_connection").then(value => {
     const connection = parseMcp(value);

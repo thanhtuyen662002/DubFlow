@@ -24,4 +24,26 @@ assert.equal(callTime("not a time"), "");
 assert.equal(callTime(undefined), "");
 assert.match(callTime("2026-11-28T10:05:00Z"), /^\d{2}:\d{2}$/);
 
+// "Sao chép" never looks dead: the clipboard first, the legacy copy when the clipboard refuses, and false
+// (the button then selects the box for Ctrl+C) only when neither took the text.
+{
+  const { copyText, COPIED, COPY_BY_HAND, NOTHING_TO_COPY } = await import("../src/shell/copy.ts");
+  const written = [];
+  assert.equal(await copyText("claude mcp add", { clipboard: { writeText: async (text) => { written.push(text); } }, execCopy: () => assert.fail("not needed") }), true);
+  assert.deepEqual(written, ["claude mcp add"]);
+  const legacy = [];
+  assert.equal(await copyText("x", { clipboard: { writeText: async () => { throw new Error("Document is not focused."); } }, execCopy: (text) => { legacy.push(text); return true; } }), true);
+  assert.deepEqual(legacy, ["x"], "a refused clipboard falls back to the legacy copy");
+  assert.equal(await copyText("x", { clipboard: null, execCopy: () => false }), false);
+  assert.equal(await copyText("x", { clipboard: null, execCopy: () => { throw new Error("no"); } }), false);
+  assert.equal(await copyText("", { clipboard: { writeText: async () => assert.fail("nothing to copy") } }), false);
+  assert.ok(COPIED && COPY_BY_HAND && NOTHING_TO_COPY);
+  // Both MCP panels (Cài đặt › Agent AI and Phim tài liệu › Claude) go through it, with the box to select.
+  for (const path of ["../src/features/agent/view.ts", "../src/features/docu/view.ts"]) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8");
+    assert.equal((source.match(/wireCopyButton\(\$\(button\), \(\) => \$<HTMLTextAreaElement>\(field\)\.value, idle, \(\) => \$<HTMLTextAreaElement>\(field\)\)/g) ?? []).length, 1, path);
+    assert.doesNotMatch(source, /navigator\.clipboard/, `${path} copies only through wireCopyButton`);
+  }
+}
+
 console.log("agent tests passed");
