@@ -49,8 +49,10 @@ last_full_integration_run: 41780693790
 last_full_integration_sha: 713bd2365db313f0f4ffb662e2190e5c6a5b2394
 # Historical Release / Soak on d18084f is retained below.
 # Windows Release/Soak run #45017439019 used source SHA f2e67098 (not current
-# Main 0936959d): 89 tests, 1 skipped. Historical after Main advanced; not
-# current-Main release qualification.
+# Main d657e57d): Release/Soak job Ran 89 tests, skipped 1. Its separate Windows
+# source-session job ran 65 Rust tests (2 ignored) and skipped 12 native-egress
+# assertions because curl_cffi / pinned yt-dlp were unavailable. Historical only;
+# not current-Main release qualification or proof of those skipped egress checks.
 last_release_soak_run: 36726668924
 last_release_soak_sha: d18084f362b22a36514116f87133e35897bac7ae
 release_qualification:
