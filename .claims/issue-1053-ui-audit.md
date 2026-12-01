@@ -2,7 +2,7 @@ DUBFLOW_PR_V1
 Issue: #1053
 Lease-Owner: Claude/issue-1053-ui-audit
 Lease-Heartbeat: 2026-12-01T23:30:00Z
-Tested-Base-SHA: debeb7d5def341f38eb861a6d6b485cfb875cf07
+Tested-Base-SHA: e03392ac5b4f402337ccdf77ba3ce24347342ba5
 Conflict-Domains: desktop-settings, desktop-shell
 Expected-Paths:
 - .claims/issue-1053-ui-audit.md
