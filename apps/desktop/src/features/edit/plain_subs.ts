@@ -111,7 +111,9 @@ export function serializePlain(subtitles: PlainSubtitles): unknown {
 /**
  * One subtitle layer: its lines and look as before, plus a name, the
  * language its lines are in ("zh", "vi", … or "" when unknown) and whether
- * it is hidden (not drawn on the preview, not burned, not in the .srt).
+ * it is hidden (not drawn on the preview, not burned). A hidden layer still
+ * gives the export its .srt (Issue #1040): hiding the subtitles for a clean
+ * picture keeps the subtitle file.
  */
 export type PlainTrack = PlainSubtitles & { id: string; name: string; lang: string; hidden: boolean };
 /** Every layer of a plain video, in drawing order (later on top), and the one being edited. */
@@ -206,10 +208,13 @@ export function shownTracks(layers: PlainLayers): PlainTrack[] {
   return layers.tracks.filter((track) => !track.hidden);
 }
 
-/** The .srt's lines: the Vietnamese layer when shown, else the one being edited (when shown), else the first shown. */
+/**
+ * The .srt's lines, shown or hidden (#1040: a clean export keeps its subtitle file): the Vietnamese layer, else the one
+ * being edited, else the first, each only when it has words.
+ */
 export function srtLines(layers: PlainLayers): Cue[] {
-  const shown = shownTracks(layers);
-  const track = shown.find((each) => each.lang === "vi") ?? shown.find((each) => each.id === layers.active) ?? shown[0];
+  const worded = layers.tracks.filter((track) => exportLines(track).length > 0);
+  const track = worded.find((each) => each.lang === "vi") ?? worded.find((each) => each.id === layers.active) ?? worded[0];
   return track ? exportLines(track) : [];
 }
 

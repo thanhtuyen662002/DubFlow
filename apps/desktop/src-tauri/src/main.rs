@@ -424,7 +424,7 @@ async fn create_report(job_id: String, output_dir: Option<String>, sources: taur
     let path = result.get("path").and_then(Value::as_str)
         .ok_or_else(|| fail(result.get("message").and_then(Value::as_str).unwrap_or("Không tạo được báo cáo")))?
         .to_owned();
-    let _ = Command::new("explorer.exe").arg(format!("/select,{}", display_path(Path::new(&path)))).spawn();
+    let _ = reveal_in_explorer(Path::new(&path));
     Ok(path)
 }
 
@@ -977,6 +977,23 @@ fn display_path(path: &Path) -> String {
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned()
 }
 
+/// Explorer's argument to open a folder with `path` selected: the path in quotes after `/select,` (Issue #1040).
+fn select_arg(path: &Path) -> String {
+    format!("/select,\"{}\"", display_path(path))
+}
+
+/// Mở thư mục: Explorer with `path` selected. The argument goes to Explorer as written: Rust's own quoting wraps a path
+/// with a space in it whole (`"/select,D:\a b\c.mp4"`), which Explorer does not read, and it opens its default folder
+/// instead (#1040: the editor's export opened the C: drive).
+pub(crate) fn reveal_in_explorer(path: &Path) -> std::io::Result<std::process::Child> {
+    let mut command = Command::new("explorer.exe");
+    #[cfg(windows)]
+    command.raw_arg(select_arg(path));
+    #[cfg(not(windows))]
+    command.arg(select_arg(path));
+    command.spawn()
+}
+
 #[tauri::command]
 fn open_path(path: String) -> Result<(), String> {
     let file = output_file(&path)?;
@@ -988,8 +1005,7 @@ fn open_path(path: String) -> Result<(), String> {
 #[tauri::command]
 fn reveal_path(path: String) -> Result<(), String> {
     let file = output_file(&path)?;
-    Command::new("explorer.exe").arg(format!("/select,{}", display_path(&file))).spawn()
-        .map_err(|error| fail(format!("Không mở được thư mục: {error}")))?;
+    reveal_in_explorer(&file).map_err(|error| fail(format!("Không mở được thư mục: {error}")))?;
     Ok(())
 }
 
@@ -1518,8 +1534,7 @@ fn open_folder(path: String) -> Result<(), String> {
 fn reveal_download(path: String) -> Result<(), String> {
     let file = downloaded_media(&path).or_else(|_| playable_media(&path))
         .map_err(|_| fail("Chỉ mở được video DubFlow đã tải về"))?;
-    Command::new("explorer.exe").arg(format!("/select,{}", display_path(&file))).spawn()
-        .map_err(|error| fail(format!("Không mở được thư mục: {error}")))?;
+    reveal_in_explorer(&file).map_err(|error| fail(format!("Không mở được thư mục: {error}")))?;
     Ok(())
 }
 
@@ -2660,6 +2675,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explorer_gets_the_path_quoted_after_select() {
+        // #1040: Explorer reads `/select,"<path>"`; a path with spaces quoted whole opened its default folder instead.
+        assert_eq!(select_arg(Path::new(r"\\?\D:\Resource\Youtube\Edited\Đập (sửa 2).mp4")),
+                   r#"/select,"D:\Resource\Youtube\Edited\Đập (sửa 2).mp4""#);
+        assert_eq!(select_arg(Path::new(r"C:\a.mp4")), r#"/select,"C:\a.mp4""#);
+    }
 
     #[test]
     fn translation_settings_are_written_without_the_key_and_removed_when_off() {

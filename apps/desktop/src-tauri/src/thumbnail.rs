@@ -149,8 +149,7 @@ pub fn thumbnail_reveal(path: String) -> Result<(), String> {
     if !known || !Path::new(&path).is_file() {
         return Err(fail("Chỉ mở được thumbnail vừa lưu"));
     }
-    Command::new("explorer.exe").arg(format!("/select,{path}")).spawn()
-        .map_err(|error| fail(format!("Không mở được thư mục: {error}")))?;
+    crate::reveal_in_explorer(Path::new(&path)).map_err(|error| fail(format!("Không mở được thư mục: {error}")))?;
     Ok(())
 }
 
