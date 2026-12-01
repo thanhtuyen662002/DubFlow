@@ -36,6 +36,57 @@ pub fn login_tag(cookies: &[(String, String)]) -> Option<String> {
     Some(digest.iter().take(12).map(|byte| format!("{byte:02x}")).collect())
 }
 
+/// The value of a non-empty `SESSDATA` cookie: sent only to Bilibili's own
+/// login check (through the environment, never a command line or a log).
+pub fn sessdata(cookies: &[(String, String)]) -> Option<&str> {
+    cookies.iter().find(|(name, value)| name == "SESSDATA" && !value.trim().is_empty()).map(|(_, value)| value.trim())
+}
+
+/// What Bilibili says about a login cookie: a QR login left half way or a
+/// session that ended keeps `SESSDATA` in the browser, so the cookie alone
+/// is no login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Check {
+    LoggedIn { vip: bool },
+    NotLoggedIn,
+    /// Bilibili could not be asked (offline, blocked, no runtime).
+    Unverified,
+}
+
+/// Login checks are named by the login's tag; a new login brings a new
+/// `SESSDATA`, so a verdict is only reused this long (a logout on the site
+/// goes unseen at most this long).
+pub const CHECK_SECONDS: u64 = 10 * 60;
+
+/// `python -m engine.dubflow.discovery bilibili account`'s line:
+/// `{ok: true, logged_in, vip}`, else (an error, nothing) unverified.
+pub fn parse_check(line: &str) -> Check {
+    let Ok(value) = serde_json::from_str::<Value>(line.trim()) else { return Check::Unverified };
+    match (value["ok"].as_bool(), value["logged_in"].as_bool()) {
+        (Some(true), Some(true)) => Check::LoggedIn { vip: value["vip"].as_bool() == Some(true) },
+        (Some(true), Some(false)) => Check::NotLoggedIn,
+        _ => Check::Unverified,
+    }
+}
+
+/// A verdict kept for `login` that is still young enough to reuse.
+pub fn cached(kept: Option<&(String, Check, u64)>, login: &str, now: u64) -> Option<Check> {
+    let (tag, check, at) = kept?;
+    (tag == login && *check != Check::Unverified && *at <= now && now - at < CHECK_SECONDS).then_some(*check)
+}
+
+/// The Settings account row: `None` when there is no `SESSDATA` at all. An
+/// unverified cookie still counts as logged in, as it did before the check.
+pub fn account(check: Option<Check>) -> Value {
+    let (logged_in, state, vip) = match check {
+        None => (false, "anonymous", false),
+        Some(Check::LoggedIn { vip }) => (true, "logged_in", vip),
+        Some(Check::NotLoggedIn) => (false, "not_logged_in", false),
+        Some(Check::Unverified) => (true, "unverified", false),
+    };
+    json!({"logged_in": logged_in, "state": state, "vip": vip})
+}
+
 /// What the state file says: when a session was saved and for which login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Saved {
@@ -95,6 +146,39 @@ mod tests {
         assert_ne!(Some(one.clone()), login_tag(&jar(&[("SESSDATA", "another")])));
         // The tag never carries the cookie value itself.
         assert!(!one.contains("abc"));
+    }
+
+    #[test]
+    fn only_bilibili_s_answer_makes_a_cookie_a_login() {
+        assert_eq!(sessdata(&jar(&[("buvid3", "x"), ("SESSDATA", " abc ")])), Some("abc"));
+        assert_eq!(sessdata(&jar(&[("SESSDATA", "  ")])), None);
+        assert_eq!(parse_check(r#"{"ok":true,"logged_in":true,"vip":true}"#), Check::LoggedIn { vip: true });
+        assert_eq!(parse_check(r#"{"ok":true,"logged_in":true}"#), Check::LoggedIn { vip: false });
+        assert_eq!(parse_check(r#"{"ok":true,"logged_in":false,"vip":false}"#), Check::NotLoggedIn);
+        for unknown in ["", "not json", r#"{"ok":false,"code":"NETWORK","message":"x"}"#, r#"{"ok":true}"#, r#"{"ok":"yes","logged_in":true}"#] {
+            assert_eq!(parse_check(unknown), Check::Unverified, "{unknown}");
+        }
+    }
+
+    #[test]
+    fn a_verdict_is_reused_for_its_login_only_and_not_for_long() {
+        let login = "aaaaaaaaaaaaaaaaaaaaaaaa";
+        let kept = (login.to_owned(), Check::NotLoggedIn, 1_000);
+        assert_eq!(cached(Some(&kept), login, 1_000 + CHECK_SECONDS - 1), Some(Check::NotLoggedIn));
+        assert_eq!(cached(Some(&kept), login, 1_000 + CHECK_SECONDS), None);
+        assert_eq!(cached(Some(&kept), "bbbbbbbbbbbbbbbbbbbbbbbb", 1_001), None, "a new login is asked again");
+        assert_eq!(cached(Some(&kept), login, 999), None, "a clock that went back");
+        assert_eq!(cached(Some(&(login.to_owned(), Check::Unverified, 1_000)), login, 1_001), None, "unverified is asked again");
+        assert_eq!(cached(None, login, 1_001), None);
+    }
+
+    #[test]
+    fn the_account_row_says_what_bilibili_said() {
+        assert_eq!(account(None), json!({"logged_in": false, "state": "anonymous", "vip": false}));
+        assert_eq!(account(Some(Check::LoggedIn { vip: true })), json!({"logged_in": true, "state": "logged_in", "vip": true}));
+        // A login left half way (or one that ended) is not shown as logged in.
+        assert_eq!(account(Some(Check::NotLoggedIn)), json!({"logged_in": false, "state": "not_logged_in", "vip": false}));
+        assert_eq!(account(Some(Check::Unverified)), json!({"logged_in": true, "state": "unverified", "vip": false}));
     }
 
     #[test]

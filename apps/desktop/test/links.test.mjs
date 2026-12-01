@@ -73,4 +73,25 @@ assert.deepEqual(extractLinks(" BV121Pkz4EsX\nBV121Pkz4EsX, BV1gKJ86JEuP ").link
   ["https://www.bilibili.com/video/BV121Pkz4EsX/", "https://www.bilibili.com/video/BV1gKJ86JEuP/"]);
 assert.deepEqual(extractLinks("xBV121Pkz4EsX BV121Pkz4Es").links, []);
 assert.deepEqual(extractLinks("BV121Pkz4EsX https://v.douyin.com/abc/").links, ["https://v.douyin.com/abc/"]);
+
+// Cài đặt › Tài khoản Bilibili: only Bilibili's own answer is a login. A QR login left half way (the cookie is
+// there, Bilibili does not accept it) is not shown as logged in and offers both Đăng nhập and Đăng xuất.
+{
+  const { accountView, BILIBILI_ANONYMOUS, BILIBILI_HALF, BILIBILI_LOGGED_IN, BILIBILI_UNVERIFIED, BILIBILI_VIP } =
+    await import("../src/features/bilibili/view.ts");
+  assert.deepEqual(accountView({ logged_in: true, state: "logged_in", vip: false }), { text: BILIBILI_LOGGED_IN, login: false, logout: true });
+  assert.deepEqual(accountView({ logged_in: true, state: "logged_in", vip: true }), { text: BILIBILI_VIP, login: false, logout: true });
+  assert.deepEqual(accountView({ logged_in: false, state: "not_logged_in", vip: false }), { text: BILIBILI_HALF, login: true, logout: true });
+  assert.deepEqual(accountView({ logged_in: true, state: "unverified", vip: false }), { text: BILIBILI_UNVERIFIED, login: false, logout: true });
+  assert.deepEqual(accountView({ logged_in: false, state: "anonymous", vip: false }), { text: BILIBILI_ANONYMOUS, login: true, logout: false });
+  // An older host answers {logged_in} only.
+  assert.deepEqual(accountView({ logged_in: true }), { text: BILIBILI_LOGGED_IN, login: false, logout: true });
+  assert.deepEqual(accountView(null), { text: BILIBILI_ANONYMOUS, login: true, logout: false });
+  const { readFileSync } = await import("node:fs");
+  const view = readFileSync(new URL("../src/features/bilibili/view.ts", import.meta.url), "utf8");
+  // Logging out says it is working, shows the host's note, and never leaves the button disabled.
+  assert.match(view, /logout\.textContent = "Đang đăng xuất…";/);
+  assert.match(view, /finally \{\s*logout\.disabled = false;\s*logout\.textContent = "Đăng xuất";/);
+  assert.match(view, /if \(note\) accountState\.textContent = /);
+}
 console.log("desktop link extraction tests passed");

@@ -583,6 +583,64 @@ class HttpTests(OfflineTest):
         self.assertEqual(opened.call_args.kwargs["timeout"], 15)
 
 
+class BilibiliAccountTests(OfflineTest):
+    """A SESSDATA cookie is a login only when Bilibili's nav says so (code 0 and isLogin)."""
+
+    COOKIE = "abc%2C1767225600%2Cdef*12"
+
+    def nav(self, payload):
+        return replay("bilibili_nav", payload=payload)
+
+    def test_live_login_and_vip(self):
+        client, transport, _ = self.client(self.nav({"code": 0, "message": "0", "data": {"isLogin": True, "vipStatus": 1}}))
+        self.assertEqual(Bilibili(client).account(self.COOKIE), {"logged_in": True, "vip": True})
+        cookie = transport.calls[0][0].unredirected_hdrs.get("Cookie", "")
+        self.assertIn("SESSDATA=" + self.COOKIE, cookie)
+        client, _, _ = self.client(self.nav({"code": 0, "data": {"isLogin": True, "vipStatus": 0}}))
+        self.assertEqual(Bilibili(client).account(self.COOKIE), {"logged_in": True, "vip": False})
+
+    def test_a_cookie_bilibili_does_not_accept_is_no_login(self):
+        # The recorded anonymous answer: code -101, isLogin false (a QR login left half way, or one that ended).
+        client, _, _ = self.client(replay("bilibili_nav"))
+        self.assertEqual(Bilibili(client).account(self.COOKIE), {"logged_in": False, "vip": False})
+        client, _, _ = self.client(self.nav({"code": 0, "data": {"isLogin": False, "vipStatus": 1}}))
+        self.assertEqual(Bilibili(client).account(self.COOKIE), {"logged_in": False, "vip": False})
+
+    def test_blocked_or_odd_answers_are_errors_not_verdicts(self):
+        client, _, _ = self.client(self.nav({"code": -412, "message": "request was banned"}))
+        self.assert_error("BLOCKED", lambda: Bilibili(client).account(self.COOKIE))
+        client, _, _ = self.client(self.nav({"code": -400, "data": {}}))
+        self.assert_error("BAD_RESPONSE", lambda: Bilibili(client).account(self.COOKIE))
+        client, _, _ = self.client(("GET", API + "/x/web-interface/nav", URLError("offline")))
+        self.assert_error("NETWORK", lambda: Bilibili(client).account(self.COOKIE))
+
+    def test_cli_reads_the_cookie_from_the_environment_and_never_prints_it(self):
+        client, _, _ = self.client(self.nav({"code": 0, "data": {"isLogin": True, "vipStatus": 0}}))
+        stdout = io.StringIO()
+        self.assertEqual(main(["bilibili", "account"], client=client, stdout=stdout,
+                              environ={"DUBFLOW_BILIBILI_SESSDATA": self.COOKIE}), 0)
+        self.assertEqual(json.loads(stdout.getvalue()), {"ok": True, "logged_in": True, "vip": False})
+        self.assertNotIn(self.COOKIE, stdout.getvalue())
+        client, _, _ = self.client(("GET", API + "/x/web-interface/nav", URLError(self.COOKIE)))
+        stdout = io.StringIO()
+        main(["bilibili", "account"], client=client, stdout=stdout, environ={"DUBFLOW_BILIBILI_SESSDATA": self.COOKIE})
+        self.assertEqual(json.loads(stdout.getvalue())["code"], "NETWORK")
+        self.assertNotIn(self.COOKIE, stdout.getvalue())
+
+    def test_cli_refuses_a_missing_or_odd_cookie_and_other_platforms(self):
+        for argv, environ in ((["bilibili", "account"], {}), (["bilibili", "account"], {"DUBFLOW_BILIBILI_SESSDATA": "  "}),
+                              (["bilibili", "account"], {"DUBFLOW_BILIBILI_SESSDATA": "a; b=c"}),
+                              (["bilibili", "account"], {"DUBFLOW_BILIBILI_SESSDATA": "đăng"}),
+                              (["douyin", "account"], {"DUBFLOW_BILIBILI_SESSDATA": self.COOKIE})):
+            with self.subTest(argv=argv, environ=list(environ)):
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch("sys.stderr", stderr), self.assertRaises(SystemExit) as caught:
+                    main(argv, stdout=stdout, environ=environ)
+                self.assertEqual(caught.exception.code, 2)
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertNotIn(self.COOKIE, stderr.getvalue())
+
+
 class CliTests(OfflineTest):
     def invoke(self, argv, client):
         stdout = io.StringIO()

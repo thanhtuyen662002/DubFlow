@@ -19,7 +19,25 @@ export type BilibiliLogin = {
 };
 
 export const BILIBILI_LOGGED_IN = "Đã đăng nhập: link Bilibili tải 1080p (tài khoản 大会员: 4K và 1080P+).";
+export const BILIBILI_VIP = "Đã đăng nhập tài khoản 大会员: link Bilibili tải tới 4K và 1080P+.";
 export const BILIBILI_ANONYMOUS = "Chưa đăng nhập: Bilibili chỉ cho tải tối đa 480p.";
+export const BILIBILI_HALF = "Chưa đăng nhập xong hoặc phiên đã hết hạn: Bilibili chỉ cho tải tối đa 480p. Bấm Đăng nhập để quét lại mã QR.";
+export const BILIBILI_UNVERIFIED = "Có phiên đăng nhập Bilibili nhưng chưa hỏi được Bilibili (mạng?): link Bilibili vẫn thử tải bằng phiên này.";
+
+/** What the host's `bilibili_account` says, as Bilibili itself answered for the login cookie. */
+export type BilibiliAccount = { logged_in?: boolean; state?: string; vip?: boolean } | null;
+
+/** The account row for an answer: its text and which buttons it offers. A login left half way (the cookie
+ * is there but Bilibili does not accept it) is not shown as logged in, and can still be cleared. */
+export function accountView(account: BilibiliAccount): { text: string; login: boolean; logout: boolean } {
+  const state = account?.state ?? (account?.logged_in === true ? "logged_in" : "anonymous");
+  switch (state) {
+    case "logged_in": return { text: account?.vip === true ? BILIBILI_VIP : BILIBILI_LOGGED_IN, login: false, logout: true };
+    case "unverified": return { text: BILIBILI_UNVERIFIED, login: false, logout: true };
+    case "not_logged_in": return { text: BILIBILI_HALF, login: true, logout: true };
+    default: return { text: BILIBILI_ANONYMOUS, login: true, logout: false };
+  }
+}
 
 /** `onWindowMoved` reports moves of the app window (the page box moves with it). */
 export function mountBilibiliLogin(invoke: Invoke, onWindowMoved: (listener: () => void) => void): BilibiliLogin {
@@ -127,12 +145,11 @@ export function mountBilibiliLogin(invoke: Invoke, onWindowMoved: (listener: () 
     for (const wait of [0, 700, 1500]) {
       if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
       try {
-        const account = await invoke<{ logged_in?: boolean } | null>("bilibili_account");
-        const loggedIn = account?.logged_in === true;
-        accountState.textContent = loggedIn ? BILIBILI_LOGGED_IN : BILIBILI_ANONYMOUS;
+        const view = accountView(await invoke<BilibiliAccount>("bilibili_account"));
+        accountState.textContent = view.text;
         accountState.title = "";
-        login.hidden = loggedIn;
-        logout.hidden = !loggedIn;
+        login.hidden = !view.login;
+        logout.hidden = !view.logout;
         return;
       } catch (error) {
         failure = String(error).slice(0, 200);
@@ -147,15 +164,19 @@ export function mountBilibiliLogin(invoke: Invoke, onWindowMoved: (listener: () 
   login.addEventListener("click", () => void open());
   logout.addEventListener("click", async () => {
     logout.disabled = true;
+    logout.textContent = "Đang đăng xuất…";
+    let note: string | null = null;
     try {
-      await invoke("bilibili_logout");
+      note = await invoke<string | null>("bilibili_logout");
     } catch (error) {
-      accountState.textContent = `Không đăng xuất được: ${String(error).slice(0, 120)}`;
-      logout.disabled = false;
+      accountState.textContent = `Không đăng xuất được: ${String(error).slice(0, 160)}`;
       return;
+    } finally {
+      logout.disabled = false;
+      logout.textContent = "Đăng xuất";
     }
-    logout.disabled = false;
     await refreshAccount();
+    if (note) accountState.textContent = `${accountState.textContent} ${note}`;
   });
 
   return { open, ensureSession, refreshAccount };

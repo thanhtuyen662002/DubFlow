@@ -133,6 +133,18 @@ class Bilibili(DiscoveryAdapter):
             self._wbi, self._keys_at = wbi, now
         return sign_wbi(params, self._wbi, int(self._clock()))
 
+    def account(self, sessdata: str) -> dict[str, bool]:
+        """Whether a ``SESSDATA`` cookie is a live login, as Bilibili's own nav answer says (code 0 and
+        ``isLogin``), not a guess from the cookie being there: a QR login left half way or a session that
+        ended keeps the cookie. The value only travels in the request's cookie; it is never returned."""
+        self.client.set_cookie(self.platform, "SESSDATA", sessdata)
+        payload = self.client.json(self.platform, API + "/x/web-interface/nav")
+        require_success(payload, allowed=(0, -101))
+        data = payload.get("data")
+        data = data if isinstance(data, dict) else {}
+        logged_in = payload.get("code") == 0 and data.get("isLogin") is True
+        return {"logged_in": logged_in, "vip": logged_in and data.get("vipStatus") == 1}
+
     def trends(self) -> DiscoveryPage:
         payload = self.client.json(self.platform, SEARCH + "/main/hotword", params={"limit": 10})
         require_success(payload)
