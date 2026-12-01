@@ -15,19 +15,20 @@ work_graph_source: open_leaf_issues_plus_roadmap
 foundation_epic: 2
 ci_infrastructure_issue: 10
 ci_infrastructure_status: delivered
-# Live GitHub 2026-12-01 15:44 ICT, Main 0936959d94aa3acc16988f90e188473596678d0f:
+# Live GitHub 2026-12-01 18:37 ICT, Main d657e57d8c345e1e7db7b5644bd5acc2376ac00b (parent be22147f42b929e19bf646bb54600d58d60c099f):
 # OPEN/DRAFT PRs are exactly #975 (Codex / #489) and #1037 (Claude / #1034).
-# #489 is claim-only, STALE_BASE (PR/Tested-Base f2e67098; Main 0936959d), and
-# BLOCKED_EXTERNAL on Owner-provisioned Codex write-capable execution.
-# #1034 is claim-only on exact Main 0936959d but Integration selects no component;
-# it is BLOCKED_EXTERNAL on Owner-provisioned Claude write-capable execution.
-# Both coder tasks are ASSIGNED; coder STARTED/CODED/TESTED/INTEGRATED/ACCEPTED are NO.
-# #439 remains OPEN/reopened but DEFERRED/NOT_ACTIVE/NOT_ACCEPTED with no lease;
-# #175 is CLOSED/NOT_PLANNED and is not accepted as final production qualification.
-# #818 remains OPEN but DEFERRED while Codex owns #489. #884 remains OPEN as a
-# soft dependency only for #1034. #458/#464/#485/#487 are CLOSED/COMPLETED.
-# #1035 is CLOSED/COMPLETED; PR #1036 merged at current Main 0936959d.
-# #463 is CLOSED/MERGED at 696355f6; #973 and #989 are CLOSED/unmerged.
+# #489 / PR #975: HEAD 8891f41ed9d9f10386865afdaaecf48a2edbf9df; PR base/Tested-Base f2e67098af3422f1865f3554de8029f2555b1914; compare 2 ahead / 62 behind Main.
+# Its complete diff is only the 56-line Lead-created claim; no Codex product commit. Heartbeat 2026-11-25T19:35:11Z; reviews/threads 0/0; old Fast/Integration checks are not current-base evidence.
+# #1034 / PR #1037: HEAD 77b2257c50fb8f2a42c34fdb656b52fe81140fe2; PR base/Tested-Base 0936959d94aa3acc16988f90e188473596678d0f; compare 1 ahead / 3 behind Main.
+# Its complete diff is only the 55-line Lead-created claim; no #1034 product commit. Heartbeat 2026-11-30T17:37:43Z; reviews/threads 0/0; old Fast/Integration checks are not current-base evidence.
+# Current-Main source review still finds #489's lexical source-media check without canonical containment against actual data_root, no guarded data_root passed from MCP server, and no MCP-level Linux symlink/Windows junction regression.
+# Current-Main source review still finds #1034's initial preview-host check followed by default urllib.request.urlopen, without per-hop redirect validation or connected-peer pinning; tests contain no redirect/DNS-rebinding/private-peer regression. Both are potential risks; no exploit or incident is claimed.
+# #1042 is CLOSED/COMPLETED; PR #1043 merged at Main d657e57d from base be22147f. PR #1041 merged at be22147f from base 8c073f09; PR #1039 merged at 8c073f09 from base 0936959d.
+# PR #1043's Claude-associated implementation is evidence that Claude Code execution recently occurred on another bounded task; do not keep describing Claude execution as wholly unavailable solely from collaborator permission. #1034 still has no coder implementation and must resume on its existing PR, or report the exact remaining execution blocker.
+# #1044 is OPEN owner-requested settings profiles/full MCP access; it is unassigned and must not become a second coder task while #489/#1034 remain active. It requires separate ADR-0061 and explicit shared profile-store/queue ownership before implementation.
+# #439 remains OPEN/reopened but DEFERRED/NOT_ACTIVE/NOT_ACCEPTED with no lease; #175 is CLOSED/NOT_PLANNED and is not final production qualification.
+# #818 remains OPEN but DEFERRED while Codex owns #489. #884 remains OPEN as a soft dependency only for #1034. #458/#464/#485/#487/#490 are CLOSED/COMPLETED.
+# #1038/#1039 and #1040/#1041 are CLOSED/COMPLETED; #1042/#1043 are CLOSED/COMPLETED/MERGED. #973/#989 remain CLOSED/unmerged.
 critical_path: []
 first_integration_gate: 14
 first_user_value_gate: 56
@@ -35,12 +36,13 @@ baseline_dubbing_gate: 45
 administrative_risks: []
 ruleset_required: true
 direct_main_push_allowed: false
-# Observed against live GitHub on 2026-12-01 at Main 0936959d; refresh whenever Main advances.
-# Ruleset #24152712 is ACTIVE/strict PR-only/no bypass; governance is required.
-# Main exact-SHA checks: governance, integration and watchdog all SUCCESS.
-# Integration selected desktop-editor-subtitles 1/61; no current-Main 61/61 evidence.
-state_validated_base_sha: 0936959d94aa3acc16988f90e188473596678d0f
-# Last known full-registry result: 59/59 on 713bd23 (#250 / PR #470).
+# Observed against live GitHub on 2026-12-01 at Main d657e57d8c345e1e7db7b5644bd5acc2376ac00b.
+# Ruleset #24152712 protect-main-dubflow is ACTIVE, strict PR-only, no bypass; required context governance; required approval count 0; extra approval for unattributed changes enabled.
+# Exact-Main check-runs on d657e57d: governance #46635996026 SUCCESS and integration #46635996136 SUCCESS. No Watchdog check-run exists on this SHA; the latest Watchdog evidence predates Main d657e57d.
+# Main Integration #46635996136 used BASE_SHA be22147f and selected tts, production-b2-dubbing and desktop-editor-subtitles (3 components). It did not select documentary and is not full-registry 61/61 evidence. Logs contain skipped tests and VOICE_MANIFEST_UNAVAILABLE; neither is proof of real voice generation.
+# PR #1043 source HEAD dfc786b0db8aa75db41d11883ae3c5f75e4e65d0 / tested base be22147f: PR Fast #46634146625, PR Integration #46634146312 and PR Desktop Editor Windows #46634146719 SUCCESS. Integration selected 3 components. Windows lane reported 324 host tests passed / 2 ignored and source-rule tests 28 passed including 6 real junction assertions with none skipped. This is pre-merge PR evidence, not a Windows Release/Soak or current-Main documentary qualification.
+# No current-Main 61/61 full-registry, documentary-selected Integration, documentary-windows Python/MCP junction, Windows Release/Soak or real-media Desktop/Tauri qualification is evidenced.
+state_validated_base_sha: d657e57d8c345e1e7db7b5644bd5acc2376ac00b# Last known full-registry result: 59/59 on 713bd23 (#250 / PR #470).
 # Later product merges mean this is historical, not current-Main 61/61.
 last_full_integration_run: 41780693790
 last_full_integration_sha: 713bd2365db313f0f4ffb662e2190e5c6a5b2394
@@ -51,7 +53,7 @@ last_full_integration_sha: 713bd2365db313f0f4ffb662e2190e5c6a5b2394
 last_release_soak_run: 36726668924
 last_release_soak_sha: d18084f362b22a36514116f87133e35897bac7ae
 release_qualification:
-  # Existing CPU_B1 profile status is not a release/soak qualification for Main 0936959d.
+  # Existing CPU_B1 profile status is not a release/soak qualification for Main d657e57d.
   deterministic_status: passed_cpu_b1
   clean_machine_status: passed_windows_x64
   gpu_hardware_status: not_applicable_cpu_profile
