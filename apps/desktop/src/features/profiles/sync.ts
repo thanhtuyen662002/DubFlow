@@ -30,6 +30,8 @@ const SAVE_DELAY_MS = 400;
 const RETRY_MS = 5000;
 
 const text = (value: unknown, limit: number): string => typeof value === "string" ? value.slice(0, limit) : "";
+/** A profile's note is its project's working memory: kept whole (the host caps it at 1 MiB of text). */
+export const NOTE_LIMIT = 1024 * 1024;
 const count = (value: unknown): number => typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
 
 export function parseSettings(value: unknown): Settings {
@@ -43,7 +45,7 @@ export function parseProfile(value: unknown): Profile | null {
   const item = value as Record<string, unknown>;
   if (typeof item.id !== "string" || !/^p-[0-9a-f]{8}$/.test(item.id) || typeof item.name !== "string") return null;
   return {
-    id: item.id, name: text(item.name, 60), note: text(item.note, 300), created_at: count(item.created_at), updated_at: count(item.updated_at),
+    id: item.id, name: text(item.name, 60), note: text(item.note, NOTE_LIMIT), created_at: count(item.created_at), updated_at: count(item.updated_at),
     revision: count(item.revision), updated_by: text(item.updated_by, 16), keys: count(item.keys), active: item.active === true,
     settings: parseSettings(item.settings),
   };

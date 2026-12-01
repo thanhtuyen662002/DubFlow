@@ -148,6 +148,38 @@ class ProfileTests(unittest.TestCase):
         with self.assertRaises(DocuError):
             dubbing.queue_dubbing_job({"video": str(video), "profile": "Không có"}, data_root=self.data, voices=lambda: [])
 
+    def test_the_note_is_the_projects_memory_of_any_length(self):
+        """A note is how the channel's videos are made: many pages, read whole, appended to by the agent (not 300 characters)."""
+        playbook = "Bước 1:\tcắt mở đầu 3 giây, giọng nữ miền Bắc, phụ đề vàng viền đen.\r\n" * 4000
+        made = self.call("create_profile", name="Kênh Du lịch", note=playbook)
+        stored = self.stored(made["id"])["note"]
+        self.assertGreater(len(stored), 200_000)
+        self.assertNotIn("\r", stored, "line ends become \\n")
+        self.assertIn("\t", stored, "tabs are kept")
+        whole = self.call("get_profile", profile="Kênh Du lịch")
+        self.assertEqual(whole["note"], stored, "get_profile gives the whole note")
+        listed = next(item for item in self.call("list_profiles")["profiles"] if item["id"] == made["id"])
+        self.assertEqual(listed["note_chars"], len(stored))
+        self.assertLessEqual(len(listed["note"]), profiles.NOTE_PREVIEW + 1, "the list shows only its start")
+        self.assertTrue(listed["note"].endswith("…"))
+        # The agent adds a lesson, then the app's settings save meanwhile is kept and the revision is untouched.
+        before = self.stored(made["id"])
+        self.write({**before, "settings": {"dubflow.accent.v1": "red"}, "revision": before["revision"] + 1})
+        added = self.call("update_profile_note", profile=made["id"], append="Lưu ý: không dùng nhạc có lời.")
+        after = self.stored(made["id"])
+        self.assertTrue(after["note"].endswith("\n\nLưu ý: không dùng nhạc có lời."))
+        self.assertEqual((after["settings"], after["revision"], after["updated_by"]), ({"dubflow.accent.v1": "red"}, before["revision"] + 1, "mcp"))
+        self.assertIn("ghi chú", added["message"])
+        self.assertEqual(self.call("update_profile_note", profile=made["id"], note="Chỉ một dòng.")["note"], "Chỉ một dòng.")
+        self.assertEqual(self.call("update_profile_note", append="Ghi chú đầu tiên.")["note"], "Ghi chú đầu tiên.", "the active profile")
+        for wrong in ({}, {"note": "a", "append": "b"}, {"append": "   "}, {"note": "x" * (profiles.MAX_NOTE + 1)}, {"note": "a\x00b"}):
+            with self.assertRaises(DocuError, msg=str(wrong)[:40]):
+                self.call("update_profile_note", **wrong)
+        # The largest settings beside the largest note still fit one readable file.
+        big = {key: '"x"' * (profiles.MAX_VALUE // 3) for key in sorted(profiles.PROFILE_KEYS)[:7]}
+        large = self.call("create_profile", name="Kênh lớn", note="ê" * (profiles.MAX_NOTE // 2), raw=big)
+        self.assertEqual(len(profiles.read_profile(self.folder, large["id"])["note"].encode("utf-8")), profiles.MAX_NOTE)
+
     def test_the_catalogue_matches_the_app(self):
         """Every catalogued key is a profile key of the app (features/profiles/keys.ts), and the enums match its lists."""
         keys_ts = (REPO / "apps" / "desktop" / "src" / "features" / "profiles" / "keys.ts").read_text(encoding="utf-8")

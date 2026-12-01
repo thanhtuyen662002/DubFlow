@@ -21,12 +21,16 @@ use crate::fail;
 pub(crate) const SCHEMA_VERSION: u32 = 1;
 pub(crate) const MAX_PROFILES: usize = 50;
 const MAX_NAME: usize = 60;
-const MAX_NOTE: usize = 300;
+/// A note is the project's own working memory (how this channel is made), as long as it needs to be: only a
+/// technical cap of 1 MiB of text, a few hundred pages.
+pub(crate) const MAX_NOTE: usize = 1024 * 1024;
 const MAX_KEYS: usize = 64;
 const MAX_KEY: usize = 88;
 const MAX_VALUE: usize = 256 * 1024;
 const MAX_SETTINGS: usize = 2 * 1024 * 1024;
-const MAX_FILE: u64 = 3 * 1024 * 1024;
+/// Settings (2 MiB), the note (1 MiB) and JSON's escapes; a write that would not fit is refused, so every
+/// profile on disk can be read back.
+const MAX_FILE: u64 = 5 * 1024 * 1024;
 /// The profile made from the settings already on this computer, the first time profiles are used.
 pub(crate) const FIRST_NAME: &str = "Hồ sơ chính";
 
@@ -110,16 +114,23 @@ pub(crate) fn clean_name(name: &str) -> Result<String, String> {
     Ok(name)
 }
 
-fn clean_note(note: Option<&str>) -> Result<String, String> {
-    let note = note.unwrap_or_default().trim().to_string();
-    if note.chars().count() > MAX_NOTE || note.chars().any(|ch| ch.is_control() && ch != '\n') {
-        return Err(fail("Ghi chú tối đa 300 ký tự"));
+/// A note of many lines (Windows line ends become `\n`; tabs are kept), up to `MAX_NOTE` bytes.
+pub(crate) fn clean_note(note: Option<&str>) -> Result<String, String> {
+    let note = note.unwrap_or_default().replace("\r\n", "\n").trim().to_string();
+    if note.len() > MAX_NOTE {
+        return Err(fail("Ghi chú quá dài (tối đa 1 MiB, khoảng vài trăm trang)"));
+    }
+    if note.chars().any(|ch| ch.is_control() && ch != '\n' && ch != '\t') {
+        return Err(fail("Ghi chú có ký tự điều khiển không hợp lệ"));
     }
     Ok(note)
 }
 
 fn write_atomic(path: &Path, value: &impl Serialize) -> Result<(), String> {
     let bytes = serde_json::to_vec_pretty(value).map_err(|_| fail("Không ghi được hồ sơ"))?;
+    if bytes.len() as u64 > MAX_FILE {
+        return Err(fail("Hồ sơ quá lớn để lưu (cài đặt và ghi chú tối đa 5 MiB)"));
+    }
     let partial = path.with_extension("json.partial");
     fs::write(&partial, bytes).and_then(|()| fs::rename(&partial, path)).map_err(|error| {
         let _ = fs::remove_file(&partial);
@@ -190,8 +201,28 @@ pub(crate) fn list_in(dir: &Path) -> Value {
     json!({"active": index.active, "profiles": profiles.iter().map(|profile| summary(profile, &index.active)).collect::<Vec<_>>()})
 }
 
-/// The active profile's id, name and revision: what the app looks at every few seconds.
+/// The ids of the profile files in `dir`, without reading them.
+fn profile_ids(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| entry.file_name().to_str().and_then(|name| name.strip_suffix(".json")).map(str::to_string))
+                .filter(|id| valid_profile_id(id))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The active profile's id, name and revision: what the app looks at every few seconds. Only the index and the
+/// active profile are read (other profiles' notes can be long); anything off falls back to the full, repairing read.
 pub(crate) fn state_in(dir: &Path) -> Value {
+    if let Some(index) = read_json::<Index>(&dir.join("index.json")).filter(|index| index.schema_version == SCHEMA_VERSION) {
+        if let Some(profile) = read_profile(dir, &index.active) {
+            let count = profile_ids(dir).len().min(MAX_PROFILES);
+            return json!({"active": profile.id, "name": profile.name, "revision": profile.revision, "count": count});
+        }
+    }
     let (index, profiles) = state(dir);
     match profiles.iter().find(|profile| profile.id == index.active) {
         Some(profile) => json!({"active": profile.id, "name": profile.name, "revision": profile.revision, "count": profiles.len()}),
@@ -477,6 +508,43 @@ mod tests {
         assert_eq!(names, ["Kênh của Agent", FIRST_NAME]);
         boot_in(&dir, settings(&[("dubflow.accent.v1", "teal")]), true).unwrap();
         assert_eq!(list_in(&dir)["profiles"].as_array().unwrap().len(), 2, "kept once");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_note_is_the_projects_memory_with_no_small_limit() {
+        let dir = dir("note");
+        let first = boot_in(&dir, BTreeMap::new(), false).unwrap();
+        let id = first["id"].as_str().unwrap();
+        // Many pages of how this channel is made: lines, tabs, Vietnamese, Windows line ends.
+        let pages = "Bước 1:\tcắt cảnh mở đầu 3 giây, giọng nữ miền Bắc, phụ đề vàng viền đen.\r\n".repeat(4000);
+        let renamed = rename_in(&dir, id, FIRST_NAME, Some(&pages), "app").unwrap();
+        let note = renamed["note"].as_str().unwrap().to_string();
+        assert!(note.chars().count() > 200_000, "far past the old 300 characters");
+        assert!(note.contains('\t') && !note.contains('\r'), "tabs kept, line ends become \\n");
+        assert_eq!(read_in(&dir, id).unwrap()["note"], note.as_str(), "read back whole");
+        assert_eq!(list_in(&dir)["profiles"][0]["note"], note.as_str());
+        assert_eq!(state_in(&dir), json!({"active": id, "name": FIRST_NAME, "revision": 1, "count": 1}), "a note is not a settings revision");
+        assert!(rename_in(&dir, id, FIRST_NAME, Some(&"x".repeat(MAX_NOTE + 1)), "app").is_err(), "1 MiB is the cap");
+        assert!(create_in(&dir, "Kênh B", Some("a\u{0}b"), None, None, "app").is_err(), "no control characters");
+        // The largest settings beside the largest note still fit one file, and read back.
+        let big: BTreeMap<String, String> = (0..7).map(|n| (format!("dubflow.big{n}"), "\"x\"".repeat(MAX_VALUE / 3))).collect();
+        let full = create_in(&dir, "Kênh lớn", Some(&"ê".repeat(MAX_NOTE / 2)), None, Some(big), "app").unwrap();
+        assert_eq!(read_in(&dir, full["id"].as_str().unwrap()).unwrap()["note"].as_str().unwrap().len(), MAX_NOTE);
+        assert_eq!(state_in(&dir)["count"], 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_poll_reads_the_active_profile_without_the_others() {
+        let dir = dir("poll");
+        let first = boot_in(&dir, BTreeMap::new(), false).unwrap();
+        // Another profile's file that cannot be read does not matter to the poll.
+        fs::write(dir.join("p-0000abcd.json"), b"[1]").unwrap();
+        assert_eq!(state_in(&dir)["active"], first["id"]);
+        // An index whose active profile is gone falls back to the repairing read.
+        fs::write(dir.join("index.json"), br#"{"schema_version":1,"active":"p-ffffffff","order":[]}"#).unwrap();
+        assert_eq!(state_in(&dir)["active"], first["id"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

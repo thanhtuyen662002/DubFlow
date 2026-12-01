@@ -3,10 +3,10 @@
 import assert from "node:assert/strict";
 import { PROFILE_KEYS, isProfileKey } from "../src/features/profiles/keys.ts";
 import {
-  APPLIED_KEY, ProfileSession, applySettings, bootProfiles, mergeSettings, parseProfile, parseProfileList, sameSettings, settingsStore,
-  snapshot,
+  APPLIED_KEY, NOTE_LIMIT, ProfileSession, applySettings, bootProfiles, mergeSettings, parseProfile, parseProfileList, sameSettings,
+  settingsStore, snapshot,
 } from "../src/features/profiles/sync.ts";
-import { updatedLabel } from "../src/features/profiles/view.ts";
+import { isLongNote, updatedLabel } from "../src/features/profiles/view.ts";
 import { QueueController } from "../src/features/queue/model.ts";
 import { parseInboxRequests } from "../src/features/queue/inbox.ts";
 
@@ -226,6 +226,17 @@ assert.equal(updatedLabel(now - 3 * 3_600_000, now), "3 giờ trước");
 assert.equal(updatedLabel(now - 26 * 3_600_000, now), "hôm qua");
 assert.equal(updatedLabel(0, now), "");
 
+// A note of many pages is kept whole (it was cut to 300 characters); a row folds a long one to its first lines.
+{
+  const playbook = "Bước 1:\tcắt mở đầu 3 giây, giọng nữ miền Bắc.\n".repeat(5000);
+  assert.equal(parseProfile({ id: "p-0000000a", name: "Kênh", note: playbook }).note, playbook);
+  assert.equal(parseProfile({ id: "p-0000000a", name: "Kênh", note: "x".repeat(NOTE_LIMIT + 10) }).note.length, NOTE_LIMIT);
+  assert.equal(isLongNote("16:9, giọng nữ"), false);
+  assert.equal(isLongNote("a\nb\nc"), false);
+  assert.equal(isLongNote("a\nb\nc\nd"), true, "more than three lines");
+  assert.equal(isLongNote("x".repeat(281)), true);
+}
+
 // Cài đặt looks like one tool: every class on a button in the page has a style (an unknown class such as
 // "secondary" leaves the browser's grey button), and a text box or list with no style of its own (the
 // Hồ sơ form, a glossary row) gets the same look as the other fields.
@@ -243,8 +254,15 @@ assert.equal(updatedLabel(0, now), "");
   assert.ok(base, "Cài đặt has a base look for its fields");
   for (const decl of ["height: 34px", "border: 1px solid var(--line-strong)", "background: var(--canvas)"]) assert.ok(base[2].includes(decl), `the base look sets ${decl}`);
   for (const id of ["profile-name", "profile-note", "profile-source"]) {
-    assert.match(html, new RegExp(`<label class="ai-field">[^<]*<(input|select) id="${id}"`), `#${id} is an .ai-field like the other settings fields`);
+    assert.match(html, new RegExp(`<label class="ai-field[^"]*">[^<]*<(input|select|textarea) id="${id}"`), `#${id} is an .ai-field like the other settings fields`);
   }
+  // The note is the project's working memory (how the channel's videos are made): a box of many lines, no length limit.
+  const noteBox = html.match(/<textarea id="profile-note"[^>]*>/)?.[0] ?? "";
+  assert.ok(noteBox, "the new profile's note is a textarea");
+  assert.doesNotMatch(noteBox, /maxlength/, "no 300-character limit");
+  const view = readFileSync(new URL("../src/features/profiles/view.ts", import.meta.url), "utf8");
+  assert.match(view, /const note = element\("textarea"\)/, "a profile's note is edited in a textarea");
+  assert.doesNotMatch(view, /maxLength = 300/);
   // The same holds app-wide (Khám phá's YouTube filter, Phụ đề's language, Màu's seconds had the browser's grey
   // look): a zero-specificity base for every text box and list, which sets no height so no field is resized.
   const appBase = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, selector]) => selector.trim().startsWith(":where(input:not([type])"));

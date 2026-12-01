@@ -29,8 +29,12 @@ with another channel's choices.
    - Writes are atomic (a `.partial` file, then a rename).
    - Writes are compare-and-swap on `revision`.
    - A deleted profile moves to `profiles\deleted\`, so a mistake can be undone.
-   - Limits: 50 profiles; a name of 1–60 characters, unique regardless of case; a note of 300 characters at most; 64 keys
-     at most, each `dubflow.*`; 256 KiB a value.
+   - Limits: 50 profiles; a name of 1–60 characters, unique regardless of case; 64 keys at most, each `dubflow.*`;
+     256 KiB a value, 2 MiB of settings.
+   - The note is the project's working memory (cách làm: how its videos are made, what to avoid), so it has no
+     practical limit: up to 1 MiB of text, many lines (#1058, which lifted the first 300-character cap). A profile file is
+     at most 5 MiB; a write that would not fit is refused, so every file on disk can be read back.
+   - The note is not part of `revision`: changing it never makes the app re-apply settings or reload.
 2. **What a profile holds**:
    - The channel's choices: the keys listed in `apps/desktop/src/features/profiles/keys.ts` (job defaults, auto start,
      results and download folders, subtitle and cover style, AI provider, options and context, sensitive words,
@@ -47,7 +51,8 @@ with another channel's choices.
    - On a conflict (an agent changed the profile meanwhile), the host's values are kept, except for the keys this window
      changed.
    - Every few seconds, with the inbox, the app looks for a profile an agent changed or activated. It applies the
-     profile at once, so new videos use it, and offers to reload so every screen shows it.
+     profile at once, so new videos use it, and offers to reload so every screen shows it. That poll reads only
+     `index.json` and the active profile, not every profile, so long notes cost nothing.
    - Switching profiles in the app saves, activates, applies and reloads.
    - On the first start with this version, the current settings become the profile "Hồ sơ chính", so nothing is lost.
 4. **A queue job remembers its profile**:
@@ -59,8 +64,11 @@ with another channel's choices.
    - Jobs from before this change have no profile and use the active one.
 5. **MCP has full access**:
    - `engine/dubflow/mcp/profiles.py` reads and writes the same store. It offers `list_profiles`, `get_profile`,
-     `describe_settings`, `update_profile_settings`, `create_profile`, `rename_profile`, `delete_profile` and
-     `set_active_profile`.
+     `describe_settings`, `update_profile_settings`, `create_profile`, `rename_profile`, `update_profile_note`,
+     `delete_profile` and `set_active_profile`.
+   - `get_profile` returns the whole note, and the server's instructions tell an agent to read it before working for a
+     channel. `list_profiles` shows only its first 300 characters, with `note_chars`. `update_profile_note` replaces the
+     note or appends a paragraph, so the agent keeps the project's memory current.
    - Each setting has a friendly name, a JSON Schema and a description.
    - `update_profile_settings` checks values against their schema before writing. It also takes `raw` writes of any
      profile key, for anything the catalogue does not describe.

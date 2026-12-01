@@ -39,6 +39,11 @@ function button(label: string, className = "btn"): HTMLButtonElement {
   return node;
 }
 
+/** A note longer than the few lines a profile row shows folded. */
+export function isLongNote(note: string): boolean {
+  return note.split("\n").length > 3 || note.length > 280;
+}
+
 /** "5 phút trước", "hôm qua", or the date. */
 export function updatedLabel(at: number, now = Date.now()): string {
   if (!at) return "";
@@ -61,7 +66,7 @@ export function mountProfiles(context: ProfilesContext): { refresh: () => Promis
   const state = $("#profiles-state");
   const form = $<HTMLFormElement>("#profile-create");
   const nameInput = $<HTMLInputElement>("#profile-name");
-  const noteInput = $<HTMLInputElement>("#profile-note");
+  const noteInput = $<HTMLTextAreaElement>("#profile-note");
   const source = $<HTMLSelectElement>("#profile-source");
   const activate = $<HTMLInputElement>("#profile-activate");
   let profiles: ProfileSummary[] = [];
@@ -97,10 +102,12 @@ export function mountProfiles(context: ProfilesContext): { refresh: () => Promis
     name.value = profile.name;
     name.maxLength = 60;
     name.setAttribute("aria-label", "Tên hồ sơ");
-    const note = element("input");
+    // The note is the project's working memory: as many lines as it needs.
+    const note = element("textarea");
     note.value = profile.note;
-    note.maxLength = 300;
-    note.placeholder = "Ghi chú (kênh, định dạng, giọng…)";
+    note.rows = Math.min(16, Math.max(5, profile.note.split("\n").length + 1));
+    note.spellcheck = false;
+    note.placeholder = "Ghi chú: cách làm của dự án (định dạng, giọng, quy trình, lưu ý…)";
     note.setAttribute("aria-label", "Ghi chú");
     const save = button("Lưu", "btn primary");
     const cancel = button("Hủy");
@@ -111,7 +118,7 @@ export function mountProfiles(context: ProfilesContext): { refresh: () => Promis
           session.name = name.value.split(/\s+/).filter(Boolean).join(" ");
           renderChip();
         }
-        say("Đã đổi tên hồ sơ.");
+        say("Đã lưu tên và ghi chú của hồ sơ.");
         await refresh();
       } catch (error) {
         say(String(error).slice(0, 200));
@@ -119,8 +126,13 @@ export function mountProfiles(context: ProfilesContext): { refresh: () => Promis
     };
     save.addEventListener("click", () => void done());
     cancel.addEventListener("click", () => void refresh());
-    for (const input of [name, note]) input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") void done();
+    // Enter saves from the name; in the note it starts a new line and Ctrl+Enter saves.
+    const inputs: HTMLElement[] = [name, note];
+    for (const input of inputs) input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (input === name || event.ctrlKey)) {
+        event.preventDefault();
+        void done();
+      }
       if (event.key === "Escape") void refresh();
     });
     fields.append(name, note);
@@ -138,7 +150,20 @@ export function mountProfiles(context: ProfilesContext): { refresh: () => Promis
     title.append(element("strong", "", profile.name));
     if (profile.id === session.id) title.append(element("span", "profile-badge", "Đang dùng"));
     text.append(title);
-    if (profile.note) text.append(element("p", "profile-note", profile.note));
+    if (profile.note) {
+      // A long note (the project's whole playbook) shows its first lines until it is opened.
+      const note = element("p", "profile-note", profile.note);
+      text.append(note);
+      if (isLongNote(profile.note)) {
+        note.classList.add("folded");
+        const more = button("Xem đầy đủ ghi chú", "link profile-note-toggle");
+        more.addEventListener("click", () => {
+          const folded = note.classList.toggle("folded");
+          more.textContent = folded ? "Xem đầy đủ ghi chú" : "Thu gọn ghi chú";
+        });
+        text.append(more);
+      }
+    }
     const meta = [`${profile.keys} mục đã chỉnh`, updatedLabel(profile.updated_at) && `sửa ${updatedLabel(profile.updated_at)}`,
       profile.updated_by === "mcp" ? "bởi Agent" : ""].filter(Boolean).join(" · ");
     text.append(element("p", "hint", meta));
@@ -148,7 +173,8 @@ export function mountProfiles(context: ProfilesContext): { refresh: () => Promis
       use.addEventListener("click", () => void switchTo(profile));
       actions.append(use);
     }
-    const rename = button("Đổi tên");
+    const rename = button("Sửa");
+    rename.title = "Đổi tên và sửa ghi chú";
     rename.addEventListener("click", () => editRow(item, profile));
     const copy = button("Nhân bản");
     copy.addEventListener("click", () => {
