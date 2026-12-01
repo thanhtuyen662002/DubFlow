@@ -2,7 +2,7 @@ DUBFLOW_PR_V1
 Issue: #1042
 Lease-Owner: Claude/issue-1042-voice-keys
 Lease-Heartbeat: 2026-12-01T18:00:00Z
-Tested-Base-SHA: 8c073f09c1897813ab3540fdf7c23c18cb6f5d34
+Tested-Base-SHA: be22147f42b929e19bf646bb54600d58d60c099f
 Conflict-Domains: desktop-host-keys, tts-cloud-voices, desktop-voice-settings
 Expected-Paths:
 - .claims/issue-1042-voice-keys.md
