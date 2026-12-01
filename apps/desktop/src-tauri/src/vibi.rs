@@ -48,14 +48,44 @@ fn key_env(service: &str) -> &'static str {
     if service == "elevenlabs" { ELEVENLABS_KEY_ENV } else { KEY_ENV }
 }
 
-/// The saved key of `service`, with its variable, or a plain message pointing at Cài đặt.
+/// The saved keys of `service`, one per line in their order (the engine uses them in turn, Issue #1042), with their
+/// variable, or a plain message pointing at Cài đặt.
 pub(crate) fn saved_key(service: &'static str) -> Result<Secret, String> {
-    let key = ai_keys::job_key(service)?.filter(|key| !key.trim().is_empty()).ok_or_else(|| if service == "elevenlabs" {
-        fail("Chưa có khóa ElevenLabs; hãy dán khóa trong Cài đặt › Giọng đọc")
-    } else {
-        fail("Chưa có khóa Vibi.pro; hãy dán khóa trong Cài đặt › Giọng đọc Vibi.pro")
-    })?;
-    Ok((key_env(service), key))
+    let keys = ai_keys::job_voice_keys(service)?;
+    if keys.is_empty() {
+        return Err(if service == "elevenlabs" {
+            fail("Chưa có khóa ElevenLabs; hãy dán khóa trong Cài đặt › Giọng đọc")
+        } else {
+            fail("Chưa có khóa Vibi.pro; hãy dán khóa trong Cài đặt › Giọng đọc Vibi.pro")
+        });
+    }
+    Ok((key_env(service), joined_keys(&keys)))
+}
+
+/// Keys as the engine reads them from one variable: one per line.
+fn joined_keys(keys: &[String]) -> String {
+    keys.iter().map(|key| key.trim()).filter(|key| !key.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// Each saved key's account and credits left, checked with its service (Cài đặt › Giọng đọc checks them on opening):
+/// `[{index, masked, ok, credit_balance, …}]`, in the order the keys are used. No key leaves the host.
+#[tauri::command]
+pub async fn voice_keys_check(service: String) -> Result<Value, String> {
+    let service = service_of(&json!({"service": service})).ok_or_else(|| fail("Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs"))?;
+    let keys = ai_keys::job_voice_keys(service)?;
+    if keys.is_empty() {
+        return Ok(json!([]));
+    }
+    let masked: Vec<String> = keys.iter().map(|key| ai_keys::masked(key)).collect();
+    let answer = engine(json!({"action": "keys", "service": service}), Some((key_env(service), joined_keys(&keys)))).await?;
+    let mut results = answer.get("keys").and_then(Value::as_array).cloned().unwrap_or_default();
+    for result in &mut results {
+        let index = result.get("index").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
+        if let (Some(object), Some(text)) = (result.as_object_mut(), masked.get(index)) {
+            object.insert("masked".to_owned(), json!(text));
+        }
+    }
+    Ok(Value::Array(results))
 }
 
 /// A voice's settings as the engine validates them, checked for shape and size here, and its service.
@@ -212,6 +242,12 @@ mod tests {
         assert!(checked_settings(&json!({"provider": "elevenlabs"})).is_err());
         assert!(checked_settings(&json!({"provider": "elevenlabs", "voice_id": "a", "pad": "x".repeat(5000)})).is_err());
         assert!(checked_settings(&json!("elevenlabs")).is_err());
+    }
+
+    #[test]
+    fn several_keys_reach_the_engine_one_per_line() {
+        assert_eq!(joined_keys(&[" sk_a ".to_owned(), String::new(), "sk_b".to_owned()]), "sk_a\nsk_b");
+        assert_eq!(joined_keys(&["sk_a".to_owned()]), "sk_a");
     }
 
     #[test]

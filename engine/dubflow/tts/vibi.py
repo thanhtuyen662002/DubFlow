@@ -433,14 +433,84 @@ def _minimax_clone(item: Mapping[str, Any]) -> dict[str, Any]:
             "image_url": _https(item.get("cover_url")), "tags": ["Nhân bản"], "popularity": None}
 
 
-def client_for(service: str, key: str, **options: Any) -> Any:
-    """The client of ``service``: ``VibiClient`` or ``ElevenLabsClient`` (the same calls)."""
+def split_keys(key: str | None) -> list[str]:
+    """The keys in one variable or argument: one per line (Issue #1042), blanks dropped."""
+    return [line.strip() for line in str(key or "").splitlines() if line.strip()]
+
+
+def _single(service: str, key: str, **options: Any) -> Any:
     if service == "elevenlabs":
         from .elevenlabs import ElevenLabsClient
         return ElevenLabsClient(key, **options)
     if service != "vibi":
         raise VibiError("SETTINGS_INVALID", "Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs")
     return VibiClient(key, **options)
+
+
+def client_for(service: str, key: str, **options: Any) -> Any:
+    """The client of ``service``: ``VibiClient`` or ``ElevenLabsClient`` (the same calls); several keys, one per line,
+    make a ``RotatingClient`` that uses them in turn."""
+    keys = split_keys(key)
+    if len(keys) > 1:
+        return RotatingClient([_single(service, each, **options) for each in keys])
+    return _single(service, keys[0] if keys else "", **options)
+
+
+# A key that runs out of credit, is refused, lacks a permission or keeps hitting the rate limit hands the call to the
+# next; any other refusal (a bad request, a missing voice) would be the same with every key.
+ROTATE = frozenset({"NO_CREDITS", "KEY_INVALID", "KEY_MISSING", "RATE_LIMITED", "FORBIDDEN", "PLAN"})
+
+
+class RotatingClient:
+    """Several keys of one service, used in order (Issue #1042): the user rotates keys instead of keeping one. A call
+    goes to the current key; when that key cannot serve it (``ROTATE``), the next one takes it and stays current."""
+
+    def __init__(self, clients: Sequence[Any]) -> None:
+        if not clients:
+            raise VibiError("KEY_MISSING", "Chưa có khóa nào")
+        self.clients = list(clients)
+        self.current = 0
+
+    def _call(self, name: str, *args: Any, **kwargs: Any) -> Any:
+        last: VibiError | None = None
+        for _ in range(len(self.clients)):
+            try:
+                return getattr(self.clients[self.current], name)(*args, **kwargs)
+            except VibiError as error:
+                if error.code not in ROTATE:
+                    raise
+                last = error
+                self.current = (self.current + 1) % len(self.clients)
+        assert last is not None
+        raise VibiError(last.code, f"Cả {len(self.clients)} khóa đều không dùng được: {last.message}", retryable=last.retryable)
+
+    def speak(self, settings: "VoiceSettings", text: str, *, cancelled: Callable[[], bool] | None = None) -> bytes:
+        return self._call("speak", settings, text, cancelled=cancelled)
+
+    def models(self, provider: str) -> list[dict[str, Any]]:
+        return self._call("models", provider)
+
+    def voices(self, provider: str, source: str, **filters: Any) -> dict[str, Any]:
+        return self._call("voices", provider, source, **filters)
+
+    def download(self, url: str) -> bytes:
+        return self._call("download", url)
+
+    def add_voice(self, owner_id: str, voice_id: str, name: str) -> str:
+        return self._call("add_voice", owner_id, voice_id, name)
+
+    def me(self) -> dict[str, Any]:
+        """The accounts together: the credits left on every key that answers (a dubbing job checks that before it starts)."""
+        found, errors = [], []
+        for client in self.clients:
+            try:
+                found.append(client.me())
+            except VibiError as error:
+                errors.append(error)
+        if not found:
+            raise errors[0]
+        balances = [item["credit_balance"] for item in found if isinstance(item.get("credit_balance"), (int, float))]
+        return {**found[0], "credit_balance": sum(balances) if balances else None, "keys": len(self.clients), "usable": len(found)}
 
 
 def take_keys(environ: Any = None) -> dict[str, str]:
@@ -620,8 +690,26 @@ def request_service(request: Mapping[str, Any]) -> str:
     return service
 
 
-def handle(request: Mapping[str, Any], key: str, *, client: Any = None, ffmpeg: Path | str | None = None) -> dict[str, Any]:
+def check_keys(service: str, key: str, factory: Callable[[str, str], Any] | None = None) -> list[dict[str, Any]]:
+    """Each key's account and credits left, in order (Cài đặt › Giọng đọc, Issue #1042). No key is in the answer."""
+    make = factory or _single
+    results = []
+    for index, single in enumerate(split_keys(key)):
+        try:
+            info = make(service, single).me()
+        except VibiError as error:
+            results.append({"index": index, "ok": False, "code": error.code, "message": error.message})
+            continue
+        results.append({"index": index, "ok": True, **{name: info.get(name) for name in ("credit_balance", "email", "name", "limit", "resets_at")
+                                                       if info.get(name) not in (None, "")}})
+    return results
+
+
+def handle(request: Mapping[str, Any], key: str, *, client: Any = None, ffmpeg: Path | str | None = None,
+           factory: Callable[[str, str], Any] | None = None) -> dict[str, Any]:
     action = request.get("action")
+    if action == "keys":
+        return {"ok": True, "keys": check_keys(request_service(request), key, factory)}
     if action == "presets":
         from .elevenlabs import KEY_PAGE as ELEVENLABS_KEY_PAGE
         return {"ok": True, "presets": {"mega_projects": MEGA_PROJECTS}, "models": FALLBACK_MODELS, "key_page": KEY_PAGE,

@@ -2585,6 +2585,14 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .vibi-uses { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
 .vibi-key-card { margin-top: 4px; }
 .vibi-key-card + .vibi-key-card { margin-top: 12px; }
+.vibi-key-list { list-style: none; margin: 8px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.vibi-key-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.vibi-key-row strong { font-variant-numeric: tabular-nums; font-size: 13px; }
+.vibi-key-state { font-size: 12.5px; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vibi-key-state.ok { color: var(--ok, #3fb67a); }
+.vibi-key-state.low { color: var(--warn, #d9a441); }
+.vibi-key-state.bad { color: var(--danger, #e05d5d); }
+.vibi-key-actions { display: flex; gap: 10px; }
 @media (max-width: 860px) {
   .vibi-body { grid-template-columns: 1fr; overflow: auto; }
   .vibi-browser { border-right: 0; border-bottom: 1px solid var(--line); min-height: 420px; }

@@ -138,12 +138,125 @@ fn set_in(closed: bool, into: &Store, provider: &str, key: &str) -> Result<Strin
     Ok(masked(&key))
 }
 
-/// Removes a key; refused while keys are closed to this run, before the store is touched.
+/// Removes a key; refused while keys are closed to this run, before the store is touched. A voice service's first key
+/// is taken out of its list, so the keys after it move up (Issue #1042).
 fn delete_in(closed: bool, from: &Store, provider: &str) -> Result<(), String> {
     if closed {
         return Err(fail(CLOSED));
     }
+    if VOICE_PROVIDERS.contains(&provider) && !voice_keys_in(false, from, provider)?.is_empty() {
+        return voice_key_remove_in(false, from, provider, 0).map(|_| ());
+    }
     (from.delete)(&target(provider)?)
+}
+
+// ---------- Several keys per voice service (Issue #1042) ----------
+
+/// A voice service keeps up to this many keys, used in order: when one runs out of credit, is refused or keeps
+/// hitting the rate limit, the engine goes on with the next.
+pub(crate) const MAX_VOICE_KEYS: usize = 10;
+
+/// Where the key in `slot` (from 1) is kept: the first where a single key always was, the others after it.
+fn slot_target(provider: &str, slot: usize) -> Result<String, String> {
+    if !VOICE_PROVIDERS.contains(&provider) {
+        return Err(fail("Dịch vụ giọng không hợp lệ"));
+    }
+    Ok(if slot <= 1 { format!("DubFlow/ai-key/{provider}") } else { format!("DubFlow/ai-key/{provider}/{slot}") })
+}
+
+/// A voice service's keys in order (none while keys are closed): slots from 1 until the first empty one.
+fn voice_keys_in(closed: bool, from: &Store, provider: &str) -> Result<Vec<String>, String> {
+    let mut keys = Vec::new();
+    for slot in 1..=MAX_VOICE_KEYS {
+        match saved_in(closed, from, &slot_target(provider, slot)?)? {
+            Some(key) if !key.trim().is_empty() => keys.push(key),
+            _ => break,
+        }
+    }
+    Ok(keys)
+}
+
+/// Writes `keys` to slots 1.. and empties the slots after them, up to the `before` there were.
+fn write_voice_keys(into: &Store, provider: &str, keys: &[String], before: usize) -> Result<(), String> {
+    for (index, key) in keys.iter().enumerate() {
+        (into.write)(&slot_target(provider, index + 1)?, key)?;
+    }
+    for slot in keys.len() + 1..=before {
+        (into.delete)(&slot_target(provider, slot)?)?;
+    }
+    Ok(())
+}
+
+fn voice_key_add_in(closed: bool, store: &Store, provider: &str, key: &str) -> Result<Vec<String>, String> {
+    let key = checked_key(key)?;
+    if closed {
+        return Err(fail(CLOSED));
+    }
+    let mut keys = voice_keys_in(false, store, provider)?;
+    if keys.iter().any(|saved| saved == &key) {
+        return Err(fail("Khóa này đã có trong danh sách"));
+    }
+    if keys.len() >= MAX_VOICE_KEYS {
+        return Err(fail(format!("Tối đa {MAX_VOICE_KEYS} khóa cho mỗi dịch vụ")));
+    }
+    keys.push(key);
+    (store.write)(&slot_target(provider, keys.len())?, &keys[keys.len() - 1])?;
+    Ok(keys.iter().map(|key| masked(key)).collect())
+}
+
+fn voice_key_remove_in(closed: bool, store: &Store, provider: &str, index: usize) -> Result<Vec<String>, String> {
+    if closed {
+        return Err(fail(CLOSED));
+    }
+    let mut keys = voice_keys_in(false, store, provider)?;
+    if index >= keys.len() {
+        return Err(fail("Không có khóa này trong danh sách"));
+    }
+    let before = keys.len();
+    keys.remove(index);
+    write_voice_keys(store, provider, &keys, before)?;
+    Ok(keys.iter().map(|key| masked(key)).collect())
+}
+
+/// The key at `index` moves to the front: used first from then on.
+fn voice_key_promote_in(closed: bool, store: &Store, provider: &str, index: usize) -> Result<Vec<String>, String> {
+    if closed {
+        return Err(fail(CLOSED));
+    }
+    let mut keys = voice_keys_in(false, store, provider)?;
+    if index >= keys.len() {
+        return Err(fail("Không có khóa này trong danh sách"));
+    }
+    let key = keys.remove(index);
+    keys.insert(0, key);
+    write_voice_keys(store, provider, &keys, keys.len())?;
+    Ok(keys.iter().map(|key| masked(key)).collect())
+}
+
+/// A voice service's keys for a job or the engine's calls, in order.
+pub(crate) fn job_voice_keys(provider: &str) -> Result<Vec<String>, String> {
+    voice_keys_in(keys_closed(), &WINDOWS, provider)
+}
+
+/// The voice service's keys, masked to their last four characters, in the order they are used.
+#[tauri::command]
+pub fn voice_keys(provider: String) -> Result<Vec<String>, String> {
+    Ok(voice_keys_in(keys_closed(), &WINDOWS, &provider)?.iter().map(|key| masked(key)).collect())
+}
+
+#[tauri::command]
+pub fn voice_key_add(provider: String, key: String) -> Result<Vec<String>, String> {
+    voice_key_add_in(keys_closed(), &WINDOWS, &provider, &key)
+}
+
+#[tauri::command]
+pub fn voice_key_remove(provider: String, index: usize) -> Result<Vec<String>, String> {
+    voice_key_remove_in(keys_closed(), &WINDOWS, &provider, index)
+}
+
+#[tauri::command]
+pub fn voice_key_promote(provider: String, index: usize) -> Result<Vec<String>, String> {
+    voice_key_promote_in(keys_closed(), &WINDOWS, &provider, index)
 }
 
 fn target(provider: &str) -> Result<String, String> {
@@ -163,7 +276,7 @@ fn checked_key(key: &str) -> Result<String, String> {
 }
 
 /// The last four characters, for "Đã lưu (…abcd)".
-fn masked(key: &str) -> String {
+pub(crate) fn masked(key: &str) -> String {
     let tail: String = key.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
     format!("…{tail}")
 }
@@ -404,6 +517,58 @@ mod tests {
             Ok(())
         },
     };
+
+    // A stand-in that keeps what is written (per test thread), for the lists of voice keys.
+    thread_local! {
+        static KEPT: std::cell::RefCell<std::collections::BTreeMap<String, String>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    }
+
+    const KEEPING: Store = Store {
+        read: |target| Ok(KEPT.with(|kept| kept.borrow().get(target).cloned())),
+        write: |target, key| {
+            KEPT.with(|kept| kept.borrow_mut().insert(target.to_owned(), key.to_owned()));
+            Ok(())
+        },
+        delete: |target| {
+            KEPT.with(|kept| kept.borrow_mut().remove(target));
+            Ok(())
+        },
+    };
+
+    fn kept() -> Vec<(String, String)> {
+        KEPT.with(|kept| kept.borrow().iter().map(|(target, key)| (target.clone(), key.clone())).collect())
+    }
+
+    #[test]
+    fn a_voice_service_keeps_several_keys_in_order() {
+        // #1042: the first key stays where a single key always was; the list stays without gaps.
+        let names = |keys: Vec<String>| keys;
+        assert_eq!(names(voice_key_add_in(false, &KEEPING, "vibi", "stand-in-key-not-real-0001").unwrap()), ["…0001"]);
+        voice_key_add_in(false, &KEEPING, "vibi", "stand-in-key-not-real-0002").unwrap();
+        assert_eq!(voice_key_add_in(false, &KEEPING, "vibi", " stand-in-key-not-real-0003 ").unwrap(), ["…0001", "…0002", "…0003"]);
+        assert!(voice_key_add_in(false, &KEEPING, "vibi", "stand-in-key-not-real-0002").unwrap_err().contains("đã có"));
+        assert_eq!(kept().iter().map(|(target, _)| target.as_str()).collect::<Vec<_>>(),
+                   ["DubFlow/ai-key/vibi", "DubFlow/ai-key/vibi/2", "DubFlow/ai-key/vibi/3"]);
+        assert_eq!(voice_keys_in(false, &KEEPING, "vibi").unwrap().len(), 3);
+        assert!(voice_keys_in(false, &KEEPING, "elevenlabs").unwrap().is_empty(), "each service its own list");
+        assert_eq!(voice_key_promote_in(false, &KEEPING, "vibi", 2).unwrap(), ["…0003", "…0001", "…0002"]);
+        assert_eq!(voice_key_remove_in(false, &KEEPING, "vibi", 1).unwrap(), ["…0003", "…0002"]);
+        assert_eq!(kept().len(), 2, "no slot is left behind");
+        // The old single-key delete takes out the first and moves the others up.
+        delete_in(false, &KEEPING, "vibi").unwrap();
+        assert_eq!(voice_keys_in(false, &KEEPING, "vibi").unwrap(), ["stand-in-key-not-real-0002"]);
+        assert!(voice_key_remove_in(false, &KEEPING, "vibi", 5).is_err());
+        assert!(slot_target("claude", 1).is_err(), "AI chat keys stay single");
+        for index in 0..MAX_VOICE_KEYS - 1 {
+            voice_key_add_in(false, &KEEPING, "vibi", &format!("stand-in-key-not-real-1{index:03}")).unwrap();
+        }
+        assert!(voice_key_add_in(false, &KEEPING, "vibi", "stand-in-key-not-real-9999").unwrap_err().contains("Tối đa"));
+        // Closed: nothing is read, added or removed.
+        assert!(voice_keys_in(true, &KEEPING, "vibi").unwrap().is_empty());
+        assert!(voice_key_add_in(true, &KEEPING, "vibi", "stand-in-key-not-real-0005").unwrap_err().contains(NO_SAVED_KEYS_ENV));
+        assert!(voice_key_remove_in(true, &KEEPING, "vibi", 0).unwrap_err().contains(NO_SAVED_KEYS_ENV));
+        assert!(voice_key_promote_in(true, &KEEPING, "vibi", 1).unwrap_err().contains(NO_SAVED_KEYS_ENV));
+    }
 
     #[test]
     fn closed_keys_are_never_asked_for_saved_or_removed() {

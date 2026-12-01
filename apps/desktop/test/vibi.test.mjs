@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   MEGA_PROJECTS, MEGA_RANGES, SERVICE_SOURCES, defaultSettings, dubbingVoice, loadChoice, normalizeSettings, parseVoicePage, saveChoice,
   serviceOf, settingsAdvice, settingsFor, settingsSummary, sourceInfo, vietnameseAdvice, voiceTraits, withMegaProjects,
+  keyState, keysTotal, parseKeyChecks, promoteCheck,
 } from "../src/features/vibi/model.ts";
 
 // Oscar's Mega Projects recipe is the ElevenLabs default and sits inside its own ranges.
@@ -98,4 +99,26 @@ const worker = readFileSync(new URL("../../../engine/dubflow/worker/production_j
 assert.ok(engine.includes(`"elevenlabs": "DUBFLOW_ELEVENLABS_KEY"`));
 assert.ok(host.includes(`ELEVENLABS_KEY_ENV: &str = "DUBFLOW_ELEVENLABS_KEY"`));
 assert.ok(worker.includes(`ELEVENLABS_KEY_ENV = "DUBFLOW_ELEVENLABS_KEY"`));
+// Several keys per service (#1042): each row's state, the total, a reorder without a new check.
+const checks = parseKeyChecks([
+  { index: 0, masked: "…aaaa", ok: true, credit_balance: 40000, limit: 100000, resets_at: Date.UTC(2026, 11, 10) / 1000, email: "a@b.c" },
+  { index: 1, masked: "…bbbb", ok: false, code: "NO_CREDITS", message: "Tài khoản ElevenLabs đã hết credit" },
+  { index: 2, masked: "…cccc", ok: true, credit_balance: 5000, limit: 100000 },
+  { index: 3, ok: true, credit_balance: null }, { index: -1, ok: true }, { masked: "x" }, null,
+]);
+assert.equal(checks.length, 4, "malformed answers are dropped");
+assert.match(keyState(checks[0]).text, /^Còn 40\.000 \/ 100\.000 credit · làm mới \d\d\/12 · a@b\.c$/);
+assert.equal(keyState(checks[0]).tone, "ok");
+assert.deepEqual(keyState(checks[1]), { text: "Hết credit", tone: "bad" });
+assert.equal(keyState(checks[2]).tone, "low", "under 10 % of the plan");
+assert.equal(keyState(checks[3]).text, "Dùng được (không đọc được số dư)");
+assert.deepEqual(keyState(undefined), { text: "Đang kiểm tra…", tone: "wait" });
+assert.deepEqual(keyState({ index: 0, ok: true, credit_balance: 0 }), { text: "Hết credit", tone: "bad" });
+assert.equal(keyState({ index: 0, ok: false, code: "FORBIDDEN", message: "Khóa thiếu quyền" }).text, "Khóa thiếu quyền");
+assert.equal(keysTotal(checks), 45000);
+assert.equal(keysTotal([checks[1]]), null);
+assert.deepEqual(promoteCheck(checks, 2).map((check) => [check.index, check.masked]), [[0, "…cccc"], [1, "…aaaa"], [2, "…bbbb"], [3, undefined]]);
+const view = readFileSync(new URL("../src/features/vibi/view.ts", import.meta.url), "utf8");
+assert.ok(!view.includes('invoke("ai_key_set"'), "keys are added to the list, not written over the first");
+
 console.log("vibi tests passed");

@@ -806,6 +806,35 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
           && (!filters.gender || voice.gender === filters.gender.toLowerCase()));
       return { ok: true, voices: all, has_more: page < 2, total: minimax ? 312 : null } as T;
     }
+    // Several keys per voice service (#1042): the list, and a check with made-up balances.
+    case "voice_keys": return [...(previewVoiceKeys.get(String(args.provider)) ?? [])].map((key) => `…${key.slice(-4)}`) as T;
+    case "voice_key_add": {
+      const provider = String(args.provider), key = String(args.key).trim();
+      const keys = previewVoiceKeys.get(provider) ?? [];
+      if (key.length < 8) throw new Error("Khóa API không đúng dạng; hãy dán lại nguyên khóa");
+      if (keys.includes(key)) throw new Error("Khóa này đã có trong danh sách");
+      keys.push(key);
+      previewVoiceKeys.set(provider, keys);
+      previewKeys.set(provider, keys[0]);
+      return keys.map((each) => `…${each.slice(-4)}`) as T;
+    }
+    case "voice_key_remove":
+    case "voice_key_promote": {
+      const provider = String(args.provider), index = Number(args.index);
+      const keys = previewVoiceKeys.get(provider) ?? [];
+      const [taken] = keys.splice(index, 1);
+      if (command === "voice_key_promote" && taken) keys.unshift(taken);
+      previewVoiceKeys.set(provider, keys);
+      if (keys[0]) previewKeys.set(provider, keys[0]); else previewKeys.delete(provider);
+      return keys.map((each) => `…${each.slice(-4)}`) as T;
+    }
+    case "voice_keys_check": {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const keys = previewVoiceKeys.get(String(args.service)) ?? [];
+      return keys.map((key, index) => key.includes("bad") ? { index, masked: `…${key.slice(-4)}`, ok: false, code: "KEY_INVALID", message: "Khóa sai" }
+        : { index, masked: `…${key.slice(-4)}`, ok: true, credit_balance: key.includes("empty") ? 0 : 40000 - index * 12500, limit: 100000,
+          resets_at: Math.floor(Date.now() / 1000) + 9 * 86400 }) as T;
+    }
     case "vibi_preview":
     case "vibi_sample": await new Promise((resolve) => setTimeout(resolve, 600)); return "C:\\Users\\preview\\AppData\\Local\\DubFlow\\vibi-samples\\sample.mp3" as T;
     case "release_info": return { version: "0.1.0", channel: "preview", backend: "mock" } as T;
@@ -1130,6 +1159,8 @@ function previewCollected(platform: string): unknown {
 
 /** Stand-in for Windows Credential Manager. */
 const previewKeys = new Map<string, string>();
+/** Several voice keys per service in the preview (#1042); the first is also the service's key above. */
+const previewVoiceKeys = new Map<string, string[]>();
 /** Product runs: one video every 3 s (1.5 s when the narration is reused), cancellable. */
 type PreviewProductRun = { started: number; cancelled: number; count: number; reused: boolean; name: string; durationMs: number; variants: string[] };
 const PREVIEW_PRODUCT_RUN = "D:\\Videos\\DubFlow Output\\Ban hang - Nồi chiên không dầu 5L\\run-0a1b2c3d4e5f";
