@@ -45,19 +45,27 @@ encoder's own `-pix_fmt` and callers must not add another one after it.
   QSV ICQ 16 (`-global_quality 16 -preset veryslow`), NVENC constant quality
   18 capped at 40 Mb/s, every other encoder 20 Mb/s.
 
-Measured on a 16 s 1080p30 shot of water shimmer and foliage (SSIM against
-the lossless picture, the shipped FFmpeg on an i7-12700H with Iris Xe):
+Measured on a 16 s 1080p30 shot of water shimmer and foliage (481 frames, SSIM
+against the lossless picture with frames paired by index, the shipped FFmpeg
+on an i7-12700H with Iris Xe):
 
 | Encoder and options | Profile | Mb/s | SSIM | Speed |
 | --- | --- | --- | --- | --- |
-| `h264_mf -b:v 8M` (up to 1.2.12) | Constrained Baseline | 10.2 | 0.904 | 3.5× |
-| `h264_mf -b:v 20M` | Constrained Baseline | 17.1 | 0.923 | 4.4× |
-| `libopenh264 -b:v 20M -profile:v high` | High | 17.6 | 0.953 | 1.1× |
-| `h264_mf -hw_encoding 1 -b:v 20M -profile:v 100` | High | 20.3 | 0.956 | 3.4× |
-| `h264_qsv -b:v 20M -maxrate 30M -preset veryslow` | High | 19.7 | 0.956 | 3.8× |
-| `h264_qsv -global_quality 16 -preset veryslow` (the film) | High | 20.3 | 0.957 | 3.4× |
+| `h264_mf -b:v 8M` (up to 1.2.12) | Constrained Baseline | 10.2 | 0.923 | 3.5× |
+| `h264_mf -b:v 20M` | Constrained Baseline | 17.1 | 0.946 | 4.4× |
+| `libopenh264 -b:v 20M -profile:v high` | High | 17.6 | 0.985 | 1.1× |
+| `h264_mf -hw_encoding 1 -b:v 20M -profile:v 100` | High | 20.3 | 0.990 | 3.4× |
+| `h264_qsv -b:v 20M -maxrate 30M -preset veryslow` | High | 19.7 | 0.990 | 3.8× |
+| `h264_qsv -global_quality 16 -preset veryslow` (the film) | High | 20.3 | 0.992 | 3.4× |
 
-Speed is real time × n, decoding the lossless FFV1 reference included.
+Speed is real time × n, decoding the lossless FFV1 reference included. Pair
+frames by index when the reference is FFV1 in Matroska: its millisecond
+timestamps make FFmpeg's `ssim` pair some frames with their neighbour, which
+pulls every score down (0.904 and 0.957 for the first and last rows).
+
+Constant quality spends the bits where the picture needs them: on a 10 min
+documentary of mostly calm construction footage the film averages about
+8 Mb/s, while its most detailed slices get 23–32 Mb/s.
 
 The production worker supplies the probed video stream to audio extraction.
 `source-video-origin-pcm-v1` preserves input timestamps and aligns PCM zero

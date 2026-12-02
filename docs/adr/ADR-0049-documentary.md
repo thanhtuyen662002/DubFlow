@@ -196,7 +196,7 @@ The rough cut is rendered by the engine, like "Tổng hợp" and "Bán hàng", s
   - **Encoding:** H.264 on the best encoder that works on the machine, the CPU encoders as fallback (`media/README.md`).
     - Since #1075 (1.2.13) every slice is encoded at the film's quality (`encoders.film_args`): High profile, about 20 Mb/s (Quick Sync ICQ 16, NVENC CQ 18, 20 Mb/s on the others).
     - The slice encode is the film's only lossy video step: the join, the mux and the upload package's `00_video.mp4` copy the picture.
-    - Up to 1.2.12, a machine without NVIDIA encoded Constrained Baseline at 8 Mb/s in software, and the MCP render never probed the GPU at all. Water and foliage smeared (SSIM 0.904 against 0.957 now, on the shot that showed it).
+    - Up to 1.2.12, a machine without NVIDIA encoded Constrained Baseline at 8 Mb/s in software, and the MCP render never probed the GPU at all. Water and foliage smeared (SSIM 0.923 against 0.992 now, on the shot that showed it).
   - **Receipts:** each slice keeps one (source file, start, frames, filter graph), so a cancelled or repeated render only redoes what changed.
 - **Assembly.** The concat demuxer joins the files without re-encoding. The narration is muxed as AAC 192 kb/s and the result is published atomically as `documentary.mp4`. Rendering refuses a plan whose script or timeline hash no longer matches.
 - **Credits.** `source_credit.json` and `description.txt` are always written. The description holds the title, YouTube chapters from the timeline (the first at 0:00), the footage credits (creator, platform, link) and a synthetic-voice note. A 6 s "Footage" end card is added only when `burn_end_credits` is true.

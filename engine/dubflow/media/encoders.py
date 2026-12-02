@@ -37,8 +37,8 @@ ENV = "DUBFLOW_ACCELERATOR"
 # The documentary film is the file uploaded to YouTube: about 20 Mb/s on textured 1080p30 footage, High profile.
 # QSV and NVENC encode at a constant quality (they spend the bits where the picture needs them), the others at this
 # average bitrate. Measured on a 16 s 1080p30 shot of water and foliage (SSIM against the lossless picture):
-# Media Foundation software at 8 Mb/s 0.904; QSV ICQ 16 0.957 at 20.3 Mb/s; Media Foundation hardware at 20 Mb/s
-# 0.956; OpenH264 High at 20 Mb/s 0.953.
+# Media Foundation software at 8 Mb/s 0.923; QSV ICQ 16 0.992 at 20.3 Mb/s; Media Foundation hardware at 20 Mb/s
+# 0.990; OpenH264 High at 20 Mb/s 0.985 (media/README.md).
 FILM_BITRATE = 20_000_000
 FILM_QSV_QUALITY = 16
 FILM_NVENC_QUALITY = 18
