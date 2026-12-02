@@ -1577,10 +1577,11 @@ def _whisper_language(requested: str) -> str | None:
 
 
 def _render_device(media: Any) -> str:
-    """The progress suffix naming the GPU when the render starts on NVENC; empty for the CPU encoders."""
+    """The progress suffix naming the GPU when the render starts on a GPU encoder; empty for the CPU encoders."""
     chain = getattr(media, "video_encoders", None)
     chosen = chain() if callable(chain) else ()
-    return " bằng GPU NVIDIA" if isinstance(chosen, tuple) and chosen[:1] == (encoders.NVENC,) else ""
+    first = chosen[0] if isinstance(chosen, tuple) and chosen else None
+    return f" bằng {encoders.label(first)}" if first in encoders.HARDWARE_ENCODERS else ""
 
 
 def _render_reporter(emitter: Any, detail: str, probe: MediaProbeResult) -> Any:

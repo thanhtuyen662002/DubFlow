@@ -25,7 +25,6 @@ from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError
 
 WIDTH, HEIGHT, FPS = 1920, 1080, 30
-BITRATE = "8M"
 
 FrameSource = Callable[[], Iterator["np.ndarray"]]
 
@@ -120,8 +119,8 @@ def encode_argv(ffmpeg: Path, frames: int, encoder: str, output: Path, *, ass: S
     chain = "".join(f",subtitles={name}" for name in ass) + letterbox(bar)
     return [str(ffmpeg), "-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
             "-s", f"{size[0]}x{size[1]}", "-r", str(FPS), "-i", "-", "-vf", f"{scale},format=rgb24{chain},fps={FPS},format=yuv420p,setsar=1",
-            "-frames:v", str(frames), "-an", *h264.rate_args(encoder, BITRATE), *resources.ffmpeg_thread_args(),
-            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "15360", "-movflags", "+faststart", "-f", "mp4", str(output)]
+            "-frames:v", str(frames), "-an", *h264.film_args(encoder), *resources.ffmpeg_thread_args(),
+            "-r", str(FPS), "-video_track_timescale", "15360", "-movflags", "+faststart", "-f", "mp4", str(output)]
 
 
 def pipe_runner(frames: FrameSource) -> Callable[[list[str], Path, Callable[[], bool]], None]:

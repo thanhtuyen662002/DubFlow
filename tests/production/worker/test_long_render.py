@@ -28,9 +28,13 @@ class LongRenderTests(unittest.TestCase):
         report(6_000_000)  # Within two seconds: dropped.
         self.assertEqual(emitter.events, [(0.87, "Đang render 50%")])
 
-    def test_progress_label_names_the_gpu_only_for_nvenc(self):
+    def test_progress_label_names_the_gpu_only_for_a_gpu_encoder(self):
         self.assertEqual(worker._render_device(SimpleNamespace(video_encoders=lambda: ("h264_nvenc", "h264_mf"))), " bằng GPU NVIDIA")
-        self.assertEqual(worker._render_device(SimpleNamespace(video_encoders=lambda: ("h264_mf",))), "")
+        self.assertEqual(worker._render_device(SimpleNamespace(video_encoders=lambda: ("h264_qsv", "h264_mf_hw", "libopenh264"))),
+                         " bằng GPU Intel")
+        self.assertEqual(worker._render_device(SimpleNamespace(video_encoders=lambda: ("h264_mf_hw", "libopenh264"))), " bằng GPU")
+        self.assertEqual(worker._render_device(SimpleNamespace(video_encoders=lambda: ("libopenh264", "h264_mf"))), "")
+        self.assertEqual(worker._render_device(SimpleNamespace(video_encoders=lambda: ())), "")
         self.assertEqual(worker._render_device(object()), "")
 
 
