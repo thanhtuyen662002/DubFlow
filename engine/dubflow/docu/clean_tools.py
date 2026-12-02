@@ -6,7 +6,8 @@
 * ``verify``: every footage slice of the plan read that way, and (``fix``) re-planned around what was read;
 * ``check_film``: a rendered film checked frame by frame (``filmqa``);
 * ``save_render``: keep a render under its own name (``renders/<name>.mp4``), as the next render replaces documentary.mp4;
-* ``upload_package``: the YouTube folder of a render, refused while a source in it has no known creator.
+* ``upload_package``: the YouTube folder of a render; a source without a recorded creator is credited by its title,
+  platform and link and reported as a warning, never a refusal.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 from typing import Any, Callable, Sequence
+from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
 from . import clean, filmqa, overlays, roughcut, sheets, shots, textcheck, visual
@@ -237,32 +239,86 @@ def _stamp(seconds: float) -> str:
     return f"{s // 60}:{s % 60:02d}" if s < 3600 else f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
+_PLAN_SOURCE_ID = re.compile(r"src_[0-9]{2}")
+
+
 def _used_sources(plan: dict[str, Any]) -> list[str]:
+    """The sources the film's footage slices show, in order. A slice names a project source id (src_NN); any other
+    value is a damaged plan, refused before it can become part of a path."""
     order: list[str] = []
     for scene in plan.get("scenes", []):
         for piece in sorted(scene.get("slices", []), key=lambda item: float(item.get("at") or 0)):
             source_id = piece.get("source_id")
-            if source_id and not piece.get("kind") and source_id not in order:
+            if source_id is None or source_id == "" or piece.get("kind"):
+                continue
+            if type(source_id) is not str or not _PLAN_SOURCE_ID.fullmatch(source_id):
+                raise DocuError(f"Kế hoạch hình ảnh của bản dựng này hỏng: cảnh {str(scene.get('scene_id'))[:40]} dùng nguồn "
+                                f"{repr(source_id)[:60]}, không phải mã nguồn của dự án (src_01…). Dựng lại phim rồi tạo gói lại")
+            if source_id not in order:
                 order.append(source_id)
     return order
 
 
+def _platform(link: str) -> str:
+    """The site of a link, as set_source_credit names it (bilibili.com -> Bilibili)."""
+    host = (urlsplit(link).hostname or "").removeprefix("www.").removeprefix("m.")
+    known = {"youtu.be": "YouTube", "youtube.com": "YouTube", "bilibili.com": "Bilibili", "b23.tv": "Bilibili",
+             "skypixel.com": "SkyPixel"}
+    return known.get(host) or host.split(".")[0].capitalize()
+
+
+def footage_line(source: Any) -> str:
+    """One FOOTAGE line: the creator (platform) and link, or, when no creator is recorded, the source's own title,
+    platform and link. Never a placeholder name such as "Unknown"."""
+    credit = source.credit if isinstance(source.credit, dict) else {}
+    creator = str(credit.get("creator") or "").strip()
+    url = str(credit.get("url") or source.origin_url or "").strip()
+    site = str(credit.get("platform") or "").strip() or (_platform(url) if url else "")
+    if creator:
+        return f"• {creator} ({site or 'Web'})" + (f": {url}" if url else "")
+    title = " ".join(str(source.title or "").split())[:120]
+    head = f"{title} ({site})" if title and site else title or site
+    return "• " + ": ".join(part for part in (head, url) if part)
+
+
+def _former_source(run: Path, source_id: str) -> Any:
+    """A source the plan shows that the project no longer lists: its title from the source_context.json kept in the
+    project (no creator or link is recorded there). Only a file really inside this project's sources folder is read:
+    a link (symlink, junction) on the way that leads anywhere else is refused before reading."""
+    from types import SimpleNamespace
+    path = context_path(run, source_id)
+    try:
+        real = path.resolve(strict=True)
+        inside = work_dir(run).resolve(strict=True) / "sources" / source_id / path.name
+    except OSError:  # nothing kept for it
+        real = inside = None
+    if real is not None and os.path.normcase(real) != os.path.normcase(inside):
+        raise DocuError(f"Thư mục nguồn {source_id} trong .dubflow-work/sources là liên kết trỏ ra ngoài dự án nên không đọc. "
+                        "Bỏ liên kết đó (hoặc thêm lại nguồn bằng add_sources) rồi tạo gói lại")
+    found = _json(real) if real is not None else None
+    title = str(found.get("title") or "").strip() if isinstance(found, dict) else ""
+    return SimpleNamespace(id=source_id, title=title, credit=None, origin_url=None)
+
+
 def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     """``<project folder>/youtube_upload``: the film, titles, description (chapters, footage credits), tags, captions.
-    Refused while a source the film shows has no known creator (set_source_credit)."""
+    Always built: a source without a recorded creator is credited by its title, platform and link, and reported in
+    ``credit_missing`` (a warning; set_source_credit adds the name for the next package)."""
     film = _film(run, args.get("render"))
     saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
     plan = (saved or {}).get("plan") if isinstance(saved, dict) and isinstance(saved.get("plan"), dict) else _json(run / visual.PLAN)
     if not isinstance(plan, dict):
         raise DocuError("Dự án chưa có kế hoạch hình ảnh")
     spec = load_spec(spec_path(run))
-    by_id = {source.id: source for source in spec.sources}
+    by_id: dict[str, Any] = {source.id: source for source in spec.sources}
     used = _used_sources(plan)
-    missing = [source_id for source_id in used
-               if not str(((by_id[source_id].credit or {}) if source_id in by_id else {}).get("creator") or "").strip()]
-    if missing:
-        raise DocuError(f"Chưa rõ tác giả của {', '.join(missing)}: gọi set_source_credit cho từng nguồn (tên kênh/tác giả gốc) "
-                        "rồi tạo gói lại. Gói đăng không ghi nguồn 'Unknown'")
+    # The render may be older than a change of the project's sources: the film still shows such a source, so it is
+    # credited by the title the project kept and reported, never dropped.
+    gone = [source_id for source_id in used if source_id not in by_id]
+    for source_id in gone:
+        by_id[source_id] = _former_source(run, source_id)
+    missing = [source_id for source_id in used if source_id not in gone
+               and not str((by_id[source_id].credit or {}).get("creator") or "").strip()]
     titles = [str(item).strip() for item in args.get("titles") or [] if str(item).strip()]
     if not 1 <= len(titles) <= 2:
         raise DocuError("titles: 1 hoặc 2 tiêu đề (A/B)")
@@ -285,13 +341,13 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     for (a, _), (b, label) in zip(lines, lines[1:]):
         if b - a < 10:
             problems.append(f"chương {label} chỉ cách chương trước {b - a:.1f} s (YouTube cần ≥ 10 s)")
-    footage = []
-    for source_id in used:
-        source = by_id[source_id]
-        credit = source.credit or {}
-        url = str(credit.get("url") or source.origin_url or "").strip()
-        site = str(credit.get("platform") or "").strip() or "Web"
-        footage.append(f"• {str(credit['creator']).strip()} ({site})" + (f": {url}" if url else ""))
+    footage = [line for line in (footage_line(by_id[source_id]) for source_id in used) if line != "• "]
+    if gone:
+        problems.append(f"Phim có cảnh từ {', '.join(gone)} nhưng dự án không còn nguồn đó: FOOTAGE ghi tên video đã lưu "
+                        "(không có tác giả hay link). Thêm lại nguồn (add_sources) hoặc dựng lại phim rồi tạo gói lại")
+    if missing:
+        problems.append(f"Chưa ghi tác giả của {', '.join(missing)}: phần FOOTAGE ghi tên video, nền tảng và link của nguồn đó. "
+                        "Muốn ghi tên kênh thì gọi set_source_credit rồi tạo gói lại (không bắt buộc)")
     parts = [str(item).strip() for item in args.get("intro") or [] if str(item).strip()]
     parts.append("CHAPTERS\n" + "\n".join(f"{_stamp(at)} {label}" for at, label in lines))
     numbers = [str(item).strip() for item in args.get("key_numbers") or [] if str(item).strip()]
@@ -325,8 +381,14 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     except OSError:
         shutil.copy2(film, video)
     write_json(out / "credits.json", {"schema_version": 1, "film": str(film),
-                                      "sources": [{"source_id": source_id, "title": by_id[source_id].title,
-                                                   "credit": by_id[source_id].credit, "origin_url": by_id[source_id].origin_url}
+                                      "sources": [{"source_id": source_id, "title": by_id[source_id].title or None,
+                                                   "credit": by_id[source_id].credit, "origin_url": by_id[source_id].origin_url,
+                                                   **({"in_project": False} if source_id in gone else {})}
                                                   for source_id in used]})
-    return {"folder": str(out), "video": str(video), "sources_used": used, "description_chars": len(description),
-            "tags_chars": len(tags), "problems": problems}
+    result = {"folder": str(out), "video": str(video), "sources_used": used, "description_chars": len(description),
+              "tags_chars": len(tags), "problems": problems}
+    if missing:
+        result["credit_missing"] = missing
+    if gone:
+        result["sources_not_in_project"] = gone
+    return result
