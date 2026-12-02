@@ -271,6 +271,15 @@ def footage_line(source: Any) -> str:
     return "• " + ": ".join(part for part in (head, url) if part)
 
 
+def _former_source(run: Path, source_id: str) -> Any:
+    """A source the plan shows that the project no longer lists: its title from the source_context.json kept in the
+    project (no creator or link is recorded there)."""
+    from types import SimpleNamespace
+    found = _json(context_path(run, source_id))
+    title = str(found.get("title") or "").strip() if isinstance(found, dict) else ""
+    return SimpleNamespace(id=source_id, title=title, credit=None, origin_url=None)
+
+
 def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     """``<project folder>/youtube_upload``: the film, titles, description (chapters, footage credits), tags, captions.
     Always built: a source without a recorded creator is credited by its title, platform and link, and reported in
@@ -281,9 +290,15 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(plan, dict):
         raise DocuError("Dự án chưa có kế hoạch hình ảnh")
     spec = load_spec(spec_path(run))
-    by_id = {source.id: source for source in spec.sources}
-    used = [source_id for source_id in _used_sources(plan) if source_id in by_id]
-    missing = [source_id for source_id in used if not str((by_id[source_id].credit or {}).get("creator") or "").strip()]
+    by_id: dict[str, Any] = {source.id: source for source in spec.sources}
+    used = _used_sources(plan)
+    # The render may be older than a change of the project's sources: the film still shows such a source, so it is
+    # credited by the title the project kept and reported, never dropped.
+    gone = [source_id for source_id in used if source_id not in by_id]
+    for source_id in gone:
+        by_id[source_id] = _former_source(run, source_id)
+    missing = [source_id for source_id in used if source_id not in gone
+               and not str((by_id[source_id].credit or {}).get("creator") or "").strip()]
     titles = [str(item).strip() for item in args.get("titles") or [] if str(item).strip()]
     if not 1 <= len(titles) <= 2:
         raise DocuError("titles: 1 hoặc 2 tiêu đề (A/B)")
@@ -306,7 +321,10 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     for (a, _), (b, label) in zip(lines, lines[1:]):
         if b - a < 10:
             problems.append(f"chương {label} chỉ cách chương trước {b - a:.1f} s (YouTube cần ≥ 10 s)")
-    footage = [footage_line(by_id[source_id]) for source_id in used]
+    footage = [line for line in (footage_line(by_id[source_id]) for source_id in used) if line != "• "]
+    if gone:
+        problems.append(f"Phim có cảnh từ {', '.join(gone)} nhưng dự án không còn nguồn đó: FOOTAGE ghi tên video đã lưu "
+                        "(không có tác giả hay link). Thêm lại nguồn (add_sources) hoặc dựng lại phim rồi tạo gói lại")
     if missing:
         problems.append(f"Chưa ghi tác giả của {', '.join(missing)}: phần FOOTAGE ghi tên video, nền tảng và link của nguồn đó. "
                         "Muốn ghi tên kênh thì gọi set_source_credit rồi tạo gói lại (không bắt buộc)")
@@ -343,11 +361,14 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     except OSError:
         shutil.copy2(film, video)
     write_json(out / "credits.json", {"schema_version": 1, "film": str(film),
-                                      "sources": [{"source_id": source_id, "title": by_id[source_id].title,
-                                                   "credit": by_id[source_id].credit, "origin_url": by_id[source_id].origin_url}
+                                      "sources": [{"source_id": source_id, "title": by_id[source_id].title or None,
+                                                   "credit": by_id[source_id].credit, "origin_url": by_id[source_id].origin_url,
+                                                   **({"in_project": False} if source_id in gone else {})}
                                                   for source_id in used]})
     result = {"folder": str(out), "video": str(video), "sources_used": used, "description_chars": len(description),
               "tags_chars": len(tags), "problems": problems}
     if missing:
         result["credit_missing"] = missing
+    if gone:
+        result["sources_not_in_project"] = gone
     return result

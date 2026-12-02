@@ -66,7 +66,10 @@ That work also showed gaps in DubFlow itself:
      `create_project` and `add_sources` read that record, and `set_source_credit` sets the uploader by hand.
    - `export_upload_package` builds the YouTube folder. It never refuses over credits (owner, 2026-12-03, #1070): a source
      the film shows without a recorded creator is listed in FOOTAGE by its title, platform and link, with no name and
-     never a placeholder such as "Unknown", and the result returns it in `credit_missing` as a warning.
+     never a placeholder such as "Unknown", and the result returns it in `credit_missing` as a warning. A source the
+     render shows that the project no longer lists is never dropped: FOOTAGE lists it by the title kept in its
+     `source_context.json`, `credits.json` marks it `in_project: false`, and the result returns it in
+     `sources_not_in_project` with a warning to add the source back or re-render.
 
 ## Consequences
 

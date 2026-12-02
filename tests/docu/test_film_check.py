@@ -12,7 +12,7 @@ from unittest import mock
 import numpy as np
 
 from engine.dubflow.docu import clean_tools, filmqa, sheets, textcheck, visual
-from engine.dubflow.docu.project import DocuError, write_json
+from engine.dubflow.docu.project import DocuError, context_path, write_json
 from engine.dubflow.ocr import recognize
 
 from test_docu import make_run
@@ -218,6 +218,29 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result["sources_used"], ["src_01", "src_02"])
         with self.assertRaises(DocuError):
             clean_tools.upload_package(self.run, {**args, "titles": ["Narrated by an AI voice"]})
+
+    def test_a_source_the_film_shows_but_the_project_lost_is_still_credited(self):
+        # Lead review of #1071: a render can outlive a change of the project's sources; the film still shows that
+        # footage, so the package names it (by the title the project kept) and says so, never dropping it silently.
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        plan["scenes"][2]["slices"].append({"source_id": "src_07", "start": 0.0, "end": 1.0, "at": 14.0, "tier": 0})
+        plan["scenes"][2]["slices"].append({"source_id": "src_08", "start": 0.0, "end": 1.0, "at": 15.0, "tier": 0})
+        write_json(self.run / "visual_plan.json", plan)
+        write_json(context_path(self.run, "src_07"), {"schema_version": 1, "source_id": "src_07", "title": "Cầu cảng Đại Liên", "segments": []})
+        result = clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"]})
+        description = (Path(result["folder"]) / "02_description.txt").read_text(encoding="utf-8")
+        self.assertEqual(result["sources_used"], ["src_01", "src_02", "src_07", "src_08"])
+        self.assertEqual(result["sources_not_in_project"], ["src_07", "src_08"])
+        self.assertEqual(result["credit_missing"], ["src_02"])
+        self.assertTrue(any("src_07, src_08" in problem and "add_sources" in problem for problem in result["problems"]))
+        footage = description.split("FOOTAGE\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(footage[-1], "• Cầu cảng Đại Liên")
+        self.assertEqual(len(footage), 3, "src_08 left nothing to name it by: it is in credits.json and the warning")
+        for word in ("unknown", "not recorded", "n/a", "src_0"):
+            self.assertNotIn(word, description.casefold())
+        credits = json.loads((Path(result["folder"]) / "credits.json").read_text(encoding="utf-8"))["sources"]
+        self.assertEqual([(item["source_id"], item.get("in_project", True), item["title"]) for item in credits][2:],
+                         [("src_07", False, "Cầu cảng Đại Liên"), ("src_08", False, None)])
 
     def test_footage_line_without_a_creator(self):
         source = SimpleNamespace(title="在海上建一座机场有多难？", origin_url="https://www.bilibili.com/video/BV1rZAmzfEh2", credit=None)

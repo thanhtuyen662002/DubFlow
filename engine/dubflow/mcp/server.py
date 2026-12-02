@@ -251,7 +251,9 @@ TOOLS = [
     _tool("export_upload_package", "Build the YouTube upload folder (youtube_upload next to the run): 00_video.mp4, titles (A/B), "
           "description (intro paragraphs, chapters, key numbers, question, footage credits of the sources the film shows, "
           "hashtags), tags and English captions. Always built for any credits: a source without a recorded creator is listed by "
-          "its title, platform and link (no name) and returned in credit_missing as a warning. Refused only when the text names "
+          "its title, platform and link (no name) and returned in credit_missing as a warning; a source the render shows that "
+          "the project no longer lists is credited by its kept title and returned in sources_not_in_project. Refused only when "
+          "the text names "
           "voice or music generators.",
           {"project": _PROJECT, "render": {"type": "string"},
            "titles": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string", "maxLength": 100}},
