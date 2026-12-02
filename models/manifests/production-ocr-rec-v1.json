@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "profile_id": "dubflow-ppocrv4-rec-v1",
+  "distribution": "download-on-opt-in",
+  "license": "Apache-2.0",
+  "license_policy": "downloaded unchanged from the pinned upstream revision, see docs/licenses/ppocrv4-rec.md",
+  "upstream": {"repository": "https://huggingface.co/SWHL/RapidOCR", "file": "PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx", "original": "https://github.com/PaddlePaddle/PaddleOCR"},
+  "model_path": "ocr/ppocrv4-rec-v1/ch_PP-OCRv4_rec_infer.onnx",
+  "artifacts": [
+    {"id": "ppocrv4-rec", "path": "ocr/ppocrv4-rec-v1/ch_PP-OCRv4_rec_infer.onnx", "url": "https://huggingface.co/SWHL/RapidOCR/resolve/1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_rec_infer.onnx", "sha256": "48fc40f24f6d2a207a2b1091d3437eb3cc3eb6b676dc3ef9c37384005483683b", "size_bytes": 10857958}
+  ]
+}

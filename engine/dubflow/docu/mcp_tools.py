@@ -19,7 +19,7 @@ import stat
 import subprocess
 from typing import Any, Callable
 
-from . import capcut_draft, roughcut, visual
+from . import capcut_draft, clean, roughcut, visual
 from .project import DocuError, load_spec, script_path, spec_path, work_dir, write_json
 from .script import CHAPTERS
 
@@ -187,7 +187,8 @@ def inspect(run: Path) -> dict[str, Any]:
     render = _json(work_dir(run) / "render" / "status.json") or {}
     return {"project": str(run), "title": script.get("project_title") or spec.title, "framing": spec.cinematic_framing_preset,
             "narration_seconds": timeline.get("duration"),
-            "sources": [{"source_id": item["id"], "duration": item["duration"], "framing": item.get("framing")} for item in plan.get("sources", [])],
+            "sources": [{"source_id": item["id"], "duration": item["duration"], "framing": item.get("framing"),
+                         **_credit_state(spec, item["id"])} for item in plan.get("sources", [])],
             "plan_warnings": plan.get("warnings", []), "pacing": visual.load_pacing(run), "chapters": chapters,
             "rough_cut": str(run / roughcut.VIDEO) if (run / roughcut.VIDEO).is_file() else None,
             "render_state": render.get("state"), "capcut": _json(work_dir(run) / "capcut.json")}
@@ -200,7 +201,29 @@ def _slice_state(index: int, piece: dict[str, Any]) -> dict[str, Any]:
         state["graphic"] = piece["kind"]  # a satellite map or data slide drawn over this time, not the footage
     if piece.get("cover"):
         state["cover"] = piece["cover"]
+    if piece.get("crop"):
+        # Its own window of the source (ADR-0062): x, y, size of the source's 16:9 frame; never covered.
+        state["crop"] = clean.crop_json(piece["crop"])
     return state
+
+
+def _credit_state(spec: Any, source_id: str) -> dict[str, Any]:
+    """Who made a source, for the film's credits; ``credit_missing`` when nobody is recorded (ADR-0062)."""
+    source = next((item for item in spec.sources if item.id == source_id), None)
+    credit = source.credit if source is not None and isinstance(source.credit, dict) else {}
+    creator = str(credit.get("creator") or "").strip()
+    state: dict[str, Any] = {"creator": creator or None}
+    if not creator:
+        state["credit_missing"] = True
+    return state
+
+
+def _auto_crop(run: Path, plan: dict[str, Any], source_id: str, start: float, end: float, given: Any) -> list[float] | None:
+    """The crop a hand cut shows: the one given, or in the clean framing the text-free one the scan allows."""
+    crop = clean.checked_crop(given)
+    if crop is None and plan.get("cinematic_framing_preset") == "clean":
+        crop = visual.clean_crop(run, plan, source_id, start, end)
+    return crop
 
 
 def _plan(run: Path) -> dict[str, Any]:
@@ -263,6 +286,8 @@ def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
                     piece["cover"] = original["cover"]
             else:
                 piece.update({"source_id": cut.get("source_id"), "start": cut.get("start")})
+            if cut.get("crop") is not None:
+                piece["crop"] = clean.checked_crop(cut.get("crop"))
             pieces.append(piece)
             length = cut.get("length")
             if length is None:
@@ -272,8 +297,28 @@ def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
             else:
                 after = at + float(length)
         request.append({"scene_id": scene_id, "slices": pieces})
+    _fill_clean_crops(run, plan, request)
     saved = visual.edit_slices(run, {"scenes": request})
     return _cut_result(run, saved, [item["scene_id"] for item in request])
+
+
+def _fill_clean_crops(run: Path, plan: dict[str, Any], request: list[dict[str, Any]]) -> None:
+    """In the clean framing, a hand cut without its own crop gets the text-free one its stretch of the source allows."""
+    if plan.get("cinematic_framing_preset") != "clean":
+        return
+    for scene in request:
+        pieces = scene["slices"]
+        ends = [piece.get("at") for piece in pieces[1:]] + [next((item["end"] for item in plan["scenes"]
+                                                                if item["scene_id"] == scene["scene_id"]), None)]
+        for piece, end in zip(pieces, ends):
+            if piece.get("crop") is not None or piece.get("from") or not isinstance(piece.get("start"), (int, float)):
+                continue
+            if not isinstance(end, (int, float)) or not isinstance(piece.get("at"), (int, float)):
+                continue
+            length = float(end) - float(piece["at"])
+            found = visual.clean_crop(run, plan, str(piece.get("source_id")), float(piece["start"]), float(piece["start"]) + length)
+            if found is not None:
+                piece["crop"] = found
 
 
 def edit_timeline_cuts(run: Path, cuts: Any, until: Any = None) -> dict[str, Any]:
@@ -319,8 +364,11 @@ def edit_timeline_cuts(run: Path, cuts: Any, until: Any = None) -> dict[str, Any
             start = cut.get("start")
             if isinstance(start, bool) or not isinstance(start, (int, float)):
                 raise DocuError("Điểm bắt đầu trong video nguồn (start) không hợp lệ")
-            pieces.append({"at": at, "stop": stop, "source_id": cut.get("source_id"), "start": float(start) + (at - left),
-                           "from": None, "cover": cut.get("cover")})
+            piece = {"at": at, "stop": stop, "source_id": cut.get("source_id"), "start": float(start) + (at - left),
+                     "from": None, "cover": cut.get("cover")}
+            if cut.get("crop") is not None:
+                piece["crop"] = clean.checked_crop(cut.get("crop"))
+            pieces.append(piece)
         # A sliver a boundary left (shorter than a cut may be) goes to its neighbour in the scene.
         if len(pieces) > 1 and pieces[0]["stop"] - pieces[0]["at"] < visual.MIN_CUT:
             sliver = pieces.pop(0)
@@ -330,6 +378,7 @@ def edit_timeline_cuts(run: Path, cuts: Any, until: Any = None) -> dict[str, Any
             pieces.pop()
         request.append({"scene_id": scene["scene_id"], "slices": [{key: round(value, 3) if isinstance(value, float) else value
                                                                    for key, value in piece.items() if key != "stop"} for piece in pieces]})
+    _fill_clean_crops(run, plan, request)
     saved = visual.edit_slices(run, {"scenes": request})
     return _cut_result(run, saved, [item["scene_id"] for item in request])
 
@@ -354,8 +403,9 @@ def set_source_cover(run: Path, source_id: Any, band: Any, logos: Any) -> dict[s
     return {**result, "note": "Dựng lại bản nháp (render_rough_cut) để thấy vùng che mới; lập lại kế hoạch vẫn giữ nó"}
 
 
-def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, start: float) -> dict[str, Any]:
-    """Point one planned slice at other footage, keeping its length (the narration sets it)."""
+def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, start: float, crop: Any = None) -> dict[str, Any]:
+    """Point one planned slice at other footage, keeping its length (the narration sets it); ``crop`` shows its own
+    window of the source (in the clean framing one is found when it is left out)."""
     plan_path = run / "visual_plan.json"
     plan = _json(plan_path)
     if not plan:
@@ -370,14 +420,17 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     length = float(piece["end"]) - float(piece["start"])
     if not isinstance(start, (int, float)) or start < 0 or start + length > float(source["duration"]) + 1e-3:
         raise DocuError(f"Đoạn {start}–{start + length:.3f} s nằm ngoài video {source_id} ({source['duration']} s)")
+    chosen = _auto_crop(run, plan, source_id, float(start), float(start) + length, crop)
     piece.update({"source_id": source_id, "start": round(float(start), 3), "end": round(float(start) + length, 3), "tier": -1})
     # Hand-picked footage is framed as planned, not as a repeat, and replaces a generated picture (map, data slide) too.
-    for key in ("reused", "variation", "kind", "ref", "crossed"):
+    for key in ("reused", "variation", "kind", "ref", "crossed", "crop"):
         piece.pop(key, None)
+    if chosen is not None:
+        piece["crop"] = chosen
     _publish(plan_path, plan)
     # Remembered, so a new plan (pacing, framing, a fresh scan) keeps the choice.
     work_dir(run).joinpath(visual.OVERRIDES + ".partial").unlink(missing_ok=True)
-    visual.save_override(run, plan.get("script_sha256"), scene_id, slice_index, source_id, float(start))
+    visual.save_override(run, plan.get("script_sha256"), scene_id, slice_index, source_id, float(start), chosen)
     return {"scene_id": scene_id, "slice": piece, "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi; "
             "lập lại kế hoạch vẫn giữ lựa chọn này"}
 

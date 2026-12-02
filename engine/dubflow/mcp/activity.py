@@ -55,9 +55,18 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "adjust_pacing_and_transitions": lambda: "Đổi nhịp cắt và lập lại kế hoạch",
         "set_framing": lambda: f"Đổi khung hình: {arg('preset', 20)}",
         "set_render_options": lambda: "Đổi thẻ số liệu, phụ đề hoặc nhạc nền của bản nháp",
-        "render_rough_cut": lambda: "Dựng bản nháp",
+        "render_rough_cut": lambda: "Dựng bản nháp" + (f" và lưu thành “{arg('save_as', 60)}”" if args.get("save_as") else ""),
         "sync_to_capcut_draft": lambda: "Xuất sang CapCut",
         "get_frame": lambda: f"Xem khung hình ở {arg('time', 10)} s" + (f" của {arg('source_id', 10)}" if args.get("source_id") else ""),
+        # ADR-0062: clean picture, the film check, sources and credits.
+        "add_sources": lambda: f"Thêm {len(args.get('sources') or [])} nguồn vào dự án",
+        "set_source_credit": lambda: f"Ghi tác giả {arg('creator', 60)} cho {arg('source_id', 10)}",
+        "find_clean_windows": lambda: f"Tìm đoạn sạch chữ của {arg('source_id', 10)}",
+        "check_clean_window": lambda: f"Đọc chữ trong khung {arg('source_id', 10)} {arg('start', 10)}-{arg('end', 10)} s",
+        "verify_clean_plan": lambda: "Đọc chữ mọi lát cắt" + (" và sửa kế hoạch" if args.get("fix", True) else ""),
+        "check_film": lambda: f"Kiểm tra từng khung hình của {arg('render', 60) or 'bản nháp'}",
+        "list_renders": lambda: "Xem các bản dựng đã lưu",
+        "export_upload_package": lambda: f"Tạo gói đăng YouTube từ {arg('render', 60) or 'bản nháp'}",
         # #994: finding footage on every source.
         "search_sources": lambda: f"Tìm footage trên {', '.join(args.get('sources') or ['Bilibili', 'YouTube', 'SkyPixel'])[:60]}: "
                                   + " ".join([arg('query', 60), *(str(item) for item in (args.get('suffixes') or []))])[:90],

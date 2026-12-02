@@ -117,12 +117,15 @@ fn resolve_job(output_path: &str, title: &str) -> Result<ResolvedSource, String>
     Ok(ResolvedSource { id: String::new(), title: title.to_owned(), video: source_path, transcript: Some(transcript), origin_url, credit })
 }
 
+/// The framing looks a project may use; clean crops every slice to its own text-free window (ADR-0062).
+const FRAMING_PRESETS: [&str; 4] = ["none", "letterbox_235", "overscan_108", "clean"];
+
 fn resolve_sources(request: &DocuRequest) -> Result<Vec<ResolvedSource>, String> {
     if !text(&request.title, 120, true) || !text(&request.topic, 600, false) {
         return Err(fail("Tiêu đề tối đa 120 ký tự; ghi chú chủ đề tối đa 600 ký tự"));
     }
     if !(3..=20).contains(&request.target_minutes) { return Err(fail("Thời lượng mục tiêu phải từ 3 đến 20 phút")); }
-    if !["none", "letterbox_235", "overscan_108"].contains(&request.cinematic_framing_preset.as_str()) {
+    if !FRAMING_PRESETS.contains(&request.cinematic_framing_preset.as_str()) {
         return Err(fail("Kiểu khung hình không hợp lệ"));
     }
     if !(2..=15).contains(&request.sources.len()) { return Err(fail("Hãy chọn từ 2 đến 15 nguồn")); }
@@ -552,7 +555,7 @@ fn reframe_args(dir: &Path, preset: &str) -> Vec<OsString> {
 #[tauri::command]
 pub async fn docu_reframe(dir: String, preset: String) -> Result<Value, String> {
     let dir = docu_dir(&dir)?;
-    if !["none", "letterbox_235", "overscan_108"].contains(&preset.as_str()) { return Err(fail("Kiểu khung hình không hợp lệ")); }
+    if !FRAMING_PRESETS.contains(&preset.as_str()) { return Err(fail("Kiểu khung hình không hợp lệ")); }
     for work in [".dubflow-work/visual", ".dubflow-work/render"] {
         if crate::product::read_small_json(&dir.join(work).join("status.json"), 64 * 1024).is_some_and(|status| status["state"] == "RUNNING") {
             return Err(fail("Đợi lập kế hoạch hoặc dựng bản nháp xong rồi hãy đổi khung hình"));
@@ -907,6 +910,13 @@ mod tests {
             "--music", "file", "--music-path", r"C:\music.mp3", "--sfx", "false", "--mix", "mega"]);
         let kept = options_args(Path::new(r"C:\run"), false, false, "none", None, None, None);
         assert!(!kept.iter().any(|arg| arg == "--sfx"));
+    }
+
+    #[test]
+    fn the_clean_framing_is_a_preset() {
+        // ADR-0062: every slice cropped to its own text-free window.
+        assert!(FRAMING_PRESETS.contains(&"clean"));
+        assert!(!FRAMING_PRESETS.contains(&"blur"));
     }
 
     #[test]

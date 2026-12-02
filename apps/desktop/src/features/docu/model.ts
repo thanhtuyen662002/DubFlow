@@ -9,7 +9,8 @@ export const CHAPTER_NAMES: Record<ChapterType, string> = {
 export const CHAPTER_SHARES: Record<ChapterType, number> = {
   HOOK: 0.07, PROBLEM: 0.20, ENGINEERING_SOLUTION: 0.50, CRITICAL_EVALUATION: 0.23,
 };
-export const FRAMING_PRESETS = ["none", "letterbox_235", "overscan_108"] as const;
+// clean (ADR-0062): every slice cropped to its own text-free window of the source, nothing covered.
+export const FRAMING_PRESETS = ["none", "letterbox_235", "overscan_108", "clean"] as const;
 export type FramingPreset = typeof FRAMING_PRESETS[number];
 export const MOODS = ["cinematic_tension_drone", "epic_build", "curious_pulse", "reflective_ambient", "hopeful_rise", "dark_suspense",
   "dark_engineering", "outro_open_loop"] as const;
@@ -70,7 +71,7 @@ export function sceneName(sceneId: string): string {
   const number = /^sc_0*(\d+)$/.exec(sceneId)?.[1];
   return number ? `Cảnh ${number}` : sceneId;
 }
-const FRAMING_NAMES: Record<string, string> = { none: "Không", letterbox_235: "Viền đen điện ảnh 2,35:1", overscan_108: "Phóng nhẹ 108% (cắt mép)" };
+export const FRAMING_NAMES: Record<string, string> = { none: "Không", letterbox_235: "Viền đen điện ảnh 2,35:1", overscan_108: "Phóng nhẹ 108% (cắt mép)", clean: "Khung sạch (cắt bỏ chữ, không che)" };
 /**
  * What Claude did over MCP, as the user reads it: scene and source ids as
  * "Cảnh 22" / "Nguồn 4", framing presets by name, tool names (meant for
@@ -82,7 +83,7 @@ export function readable(text: string, voiceName: (voiceId: string) => string | 
     .replace(/\s*\((?:[a-z]+_)+[a-z]+\)/g, "")
     .replace(/\bsc_0*(\d+)\b/g, "cảnh $1")
     .replace(/\bsrc_0*(\d+)\b/g, "nguồn $1")
-    .replace(/\b(none|letterbox_235|overscan_108)\b/g, (preset) => FRAMING_NAMES[preset] ?? preset)
+    .replace(/\b(none|letterbox_235|overscan_108)\b|(?<=khung hình: )clean\b/g, (preset) => FRAMING_NAMES[preset] ?? preset)
     .replace(/(\d)\.(\d+) s\b/g, "$1,$2 giây")
     .replace("Platform requires verification in its browser.", "Nền tảng yêu cầu xác minh trong trình duyệt.");
 }

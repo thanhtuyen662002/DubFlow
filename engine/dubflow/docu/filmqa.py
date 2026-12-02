@@ -1,0 +1,325 @@
+"""Checking a rendered film frame by frame before anyone else sees it (ADR-0062).
+
+Four checks, each returning time intervals of the film (seconds) and a contact sheet to review:
+
+* **flash frames**: picture cuts closer together than ``FLASH_GAP`` (scdet at threshold ``CUT_THRESHOLD`` on a 480 px
+  copy): a slice that starts or ends on the frames of another shot;
+* **text on any frame**: the PP-OCRv4 detector on every frame at 640 px, so nothing big shows even for one frame;
+* **text read at 1080p**: detection and recognition (``Recognizer``) every ``READ_EVERY`` s and in each interval the
+  first check found. Each reading is classed by looking 0.4 s either side: the same words at the same place while the
+  picture around them moves is an ``overlay`` (a caption, credit or watermark burned onto the frame, semi-transparent
+  ones included: their words read the same wherever the picture shows through), words that move with the picture are
+  ``physical`` (a sign, a ship's name, a machine's logo), anything else ``unsure``;
+* **black bars**: a straight dark edge (2–120 px at 1080p) on any side of a frame whose picture is otherwise lit,
+  from row and column brightness (the bundled FFmpeg has no cropdetect, and cropdetect takes a logo on a bar for
+  picture). Night and dark CG shots can still look like bars: review the sheet.
+
+Spans where the film shows a generated picture (the satellite map, data slides) and, on a render with graphics on,
+the number cards and lower thirds, are skipped: their text is meant to be there.
+"""
+from __future__ import annotations
+
+from difflib import SequenceMatcher
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from typing import Any, Callable, Sequence
+
+from . import clean, sheets
+from .textcheck import Readers
+
+FLASH_GAP = 0.45
+CUT_THRESHOLD = 9.0
+TEXT_WIDTH = 640
+READ_EVERY = 1.0
+NEIGHBOUR = 0.4
+BAR_FPS = 10
+BAR_MIN, BAR_MAX = 2, 120
+FPS = 30
+CHECKS = ("flashes", "text", "read", "bars")
+
+
+def _flags() -> int:
+    return getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+
+
+def _skipped(t: float, skip: Sequence[Sequence[float]]) -> bool:
+    return any(a <= t <= b for a, b in skip)
+
+
+def merge(times: Sequence[float], gap: float, step: float) -> list[list[float]]:
+    """Intervals [a, b] joining times less than ``gap`` apart; a lone time is one ``step`` long."""
+    found: list[list[float]] = []
+    for t in sorted(times):
+        if found and t - found[-1][1] <= gap:
+            found[-1][1] = t
+        else:
+            found.append([t, t])
+    return [[round(a, 3), round(b + step, 3)] for a, b in found]
+
+
+# ---------------------------------------------------------------------------------------------------------- flashes
+def parse_scdet(text: str) -> list[float]:
+    return sorted(float(t) for _score, t in re.findall(r"lavfi\.scd\.score=([\d.]+)\s+lavfi\.scd\.time=([\d.]+)", text))
+
+
+def scene_cuts(ffmpeg: Path, film: Path, threshold: float = CUT_THRESHOLD) -> list[float]:
+    with tempfile.TemporaryDirectory() as tmp:
+        # The metadata file is named relative to the working folder: a path with a drive letter breaks the filter.
+        subprocess.run([str(ffmpeg), "-nostdin", "-v", "error", "-i", str(film), "-an", "-vf",
+                        f"scale=480:-2,scdet=threshold={threshold:g}:sc_pass=1,metadata=print:file=sc.txt", "-f", "null", "-"],
+                       cwd=tmp, check=True, capture_output=True, creationflags=_flags())
+        path = Path(tmp) / "sc.txt"
+        return parse_scdet(path.read_text(encoding="utf-8", errors="replace")) if path.is_file() else []
+
+
+def flashes(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP) -> list[list[float]]:
+    kept = [t for t in cuts if not _skipped(t, skip)]
+    return [[round(a, 3), round(b, 3)] for a, b in zip(kept, kept[1:]) if b - a < gap]
+
+
+# ------------------------------------------------------------------------------------------------------------- text
+def every_frame_text(ffmpeg: Path, film: Path, detector: Any, skip: Sequence[Sequence[float]] = (),
+                     cancelled: Callable[[], bool] = lambda: False) -> tuple[int, list[list[Any]]]:
+    """(frames seen, intervals [a, b, most boxes, boxes of the last frame]) where the detector finds text."""
+    from engine.dubflow.product.job import Cancelled
+
+    hits: list[tuple[float, list[list[float]]]] = []
+    count = 0
+    for index, rgb in enumerate(clean.frames(ffmpeg, film, f"scale={TEXT_WIDTH}:-2")):
+        if cancelled():
+            raise Cancelled()
+        count += 1
+        t = index / FPS
+        if _skipped(t, skip):
+            continue
+        boxes = clean.detect(detector, rgb)
+        if boxes:
+            hits.append((t, boxes))
+    intervals: list[list[Any]] = []
+    for t, boxes in hits:
+        if intervals and t - intervals[-1][1] <= 0.1:
+            intervals[-1][1] = round(t, 3)
+            intervals[-1][2] = max(intervals[-1][2], len(boxes))
+            intervals[-1][3] = boxes
+        else:
+            intervals.append([round(t, 3), round(t, 3), len(boxes), boxes])
+    return count, intervals
+
+
+def frame_at(ffmpeg: Path, film: Path, t: float) -> Any:
+    return next(clean.frames(ffmpeg, film, "null", start=max(0.0, t), length=0.05), None)
+
+
+def _similar(a: str, b: str) -> bool:
+    return SequenceMatcher(None, a, b).ratio() >= 0.6
+
+
+def _plain(text: str) -> str:
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
+def is_intended(text: str, intended: Sequence[str]) -> bool:
+    """Whether a reading is one of the film's own words (a number card, a lower third, a label, the credits)."""
+    plain = _plain(text)
+    if not plain:
+        return False
+    return any(plain in other or SequenceMatcher(None, plain, other).ratio() >= 0.7 for other in intended)
+
+
+def classify(reading: Sequence[Any], here: Any, neighbours: Sequence[tuple[Any, list[list[Any]]]],
+             intended: Sequence[str] = ()) -> str:
+    """intended, overlay, physical or unsure (see the module notes)."""
+    import numpy as np
+
+    text, _score, (x0, y0, x1, y1) = reading
+    if is_intended(text, intended):
+        return "intended"
+    height, width = here.shape[:2]
+    centre, tall = ((x0 + x1) / 2, (y0 + y1) / 2), max(1, y1 - y0)
+    static = moved_text = False
+    background = 0.0
+    for frame, readings in neighbours:
+        match = next((r for r in readings if _similar(r[0], text)), None)
+        if match is None:
+            continue
+        mx0, my0, mx1, my1 = match[2]
+        distance = max(abs((mx0 + mx1) / 2 - centre[0]), abs((my0 + my1) / 2 - centre[1]))
+        if distance <= 0.015 * width and 0.7 <= (my1 - my0) / tall <= 1.4:
+            static = True
+            a = here[::8, ::8].mean(axis=2)
+            b = frame[::8, ::8].mean(axis=2)
+            mask = np.ones(a.shape, bool)
+            mask[max(0, y0 // 8 - 1):y1 // 8 + 2, max(0, x0 // 8 - 1):x1 // 8 + 2] = False
+            background = max(background, float(np.abs(a - b)[mask].mean()) if mask.any() else 0.0)
+        else:
+            moved_text = True
+    if static and background >= 3.0:
+        return "overlay"
+    if moved_text and not static:
+        return "physical"
+    return "unsure"
+
+
+def read_text(ffmpeg: Path, film: Path, times: Sequence[float], readers: Readers, duration: float,
+              cancelled: Callable[[], bool] = lambda: False, intended: Sequence[str] = ()) -> list[dict[str, Any]]:
+    """Real readings at the given times, each classed against the frames ``NEIGHBOUR`` s either side."""
+    from engine.dubflow.product.job import Cancelled
+
+    found = []
+    for t in times:
+        if cancelled():
+            raise Cancelled()
+        here = frame_at(ffmpeg, film, t)
+        if here is None:
+            continue
+        readings = readers.read(here)
+        if not readings:
+            continue
+        neighbours = []
+        for other in (t - NEIGHBOUR, t + NEIGHBOUR):
+            if 0 <= other < duration - 0.05:
+                frame = frame_at(ffmpeg, film, other)
+                if frame is not None:
+                    neighbours.append((frame, readers.read(frame)))
+        height, width = here.shape[:2]
+        found.append({"time": round(t, 3), "reads": [
+            {"text": r[0], "score": r[1], "box": [round(r[2][0] / width, 4), round(r[2][1] / height, 4),
+                                                  round(r[2][2] / width, 4), round(r[2][3] / height, 4)],
+             "kind": classify(r, here, neighbours, intended)} for r in readings]})
+    return found
+
+
+# ------------------------------------------------------------------------------------------------------------- bars
+def bar_edges(gray: Any, dark: float = clean.DARK) -> dict[str, int]:
+    """Black bars of one grey frame, in 1080p pixels per side: a dark straight edge with lit picture right inside it."""
+    import numpy as np
+
+    frame = np.asarray(gray, dtype=np.float32)
+    height, width = frame.shape[:2]
+    box = clean.picture_box(frame, dark)
+    if box is None:
+        return {}
+    rows = frame[:, int(width * 0.15):int(width * 0.85)].mean(axis=1)
+    cols = frame[int(height * 0.15):int(height * 0.85)].mean(axis=0)
+    x1, y1 = int(round(box[0] * width)), int(round(box[1] * height))
+    x2, y2 = int(round(box[2] * width)), int(round(box[3] * height))
+    edges: dict[str, int] = {}
+
+    def lit(values: Any) -> bool:
+        return len(values) > 0 and float(values.mean()) >= 2 * dark
+
+    if y1 > 0 and lit(rows[y1:y1 + 3]):
+        edges["top"] = round(y1 * 1080 / height)
+    if y2 < height and lit(rows[max(0, y2 - 3):y2]):
+        edges["bottom"] = round((height - y2) * 1080 / height)
+    if x1 > 0 and lit(cols[x1:x1 + 3]):
+        edges["left"] = round(x1 * 1920 / width)
+    if x2 < width and lit(cols[max(0, x2 - 3):x2]):
+        edges["right"] = round((width - x2) * 1920 / width)
+    return {side: px for side, px in edges.items() if BAR_MIN <= px <= BAR_MAX}
+
+
+def bar_marks(edges: dict[str, int]) -> list[list[float]]:
+    """Boxes [x0, y0, x1, y1] (frame fractions) over the bars, for the contact sheet."""
+    sides = {"top": lambda px: [0, 0, 1, px / 1080], "bottom": lambda px: [0, 1 - px / 1080, 1, 1],
+             "left": lambda px: [0, 0, px / 1920, 1], "right": lambda px: [1 - px / 1920, 0, 1, 1]}
+    return [sides[side](px) for side, px in edges.items() if side in sides]
+
+
+def black_bars(ffmpeg: Path, film: Path, skip: Sequence[Sequence[float]] = (),
+               cancelled: Callable[[], bool] = lambda: False) -> list[dict[str, Any]]:
+    import numpy as np
+    from engine.dubflow.product.job import Cancelled
+
+    width, height = 960, 540
+    process = subprocess.Popen([str(ffmpeg), "-nostdin", "-v", "error", "-i", str(film), "-an", "-vf",
+                                f"fps={BAR_FPS},scale={width}:{height},format=gray", "-f", "rawvideo", "-"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=_flags())
+    hits: list[tuple[float, dict[str, int]]] = []
+    try:
+        index = 0
+        while True:
+            data = process.stdout.read(width * height)
+            if len(data) < width * height:
+                break
+            if cancelled():
+                raise Cancelled()
+            t = index / BAR_FPS
+            index += 1
+            if _skipped(t, skip):
+                continue
+            edges = bar_edges(np.frombuffer(data, np.uint8).reshape(height, width))
+            if edges:
+                hits.append((t, edges))
+    finally:
+        process.stdout.close()
+        process.kill()
+        process.wait()
+    intervals: list[dict[str, Any]] = []
+    for t, edges in hits:
+        if intervals and t - intervals[-1]["end"] <= 1.5 / BAR_FPS:
+            intervals[-1]["end"] = round(t, 3)
+            for side, px in edges.items():
+                intervals[-1]["edges"][side] = max(intervals[-1]["edges"].get(side, 0), px)
+        else:
+            intervals.append({"start": round(t, 3), "end": round(t, 3), "edges": dict(edges)})
+    for item in intervals:
+        item["end"] = round(item["end"] + 1 / BAR_FPS, 3)
+    return intervals
+
+
+# ------------------------------------------------------------------------------------------------------------ check
+def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None, out: Path,
+          skip: Sequence[Sequence[float]] = (), checks: Sequence[str] = CHECKS, every: float = READ_EVERY,
+          intended: Sequence[str] = (), cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    """Run the chosen checks on ``film``; writes ``out/check.json`` and the contact sheets into ``out``. ``intended``:
+    the film's own words (cards, lower thirds, labels, credits), read but not flagged."""
+    intended = [plain for plain in (_plain(text) for text in intended) if len(plain) >= 2]
+    out.mkdir(parents=True, exist_ok=True)
+    result: dict[str, Any] = {"film": str(film), "duration": round(duration, 3), "skipped": [list(span) for span in skip]}
+    made: dict[str, list[str]] = {}
+    if "flashes" in checks:
+        cuts = scene_cuts(ffmpeg, film)
+        found = flashes(cuts, skip)
+        result["flashes"] = found
+        made["flashes"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s flash ({round((b - a) * FPS)} fr)")
+                                                      for a, b in found], out, "flashes")
+    intervals: list[list[Any]] = []
+    if "text" in checks and readers is not None:
+        frames, intervals = every_frame_text(ffmpeg, film, readers.detector, skip, cancelled)
+        result["text"] = {"frames": frames, "frames_with_text": sum(round((b - a) * FPS) + 1 for a, b, *_ in intervals),
+                          "intervals": [[a, b, n] for a, b, n, _boxes in intervals]}
+        made["text"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s ({round((b - a) * FPS) + 1} fr)",
+                                                               [[x, y, x + w, y + h] for x, y, w, h in boxes])
+                                                   for a, b, _n, boxes in intervals], out, "text")
+    if "read" in checks and readers is not None:
+        times = {round(k * every + every / 2, 3) for k in range(int(duration / every))}
+        times |= {round((a + b) / 2, 3) for a, b, *_ in intervals}
+        times = sorted(t for t in times if t < duration - 0.05 and not _skipped(t, skip))
+        reads = read_text(ffmpeg, film, times, readers, duration, cancelled, intended)
+        result["reads"] = reads
+        result["read_frames"] = len(times)
+        flagged = [item for item in reads if any(r["kind"] in ("overlay", "unsure") for r in item["reads"])]
+        made["reads"] = sheets.build(ffmpeg, film, [sheets.Item(item["time"], f"{item['time']:.2f}s " + " / ".join(
+            f"{r['kind']}: {r['text']}" for r in item["reads"] if r["kind"] != "intended"),
+            [r["box"] for r in item["reads"] if r["kind"] in ("overlay", "unsure")]) for item in flagged], out, "reads")
+    if "bars" in checks:
+        bars = black_bars(ffmpeg, film, skip, cancelled)
+        result["bars"] = bars
+        made["bars"] = sheets.build(ffmpeg, film, [sheets.Item((item["start"] + item["end"]) / 2,
+                                                               f"{item['start']:.2f}-{item['end']:.2f}s {item['edges']}", bar_marks(item["edges"]))
+                                                   for item in bars], out, "bars")
+    overlay = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "overlay"]
+    unsure = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "unsure"]
+    result["summary"] = {"flashes": len(result.get("flashes", [])), "text_intervals": len(intervals),
+                         "overlay_text": len(overlay), "unsure_text": len(unsure),
+                         "physical_text": sum(1 for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "physical"),
+                         "bars": len(result.get("bars", [])),
+                         "clean": not (result.get("flashes") or overlay or unsure or result.get("bars"))}
+    result["sheets"] = made
+    (out / "check.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
+    return result

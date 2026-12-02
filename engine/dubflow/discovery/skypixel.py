@@ -79,6 +79,8 @@ class SkyPixel(DiscoveryAdapter):
             url = _on(renditions.get(key), MEDIA_HOSTS)
             if url and urlsplit(url).path.lower().endswith(".mp4"):
                 licence = item.get("license") if isinstance(item.get("license"), str) else ""
-                return {"url": url, "quality": label, "license": licence[:80],
+                user = item.get("user") if isinstance(item.get("user"), dict) else {}
+                creator = user.get("name") if isinstance(user.get("name"), str) else ""
+                return {"url": url, "quality": label, "license": licence[:80], "creator": creator.strip()[:120],
                         "width": optional_int(item.get("width")), "height": optional_int(item.get("height"))}
         raise DiscoveryError("UNSUPPORTED", "This SkyPixel video has no downloadable rendition.")

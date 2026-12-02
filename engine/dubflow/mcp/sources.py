@@ -7,6 +7,7 @@ adapter (2160p), SkyPixel through its 1080p MP4. Xinpianchang and Douyin pages n
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -107,11 +108,52 @@ def resolve_download_url(url: str, *, media: Callable[[str], dict[str, Any]] | N
             found = media(slug)
         except Exception as error:  # noqa: BLE001 - reported to the agent
             raise DocuError(f"SkyPixel: không lấy được bản tải ({error})") from error
-        return found["url"], {"license": found.get("license"), "rendition": found.get("quality")}
+        extra = {"license": found.get("license"), "rendition": found.get("quality")}
+        if found.get("creator"):
+            extra.update({"creator": found["creator"], "platform": "SkyPixel"})
+        return found["url"], extra
     if host == "xinpianchang.com" or host.endswith(".xinpianchang.com"):
         raise DocuError("Xinpianchang cần trình duyệt của DubFlow (ô xác minh): mở Khám phá › Xinpianchang trong app, "
                         "kéo ô xác minh rồi bấm Làm video trên thẻ video.")
     return url, {}
+
+
+_BV = re.compile(r"BV[0-9A-Za-z]{10}")
+_OWNER = re.compile(r'"owner":\{"mid":\d+,"name":"((?:[^"\\]|\\.)*)"')
+
+
+def creator_of(url: str, *, client: Any = None) -> dict[str, str]:
+    """Who uploaded a video page, for the film's credits (ADR-0062): a Bilibili video's owner, a YouTube video's channel
+    (oEmbed). Empty when it cannot be told; a failed lookup never stops a download."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    try:
+        if client is None:
+            from engine.dubflow.discovery.http import HttpClient
+            client = HttpClient()
+        if host == "bilibili.com" or host.endswith(".bilibili.com"):
+            found = _BV.search(parts.path)
+            if not found:
+                return {}
+            name = None
+            try:
+                data = client.json("bilibili", "https://api.bilibili.com/x/web-interface/view", params={"bvid": found.group(0)})
+                owner = (data.get("data") or {}).get("owner") if isinstance(data, dict) else None
+                name = owner.get("name") if isinstance(owner, dict) else None
+            except Exception:  # noqa: BLE001 - the page itself names the owner too
+                name = None
+            if not name:
+                page = client.request("bilibili", f"https://www.bilibili.com/video/{found.group(0)}/", accept="text/html")
+                match = _OWNER.search(page.decode("utf-8", errors="replace"))
+                name = json.loads(f'"{match.group(1)}"') if match else None
+            return {"creator": str(name).strip()[:120], "platform": "Bilibili"} if name and str(name).strip() else {}
+        if host in ("youtu.be", "youtube.com") or host.endswith(".youtube.com"):
+            data = client.json("youtube", "https://www.youtube.com/oembed", params={"url": url, "format": "json"})
+            name = data.get("author_name") if isinstance(data, dict) else None
+            return {"creator": str(name).strip()[:120], "platform": "YouTube"} if name and str(name).strip() else {}
+    except Exception:  # noqa: BLE001 - offline, blocked, a changed page: the creator stays unknown
+        return {}
+    return {}
 
 
 def probe_size(ffprobe: Path, video: Path) -> dict[str, Any]:
@@ -130,4 +172,4 @@ def probe_size(ffprobe: Path, video: Path) -> dict[str, Any]:
         return {}
 
 
-__all__ = ["TOOLS", "call", "probe_size", "resolve_download_url"]
+__all__ = ["TOOLS", "call", "creator_of", "probe_size", "resolve_download_url"]

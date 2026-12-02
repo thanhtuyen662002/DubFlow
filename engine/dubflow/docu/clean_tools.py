@@ -1,0 +1,329 @@
+"""The MCP side of the clean framing, the film check, named renders and the upload package (ADR-0062).
+
+* ``find_windows``: a source's clean windows (stretches whose text, logos and black bars a crop of at most 1.3x, 1.5x
+  on 4K, keeps out), with a contact sheet of each window drawn on its source frame;
+* ``check_window``: what a crop window really shows, read at the source's own resolution;
+* ``verify``: every footage slice of the plan read that way, and (``fix``) re-planned around what was read;
+* ``check_film``: a rendered film checked frame by frame (``filmqa``);
+* ``save_render``: keep a render under its own name (``renders/<name>.mp4``), as the next render replaces documentary.mp4;
+* ``upload_package``: the YouTube folder of a render, refused while a source in it has no known creator.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+from typing import Any, Callable, Sequence
+
+from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
+from . import clean, filmqa, overlays, roughcut, sheets, shots, textcheck, visual
+from .project import DocuError, context_path, load_spec, script_path, spec_path, work_dir, write_json
+
+RENDERS = "renders"
+QA = "qa"
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 _.-]{0,59}")
+
+
+def _json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _source(run: Path, source_id: Any) -> Any:
+    spec = load_spec(spec_path(run))
+    source = next((item for item in spec.sources if item.id == source_id), None)
+    if source is None:
+        raise DocuError(f"Không có nguồn {source_id}; inspect_timeline_state liệt kê các nguồn")
+    if not source.video.is_file():
+        raise DocuError(f"Không tìm thấy video của {source.id}: {source.video.name}")
+    return source
+
+
+def _duration(run: Path, source_id: str) -> float:
+    found = _json(context_path(run, source_id))
+    if not isinstance(found, dict) or not found.get("duration"):
+        raise DocuError("Dự án chưa có ngữ cảnh nguồn; tạo lại dự án (create_project)")
+    return float(found["duration"])
+
+
+def frame_box(size: Sequence[int] | None, crop: Sequence[float]) -> list[float]:
+    """A crop ([x, y, size] of the source's 16:9 base) as [x0, y0, x1, y1] fractions of the whole frame."""
+    width, height = size or (16, 9)
+    left, top, rw, rh = clean.base_rect(float(width) / float(height))
+    x, y, side = (float(v) for v in crop)
+    return [round(left + x * rw, 4), round(top + y * rh, 4), round(left + (x + side) * rw, 4), round(top + (y + side) * rh, 4)]
+
+
+# ------------------------------------------------------------------------------------------------------- clean windows
+def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[], Any], identity: dict[str, Any],
+                 sheet: bool = False, cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    source = _source(run, source_id)
+    duration = _duration(run, source.id)
+    cuts = shots.detect(source.video, duration, context_path(run, source.id).with_name("shots.json"), ffmpeg=ffmpeg,
+                        run=run_ffmpeg, cancelled=cancelled)
+    blocked = visual.load_blocks(run).get(source.id, [])
+    windows, size = visual.clean_source(run, source.id, source.video, duration, list(cuts), ffmpeg=ffmpeg, scanner=scanner,
+                                        identity=identity, blocked=blocked, cancelled=cancelled)
+    rows = [{"start": round(a, 2), "end": round(b, 2), "seconds": round(b - a, 2), "zoom": round(zoom, 3),
+             "crop": clean.crop_json([x, y, side])} for a, b, zoom, x, y, side in windows]
+    result: dict[str, Any] = {"source_id": source.id, "duration": round(duration, 2), "size": size,
+                              "zmax": clean.zmax_for(*(size or (None, None))), "seconds": clean.tiers(windows),
+                              "windows": rows, "blocked": blocked}
+    if sheet and windows:
+        folder = run / QA / "clean_windows" / source.id
+        items = [sheets.Item((a + b) / 2, f"{a:.1f}-{b:.1f}s x{zoom:.2f}", window=frame_box(size, [x, y, side]))
+                 for a, b, zoom, x, y, side in windows[:48]]
+        result["sheets"] = sheets.build(ffmpeg, source.video, items, folder, "windows")
+    if not windows:
+        result["note"] = visual.no_clean_warning(source.id)
+    return result
+
+
+def check_window(run: Path, source_id: Any, start: Any, end: Any, crop: Any, *, ffmpeg: Path, readers: textcheck.Readers,
+                 probe: Callable[[Path], tuple[int, int]], cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    source = _source(run, source_id)
+    if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or not 0 <= start < end:
+        raise DocuError("start và end là giây trong nguồn, start < end")
+    if end - start > 120:
+        raise DocuError("Mỗi lần kiểm tra tối đa 120 giây nguồn")
+    chosen = clean.checked_crop(crop) if crop is not None else None
+    scan = visual.load_clean_scan(run, source.id) or {}
+    size = scan.get("source") or probe(source.video)
+    rows = textcheck.read_window(source.video, size, float(start), float(end), chosen, ffmpeg=ffmpeg, readers=readers,
+                                 cancelled=cancelled)
+    hits = [[t, readings] for t, readings in rows if readings]
+    return {"source_id": source.id, "start": start, "end": end, "crop": clean.crop_json(chosen) if chosen else None,
+            "frames": len(rows), "clean": not hits,
+            "reads": [{"time": t, "text": " | ".join(r[0] for r in readings)} for t, readings in hits[:30]],
+            "text_spans": textcheck.text_spans(rows), "clean_stretches": textcheck.clean_stretches(rows)}
+
+
+def verify(run: Path, *, ffmpeg: Path, readers: textcheck.Readers, probe: Callable[[Path], tuple[int, int]],
+           replan: Callable[[Path], dict[str, Any]], fix: bool = True, rounds: int = 3,
+           cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    plan = _json(run / visual.PLAN)
+    if not isinstance(plan, dict):
+        raise DocuError("Dự án chưa có kế hoạch hình ảnh: gọi plan_visuals trước")
+    clean_mode = plan.get("cinematic_framing_preset") == "clean"
+    result = textcheck.verify_and_fix(run, ffmpeg=ffmpeg, readers=readers, probe=probe, replan=replan, rounds=rounds,
+                                      fix=fix and clean_mode, cancelled=cancelled)
+    hand = [item for item in result["dirty"] if item["hand_picked"]]
+    notes = []
+    if not clean_mode:
+        notes.append("Khung hiện tại không phải clean: chỉ báo, không tự sửa (vùng che vẫn che chữ khi dựng)")
+    if hand:
+        notes.append(f"{len(hand)} lát cắt chọn tay còn chữ: sửa bằng edit_scene_cuts/replace_timeline_clip (crop hoặc start khác)")
+    if result["dirty"] and not hand and clean_mode:
+        notes.append("Vẫn còn chữ sau các vòng sửa: thêm nguồn sạch (add_sources) hoặc tăng rounds")
+    return {**result, "clean": not result["dirty"], "notes": notes}
+
+
+# ---------------------------------------------------------------------------------------------------------- the film
+def _film(run: Path, render: Any) -> Path:
+    if render in (None, ""):
+        film = run / roughcut.VIDEO
+    else:
+        film = run / RENDERS / f"{checked_name(render)}.mp4"
+    if not film.is_file():
+        raise DocuError(f"Chưa có {film.name}: dựng bản nháp (render_rough_cut) trước")
+    return film
+
+
+def _intended(run: Path) -> list[str]:
+    """The film's own words: number cards and lower thirds, labels, the end card's credits, the title."""
+    words: list[str] = []
+    script = _json(script_path(run)) or {}
+    words.append(str(script.get("project_title") or ""))
+    for chapter in script.get("chapters", []):
+        for scene in chapter.get("scenes", []):
+            graphic = scene.get("on_screen_graphic")
+            if isinstance(graphic, dict):
+                words += [str(graphic.get(key) or "") for key in ("title", "value", "subtext")]
+    words += [str(label.get("text") or "") for label in roughcut.load_labels(run)]
+    spec = load_spec(spec_path(run))
+    words += [roughcut.credit_line(item) for item in roughcut.credits(spec)] + ["Footage"]
+    return [word for word in words if word.strip()]
+
+
+def _skip(run: Path, film: Path, duration: float) -> list[list[float]]:
+    """Where the film shows a generated picture (map, data slide), and its end card."""
+    saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
+    plan = (saved or {}).get("plan") if isinstance(saved, dict) else None
+    plan = plan if isinstance(plan, dict) else _json(run / visual.PLAN) or {}
+    spans = [[round(a, 3), round(b, 3)] for a, b in roughcut.generated_spans(plan)]
+    spec = load_spec(spec_path(run))
+    narration = float(plan.get("duration") or 0)
+    if spec.burn_end_credits and duration > narration + 1:
+        spans.append([round(narration, 3), round(duration, 3)])
+    return spans
+
+
+def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any = None, ffmpeg: Path, ffprobe: Path,
+               readers: textcheck.Readers, cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    film = _film(run, render)
+    chosen = tuple(checks) if checks else filmqa.CHECKS
+    if any(item not in filmqa.CHECKS for item in chosen):
+        raise DocuError(f"checks chỉ gồm {', '.join(filmqa.CHECKS)}")
+    duration = probe_duration_ms(ffprobe, film) / 1000
+    out = run / QA / (film.stem if film.parent.name == RENDERS else "documentary")
+    result = filmqa.check(film, ffmpeg=ffmpeg, duration=duration, readers=readers, out=out, skip=_skip(run, film, duration),
+                          checks=chosen, every=float(every or filmqa.READ_EVERY), intended=_intended(run), cancelled=cancelled)
+    flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")]}
+               for item in result.get("reads", [])]
+    flagged = [item for item in flagged if item["reads"]]
+    return {"film": str(film), "summary": result["summary"], "flashes": result.get("flashes", [])[:60],
+            "text_reads": flagged[:60], "bars": result.get("bars", [])[:60],
+            "text_intervals": (result.get("text") or {}).get("intervals", [])[:60], "skipped": result["skipped"],
+            "report": str(out / "check.json"), "sheets": result["sheets"],
+            "note": ("overlay: chữ in đè (phụ đề, credit, watermark) phải bỏ; unsure: xem ảnh; physical: chữ trên vật thật "
+                     "(biển hiệu, tên tàu) thường giữ được. Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại")}
+
+
+# ------------------------------------------------------------------------------------------------------------ renders
+def checked_name(value: Any) -> str:
+    if not isinstance(value, str) or not _NAME.fullmatch(value.strip()) or ".." in value:
+        raise DocuError("Tên bản dựng: 1-60 ký tự chữ, số, khoảng trắng, _ . - (không bắt đầu bằng dấu)")
+    return value.strip()
+
+
+def save_render(run: Path, name: Any, status: dict[str, Any]) -> dict[str, Any]:
+    """Keep the render just made as ``renders/<name>.mp4`` (a hard link, a copy where links are not possible) with what
+    made it, so the next render, which replaces documentary.mp4, cannot lose it."""
+    chosen = checked_name(name)
+    folder = run / RENDERS
+    folder.mkdir(exist_ok=True)
+    target = folder / f"{chosen}.mp4"
+    target.unlink(missing_ok=True)
+    source = run / roughcut.VIDEO
+    try:
+        os.link(source, target)
+    except OSError:
+        shutil.copy2(source, target)
+    report = work_dir(run) / "render" / "audio_mix_report.json"
+    if not report.is_file():
+        report = run / "render" / "audio_mix_report.json"
+    write_json(folder / f"{chosen}.json", {
+        "schema_version": 1, "name": chosen, "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "duration": status.get("duration"), "options": overlays.load_options(run), "plan": _json(run / visual.PLAN),
+        "audio_mix": _json(report), "description": (run / "description.txt").read_text(encoding="utf-8")
+        if (run / "description.txt").is_file() else None})
+    return {"name": chosen, "video": str(target)}
+
+
+def list_renders(run: Path) -> list[dict[str, Any]]:
+    folder = run / RENDERS
+    found = []
+    for video in sorted(folder.glob("*.mp4")) if folder.is_dir() else []:
+        info = _json(video.with_suffix(".json")) or {}
+        found.append({"name": video.stem, "video": str(video), "saved_at": info.get("saved_at"), "duration": info.get("duration")})
+    return found
+
+
+# ------------------------------------------------------------------------------------------------------ upload package
+FORBIDDEN = re.compile(r"suno|elevenlabs|eleven labs|ai voice|ai-generated|text-to-speech|synthetic voice|kokoro", re.I)
+CLOSING = "Figures are converted to US units and checked against the sources."
+
+
+def _stamp(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s // 60}:{s % 60:02d}" if s < 3600 else f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+def _used_sources(plan: dict[str, Any]) -> list[str]:
+    order: list[str] = []
+    for scene in plan.get("scenes", []):
+        for piece in sorted(scene.get("slices", []), key=lambda item: float(item.get("at") or 0)):
+            source_id = piece.get("source_id")
+            if source_id and not piece.get("kind") and source_id not in order:
+                order.append(source_id)
+    return order
+
+
+def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
+    """``<project folder>/youtube_upload``: the film, titles, description (chapters, footage credits), tags, captions.
+    Refused while a source the film shows has no known creator (set_source_credit)."""
+    film = _film(run, args.get("render"))
+    saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
+    plan = (saved or {}).get("plan") if isinstance(saved, dict) and isinstance(saved.get("plan"), dict) else _json(run / visual.PLAN)
+    if not isinstance(plan, dict):
+        raise DocuError("Dự án chưa có kế hoạch hình ảnh")
+    spec = load_spec(spec_path(run))
+    by_id = {source.id: source for source in spec.sources}
+    used = _used_sources(plan)
+    missing = [source_id for source_id in used
+               if not str(((by_id[source_id].credit or {}) if source_id in by_id else {}).get("creator") or "").strip()]
+    if missing:
+        raise DocuError(f"Chưa rõ tác giả của {', '.join(missing)}: gọi set_source_credit cho từng nguồn (tên kênh/tác giả gốc) "
+                        "rồi tạo gói lại. Gói đăng không ghi nguồn 'Unknown'")
+    titles = [str(item).strip() for item in args.get("titles") or [] if str(item).strip()]
+    if not 1 <= len(titles) <= 2:
+        raise DocuError("titles: 1 hoặc 2 tiêu đề (A/B)")
+    problems = [f"tiêu đề dài {len(title)} ký tự (YouTube tối đa 100, nên ≤ 65): {title}" for title in titles if len(title) > 65]
+    if any(len(title) > 100 for title in titles):
+        raise DocuError("Tiêu đề YouTube tối đa 100 ký tự")
+    timeline = _json(run / visual.TIMELINE) or {}
+    starts = {scene["scene_id"]: float(scene["start"]) for scene in timeline.get("scenes", []) if "start" in scene}
+    chapters = args.get("chapters")
+    lines = []
+    if chapters:
+        for index, item in enumerate(chapters):
+            scene_id, label = str(item.get("scene_id") or ""), str(item.get("label") or "").strip()
+            if scene_id not in starts or not label:
+                raise DocuError(f"chapters[{index}]: scene_id phải có trong lời đọc và label không rỗng")
+            lines.append((0.0 if not lines else starts[scene_id], label))
+    else:
+        for index, chapter in enumerate(item for item in timeline.get("chapters", []) if item.get("chapter_type") in roughcut.CHAPTER_TITLES):
+            lines.append((0.0 if index == 0 else float(chapter["start"]), roughcut.CHAPTER_TITLES[chapter["chapter_type"]]))
+    for (a, _), (b, label) in zip(lines, lines[1:]):
+        if b - a < 10:
+            problems.append(f"chương {label} chỉ cách chương trước {b - a:.1f} s (YouTube cần ≥ 10 s)")
+    footage = []
+    for source_id in used:
+        source = by_id[source_id]
+        credit = source.credit or {}
+        url = str(credit.get("url") or source.origin_url or "").strip()
+        site = str(credit.get("platform") or "").strip() or "Web"
+        footage.append(f"• {str(credit['creator']).strip()} ({site})" + (f": {url}" if url else ""))
+    parts = [str(item).strip() for item in args.get("intro") or [] if str(item).strip()]
+    parts.append("CHAPTERS\n" + "\n".join(f"{_stamp(at)} {label}" for at, label in lines))
+    numbers = [str(item).strip() for item in args.get("key_numbers") or [] if str(item).strip()]
+    if numbers:
+        parts.append("KEY NUMBERS\n" + "\n".join(f"• {item}" for item in numbers))
+    if str(args.get("question") or "").strip():
+        parts.append(str(args["question"]).strip())
+    parts += ["FOOTAGE\n" + "\n".join(footage), CLOSING]
+    if str(args.get("hashtags") or "").strip():
+        parts.append(str(args["hashtags"]).strip())
+    description = "\n\n".join(parts) + "\n"
+    if FORBIDDEN.search(description) or any(FORBIDDEN.search(title) for title in titles):
+        raise DocuError("Mô tả/tiêu đề nhắc tới công cụ tạo giọng hay nhạc (Suno, ElevenLabs, Kokoro, AI voice…): bỏ đi rồi tạo lại")
+    if len(description) > 5000:
+        raise DocuError(f"Mô tả dài {len(description)} ký tự (YouTube tối đa 5000)")
+    tags = ", ".join(str(item).strip() for item in args.get("tags") or [] if str(item).strip())
+    if len(tags) > 500:
+        raise DocuError(f"Tags dài {len(tags)} ký tự (YouTube tối đa 500)")
+    out = run.parent / "youtube_upload"
+    out.mkdir(exist_ok=True)
+    (out / "01_title.txt").write_text("\n\n".join(f"TITLE {'AB'[i]}\n{title}" for i, title in enumerate(titles)) + "\n", encoding="utf-8")
+    (out / "02_description.txt").write_text(description, encoding="utf-8")
+    (out / "03_tags.txt").write_text(tags + "\n", encoding="utf-8")
+    captions = run / "captions_en.srt"
+    if captions.is_file():
+        shutil.copy2(captions, out / "04_captions_en.srt")
+    video = out / "00_video.mp4"
+    video.unlink(missing_ok=True)
+    try:
+        os.link(film, video)
+    except OSError:
+        shutil.copy2(film, video)
+    write_json(out / "credits.json", {"schema_version": 1, "film": str(film),
+                                      "sources": [{"source_id": source_id, "title": by_id[source_id].title,
+                                                   "credit": by_id[source_id].credit, "origin_url": by_id[source_id].origin_url}
+                                                  for source_id in used]})
+    return {"folder": str(out), "video": str(video), "sources_used": used, "description_chars": len(description),
+            "tags_chars": len(tags), "problems": problems}
