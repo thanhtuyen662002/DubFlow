@@ -41,8 +41,8 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "shows at source resolution, verify_clean_plan reads every slice and re-plans around text, add_sources grows the "
                 "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars) before anyone sees it. "
                 "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
-                "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube folder (sources need a "
-                "creator: download_video records it, set_source_credit sets it). "
+                "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
+                "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link). "
                 "Plan edits (replace_timeline_clip, apply_smart_label_overlay, adjust_pacing_and_transitions, set_framing) take effect after "
                 "render_rough_cut. Not limited to the planned slices: edit_scene_cuts cuts a scene freely (any number of cuts, any "
                 "length, source and start, each with its own cover), edit_timeline_cuts lays cuts along the film's time across "
@@ -234,7 +234,8 @@ TOOLS = [
           {"project": _PROJECT, "sources": {"type": "array", "minItems": 1, "maxItems": 25, "items": _SOURCE},
            "source_language": {"type": "string", "enum": ["zh", "en"]}}, ["project", "sources"]),
     _tool("set_source_credit", "Set who made a source (the original channel or uploader) for the film's credits; "
-          "inspect_timeline_state marks sources with credit_missing. export_upload_package refuses while a used source has none.",
+          "inspect_timeline_state marks sources with credit_missing (information only: export_upload_package still builds the "
+          "package and credits such a source by its title, platform and link).",
           {"project": _PROJECT, "source_id": _CUT_SOURCE, "creator": {"type": "string", "maxLength": 120},
            "platform": {"type": "string", "maxLength": 40}, "url": {"type": "string"}}, ["project", "source_id", "creator"]),
     _tool("find_clean_windows", "A source's clean windows: the stretches whose burned-in text, logos and black bars a crop of "
@@ -263,8 +264,11 @@ TOOLS = [
           ["project"], read_only=True),
     _tool("export_upload_package", "Build the YouTube upload folder (youtube_upload next to the run): 00_video.mp4, titles (A/B), "
           "description (intro paragraphs, chapters, key numbers, question, footage credits of the sources the film shows, "
-          "hashtags), tags and English captions. Refused while a source the film shows has no known creator, or when the text "
-          "names voice or music generators.",
+          "hashtags), tags and English captions. Always built for any credits: a source without a recorded creator is listed by "
+          "its title, platform and link (no name) and returned in credit_missing as a warning; a source the render shows that "
+          "the project no longer lists is credited by its kept title and returned in sources_not_in_project. Refused only when "
+          "the text names "
+          "voice or music generators.",
           {"project": _PROJECT, "render": {"type": "string"},
            "titles": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string", "maxLength": 100}},
            "intro": {"type": "array", "maxItems": 4, "items": {"type": "string"}},

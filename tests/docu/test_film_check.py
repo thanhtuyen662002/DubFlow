@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from unittest import mock
 import numpy as np
 
 from engine.dubflow.docu import clean_tools, filmqa, sheets, textcheck, visual
-from engine.dubflow.docu.project import DocuError, write_json
+from engine.dubflow.docu.project import DocuError, context_path, write_json
 from engine.dubflow.ocr import recognize
 
 from test_docu import make_run
@@ -194,21 +195,119 @@ class PackageTests(unittest.TestCase):
             with self.assertRaises(DocuError):
                 clean_tools.checked_name(bad)
 
-    def test_upload_package_refuses_unknown_creators(self):
+    def test_upload_package_is_built_without_a_creator(self):
+        # Owner, 2026-12-03 (#1070): a missing creator is a warning, never a refusal, and the description never names a
+        # placeholder creator.
         args = {"titles": ["How a Dam Defies Physics"], "tags": ["dam", "engineering"]}
-        with self.assertRaises(DocuError) as caught:
-            clean_tools.upload_package(self.run, args)
-        self.assertIn("src_02", caught.exception.message)
+        result = clean_tools.upload_package(self.run, args)
+        description = (Path(result["folder"]) / "02_description.txt").read_text(encoding="utf-8")
+        self.assertEqual(result["credit_missing"], ["src_02"])
+        self.assertTrue(any("src_02" in problem for problem in result["problems"]))
+        self.assertIn("• Kênh A (Bilibili)", description)
+        footage = description.split("FOOTAGE\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(len(footage), 2)
+        self.assertTrue(footage[1].startswith("• ") and "Kênh" not in footage[1], footage[1])
+        for word in ("unknown", "not recorded", "n/a"):
+            self.assertNotIn(word, description.casefold())
+        self.assertTrue((Path(result["folder"]) / "00_video.mp4").is_file())
         from engine.dubflow.docu import intake
         intake.set_source_credit(self.run, "src_02", "Kênh B", url="https://www.youtube.com/watch?v=abc")
         result = clean_tools.upload_package(self.run, args)
         description = (Path(result["folder"]) / "02_description.txt").read_text(encoding="utf-8")
         self.assertIn("• Kênh B (Youtube): https://www.youtube.com/watch?v=abc", description)
-        self.assertIn("• Kênh A (Bilibili)", description)
-        self.assertNotIn("Unknown", description)
+        self.assertNotIn("credit_missing", result)
         self.assertEqual(result["sources_used"], ["src_01", "src_02"])
         with self.assertRaises(DocuError):
             clean_tools.upload_package(self.run, {**args, "titles": ["Narrated by an AI voice"]})
+
+    def test_a_source_the_film_shows_but_the_project_lost_is_still_credited(self):
+        # Lead review of #1071: a render can outlive a change of the project's sources; the film still shows that
+        # footage, so the package names it (by the title the project kept) and says so, never dropping it silently.
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        plan["scenes"][2]["slices"].append({"source_id": "src_07", "start": 0.0, "end": 1.0, "at": 14.0, "tier": 0})
+        plan["scenes"][2]["slices"].append({"source_id": "src_08", "start": 0.0, "end": 1.0, "at": 15.0, "tier": 0})
+        write_json(self.run / "visual_plan.json", plan)
+        write_json(context_path(self.run, "src_07"), {"schema_version": 1, "source_id": "src_07", "title": "Cầu cảng Đại Liên", "segments": []})
+        result = clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"]})
+        description = (Path(result["folder"]) / "02_description.txt").read_text(encoding="utf-8")
+        self.assertEqual(result["sources_used"], ["src_01", "src_02", "src_07", "src_08"])
+        self.assertEqual(result["sources_not_in_project"], ["src_07", "src_08"])
+        self.assertEqual(result["credit_missing"], ["src_02"])
+        self.assertTrue(any("src_07, src_08" in problem and "add_sources" in problem for problem in result["problems"]))
+        footage = description.split("FOOTAGE\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(footage[-1], "• Cầu cảng Đại Liên")
+        self.assertEqual(len(footage), 3, "src_08 left nothing to name it by: it is in credits.json and the warning")
+        for word in ("unknown", "not recorded", "n/a", "src_0"):
+            self.assertNotIn(word, description.casefold())
+        credits = json.loads((Path(result["folder"]) / "credits.json").read_text(encoding="utf-8"))["sources"]
+        self.assertEqual([(item["source_id"], item.get("in_project", True), item["title"]) for item in credits][2:],
+                         [("src_07", False, "Cầu cảng Đại Liên"), ("src_08", False, None)])
+
+    def _package_reading(self, source_id: object) -> tuple[list[Path], DocuError | None]:
+        """Build the package from a plan whose last footage slice shows ``source_id``; every file _json read, and the
+        refusal if any."""
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        plan["scenes"][2]["slices"].append({"source_id": source_id, "start": 0.0, "end": 1.0, "at": 14.0, "tier": 0})
+        write_json(self.run / "visual_plan.json", plan)
+        read: list[Path] = []
+        real_json = clean_tools._json
+
+        def spy(path):
+            read.append(Path(path))
+            return real_json(path)
+
+        with mock.patch.object(clean_tools, "_json", side_effect=spy):
+            try:
+                clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"]})
+            except DocuError as error:
+                return read, error
+        return read, None
+
+    def test_a_plan_source_id_that_is_not_a_project_id_is_refused_before_any_path(self):
+        # Lead security review of #1071: the plan is read from JSON, so a slice's source_id may be anything. One that is
+        # not a project id (src_NN) never becomes a path: the package is refused before any read or write.
+        outside = Path(self.temp.name) / "outside"
+        write_json(outside / "source_context.json", {"title": "OUTSIDE SECRET"})
+        package = self.run.parent / "youtube_upload"
+        original = (self.run / "visual_plan.json").read_text(encoding="utf-8")
+        for bad in ("../../outside", "..\\..\\outside", "src_07/../../../../outside", str(outside), outside.as_posix(),
+                    "src_7", "src_007", "src_07\n", "SRC_07", 7, True, ["src_01"], {"id": "src_01"}):
+            with self.subTest(source_id=bad):
+                (self.run / "visual_plan.json").write_text(original, encoding="utf-8")
+                read, refused = self._package_reading(bad)
+                self.assertIsNotNone(refused, "a malformed source id is refused")
+                self.assertIn("src_01", refused.message)
+                self.assertEqual([path for path in read if outside.name in path.parts], [], "nothing outside is read")
+                self.assertFalse(package.exists(), "no package is written from a malformed plan")
+
+    def test_a_linked_source_folder_that_leads_outside_the_project_is_never_read(self):
+        # A valid id whose folder is a symlink or junction to another place: the kept context is not read from there.
+        outside = Path(self.temp.name) / "outside"
+        write_json(outside / "source_context.json", {"title": "OUTSIDE SECRET"})
+        link = context_path(self.run, "src_09").parent
+        link.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.symlink(outside, link, target_is_directory=True)
+        except OSError:  # Windows without the symlink right: a junction needs none
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+        try:
+            self.assertEqual(context_path(self.run, "src_09").resolve(), (outside / "source_context.json").resolve())
+            read, refused = self._package_reading("src_09")
+            self.assertIsNotNone(refused, "a link out of the project is refused")
+            self.assertIn("src_09", refused.message)
+            self.assertEqual([path for path in read if outside.name in path.resolve().parts], [], "nothing outside is read")
+            self.assertFalse((self.run.parent / "youtube_upload").exists())
+        finally:
+            os.rmdir(link) if os.name == "nt" else os.unlink(link)
+        self.assertTrue((outside / "source_context.json").is_file(), "removing the link left the outside alone")
+
+    def test_footage_line_without_a_creator(self):
+        source = SimpleNamespace(title="在海上建一座机场有多难？", origin_url="https://www.bilibili.com/video/BV1rZAmzfEh2", credit=None)
+        self.assertEqual(clean_tools.footage_line(source), "• 在海上建一座机场有多难？ (Bilibili): https://www.bilibili.com/video/BV1rZAmzfEh2")
+        source = SimpleNamespace(title="Tunnel", origin_url=None, credit={"creator": "", "platform": "", "url": "https://youtu.be/x"})
+        self.assertEqual(clean_tools.footage_line(source), "• Tunnel (YouTube): https://youtu.be/x")
+        self.assertEqual(clean_tools.footage_line(SimpleNamespace(title="Local clip", origin_url=None, credit=None)), "• Local clip")
 
     def test_frame_box_maps_a_crop_onto_the_frame(self):
         self.assertEqual(clean_tools.frame_box([1440, 1080], [0.0, 0.0, 1.0]), [0.0, 0.125, 1.0, 0.875])
