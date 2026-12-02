@@ -3,7 +3,8 @@
 Four checks, each returning time intervals of the film (seconds) and a contact sheet to review:
 
 * **flash frames**: picture cuts closer together than ``FLASH_GAP`` (scdet at threshold ``CUT_THRESHOLD`` on a 480 px
-  copy): a slice that starts or ends on the frames of another shot;
+  copy): a slice that starts or ends on the frames of another shot. ``STEP_RUN`` or more such short shots back to back
+  are a timelapse's or hyperlapse's own cadence (the picture jumps every few frames), reported as ``steps``, not flashes;
 * **text on any frame**: the PP-OCRv4 detector on every frame at 640 px, so nothing big shows even for one frame;
 * **text read at 1080p**: detection and recognition (``Recognizer``) every ``READ_EVERY`` s and in each interval the
   first check found. Each reading is classed by looking 0.4 s either side: the same words at the same place while the
@@ -32,6 +33,7 @@ from . import clean, sheets
 from .textcheck import Readers
 
 FLASH_GAP = 0.45
+STEP_RUN = 3
 CUT_THRESHOLD = 9.0
 TEXT_WIDTH = 640
 READ_EVERY = 1.0
@@ -76,9 +78,31 @@ def scene_cuts(ffmpeg: Path, film: Path, threshold: float = CUT_THRESHOLD) -> li
         return parse_scdet(path.read_text(encoding="utf-8", errors="replace")) if path.is_file() else []
 
 
-def flashes(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP) -> list[list[float]]:
+def short_runs(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP) -> list[list[list[float]]]:
+    """The short shots (cuts less than ``gap`` apart), grouped into runs of shots back to back."""
     kept = [t for t in cuts if not _skipped(t, skip)]
-    return [[round(a, 3), round(b, 3)] for a, b in zip(kept, kept[1:]) if b - a < gap]
+    runs: list[list[list[float]]] = []
+    for a, b in zip(kept, kept[1:]):
+        if b - a >= gap:
+            continue
+        shot = [round(a, 3), round(b, 3)]
+        if runs and runs[-1][-1][1] == shot[0]:
+            runs[-1].append(shot)
+        else:
+            runs.append([shot])
+    return runs
+
+
+def flashes(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP) -> list[list[float]]:
+    """Short shots alone or in pairs: frames of another shot at a joint."""
+    return [shot for run in short_runs(cuts, skip, gap) if len(run) < STEP_RUN for shot in run]
+
+
+def steps(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP) -> list[list[float]]:
+    """Runs of ``STEP_RUN`` or more short shots back to back, as [first cut, last cut, shots]: a timelapse or hyperlapse
+    in the source jumping every few frames (a tunnel drive, a build site day by day), not flash frames. Look at the sheet
+    when the footage is not a timelapse."""
+    return [[run[0][0], run[-1][1], len(run)] for run in short_runs(cuts, skip, gap) if len(run) >= STEP_RUN]
 
 
 # ------------------------------------------------------------------------------------------------------------- text
@@ -286,8 +310,11 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         cuts = scene_cuts(ffmpeg, film)
         found = flashes(cuts, skip)
         result["flashes"] = found
+        result["steps"] = steps(cuts, skip)
         made["flashes"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s flash ({round((b - a) * FPS)} fr)")
                                                       for a, b in found], out, "flashes")
+        made["steps"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s {n} steps (timelapse?)")
+                                                    for a, b, n in result["steps"]], out, "steps")
     intervals: list[list[Any]] = []
     if "text" in checks and readers is not None:
         frames, intervals = every_frame_text(ffmpeg, film, readers.detector, skip, cancelled)
@@ -315,7 +342,8 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
                                                    for item in bars], out, "bars")
     overlay = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "overlay"]
     unsure = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "unsure"]
-    result["summary"] = {"flashes": len(result.get("flashes", [])), "text_intervals": len(intervals),
+    result["summary"] = {"flashes": len(result.get("flashes", [])), "steps": len(result.get("steps", [])),
+                         "text_intervals": len(intervals),
                          "overlay_text": len(overlay), "unsure_text": len(unsure),
                          "physical_text": sum(1 for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "physical"),
                          "bars": len(result.get("bars", [])),

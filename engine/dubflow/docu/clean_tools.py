@@ -177,11 +177,14 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
                for item in result.get("reads", [])]
     flagged = [item for item in flagged if item["reads"]]
     return {"film": str(film), "summary": result["summary"], "flashes": result.get("flashes", [])[:60],
+            "steps": result.get("steps", [])[:60],
             "text_reads": flagged[:60], "bars": result.get("bars", [])[:60],
             "text_intervals": (result.get("text") or {}).get("intervals", [])[:60], "skipped": result["skipped"],
             "report": str(out / "check.json"), "sheets": result["sheets"],
             "note": ("overlay: chữ in đè (phụ đề, credit, watermark) phải bỏ; unsure: xem ảnh; physical: chữ trên vật thật "
-                     "(biển hiệu, tên tàu) thường giữ được. Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại")}
+                     "(biển hiệu, tên tàu) thường giữ được. flashes: khung chớp ở chỗ nối, phải sửa; steps: chuỗi cảnh nhảy đều nhịp "
+                     "(timelapse, hyperlapse của nguồn), không tính là lỗi, chỉ xem ảnh nếu nguồn không phải timelapse. "
+                     "Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại")}
 
 
 # ------------------------------------------------------------------------------------------------------------ renders
