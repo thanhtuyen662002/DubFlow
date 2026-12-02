@@ -1,7 +1,7 @@
 DUBFLOW_PR_V1
 Issue: #1070
 Lease-Owner: Claude/issue-1070-upload-package-credits
-Lease-Heartbeat: 2026-12-02T18:50:14Z
+Lease-Heartbeat: 2026-12-02T20:10:03Z
 Tested-Base-SHA: c73960bd11b7ee60acac3ed3c00b4931217dd0d5
 Conflict-Domains: docu-engine, mcp-docu
 Expected-Paths:
