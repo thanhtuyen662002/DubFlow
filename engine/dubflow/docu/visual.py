@@ -180,7 +180,7 @@ def apply_overrides(run_dir: Path, plan: dict[str, Any]) -> list[str]:
     return [f"{dropped} lát cắt đã thay tay không còn chỗ trong kế hoạch mới"] if dropped else []
 
 
-# Subjects and sharpness (ADR-0063).
+# Subjects and sharpness (ADR-0064).
 def load_subjects(run_dir: Path) -> dict[str, dict[str, Any]]:
     """Subjects set by hand per source (``set_source_subject``): {source: {"names": [...], "people": [[start, end]]}}."""
     try:
@@ -780,7 +780,7 @@ def _people(run_dir: Path, source: Any, duration: float, hand: dict[str, dict[st
 def _look(run_dir: Path, source: Any, duration: float, looker: Looker | None, cancelled: Callable[[], bool], status: Any,
           done: int, size: list[int] | None, windows: list[tuple[float, float, list[float] | None]],
           looks: dict[str, dict[str, Any]]) -> tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float, float], ...]]:
-    """Soft windows and motion of one source from its look scan (ADR-0063); none without a looker."""
+    """Soft windows and motion of one source from its look scan (ADR-0064); none without a looker."""
     if looker is not None:
         status.write(done=done, message=f"Đang đo độ nét của {source.id}…")
     scan = look_source(run_dir, source.id, source.video, duration, looker, cancelled)

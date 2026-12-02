@@ -1,4 +1,4 @@
-"""VisualMatcher: B-roll slices for every narrated scene (ADR-0049, phase 2b; Tier-3; ADR-0063).
+"""VisualMatcher: B-roll slices for every narrated scene (ADR-0049, phase 2b; Tier-3; ADR-0064).
 
 Each scene's slot (its narration plus the pause after it) is filled with
 slices cut from the footage its script cites. Rules, in order:
@@ -13,7 +13,7 @@ slices cut from the footage its script cites. Rules, in order:
   held for 5–6 s, and in between the lengths alternate long, short and medium;
   a slice that would leave less than a second of its shot runs on to the
   shot's end, its natural cut;
-* smooth flow (ADR-0063): a camera shot of a source is shown once. The film
+* smooth flow (ADR-0064): a camera shot of a source is shown once. The film
   never leaves a shot and comes back to it (A/B/A), and two slices in a row
   from one shot always continue each other (no jump cut inside a shot), for
   at most ``HOLD_MAX`` s together. Two slices in a row from one source go
@@ -22,13 +22,13 @@ slices cut from the footage its script cites. Rules, in order:
 * footage the scene cites first, then a few seconds around it, then uncited
   footage (the rest of the cited sources or any other source), the closest to
   what the scene is about first; the scene says when it had to look further;
-* subject (ADR-0063, ``subject``): footage of another named subject (a Kansai
+* subject (ADR-0064, ``subject``): footage of another named subject (a Kansai
   video in a film about Dalian) fills only the scenes that name it; a scene
   that cites it without naming it loses that citation. Uncited filler ranks by
   how close the scene's words are to the scenes that cite its source, and by
   what its source lines talk about (``keywords``). Presenter and interview
   stretches are used only by a scene that asks for a person;
-* sharpness (ADR-0063, ``look``): soft, upscaled or blocky stretches rank
+* sharpness (ADR-0064, ``look``): soft, upscaled or blocky stretches rank
   after sharp footage of the same tier, and uncited filler never uses them
   while sharp filler is left;
 * no source range is used twice in the project. When fresh footage runs out,
@@ -124,7 +124,7 @@ class Source:
     # The clean framing (ADR-0062): the only stretches a slice may use, each shown through its own text-free crop.
     # None: every shot's clean part (``windows``).
     clean: tuple[tuple[float, float], ...] | None = None
-    # Stretches measured soft, upscaled or blocky (ADR-0063, ``look``): after sharp footage.
+    # Stretches measured soft, upscaled or blocky (ADR-0064, ``look``): after sharp footage.
     soft: tuple[tuple[float, float], ...] = ()
     # Stretches showing a presenter or an interviewee: only for a scene that asks for a person.
     people: tuple[tuple[float, float], ...] = ()

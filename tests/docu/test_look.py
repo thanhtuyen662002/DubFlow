@@ -1,4 +1,4 @@
-"""ADR-0063: how sharp and how steady a source looks (``look``) and the film's blur check (``filmqa``)."""
+"""ADR-0064: how sharp and how steady a source looks (``look``) and the film's blur check (``filmqa``)."""
 from __future__ import annotations
 
 from pathlib import Path

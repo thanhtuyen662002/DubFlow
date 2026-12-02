@@ -1,4 +1,4 @@
-"""How a picture plan flows from slice to slice (ADR-0063).
+"""How a picture plan flows from slice to slice (ADR-0064).
 
 A viewer feels the cut break when the film leaves a camera shot and comes back to it (A/B/A), when two slices in a
 row jump inside one shot (a jump cut), when a slice is too short to read, or when a shot is shown again later. All of

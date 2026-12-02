@@ -174,7 +174,7 @@ class MatcherTests(unittest.TestCase):
                 source = by_id[piece.source_id]
                 same_shot = source.shot(piece.start + 0.06) == source.shot(previous.end - 0.06)
                 self.assertTrue(not same_shot or abs(piece.start - previous.end) <= matcher.JOIN, (previous, piece))
-        # Every camera shot is shown once (ADR-0063).
+        # Every camera shot is shown once (ADR-0064).
         shown = [(p.source_id, by_id[p.source_id].shot((p.start + p.end) / 2)) for p in slices]
         runs = [shot for n, shot in enumerate(shown) if n == 0 or shown[n - 1] != shot]
         self.assertEqual(len(runs), len(set(runs)), runs)

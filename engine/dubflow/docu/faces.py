@@ -1,4 +1,4 @@
-"""Faces in the footage (ADR-0063): the presenter and interview stretches a scene should not get unasked.
+"""Faces in the footage (ADR-0064): the presenter and interview stretches a scene should not get unasked.
 
 OpenCV YuNet (``face_detection_yunet_2023mar.onnx``, MIT, model profile ``production-face-yunet-v1``, downloaded on
 first use from a pinned revision and checked against its SHA-256) runs on onnxruntime and numpy only. Each source is

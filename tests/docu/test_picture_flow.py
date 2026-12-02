@@ -1,4 +1,4 @@
-"""ADR-0063: the picture plan is subject-true, smooth and sharp (matcher rules and their wiring in plan_visuals)."""
+"""ADR-0064: the picture plan is subject-true, smooth and sharp (matcher rules and their wiring in plan_visuals)."""
 from __future__ import annotations
 
 import json

@@ -2,7 +2,7 @@
 
 DubFlow uses this face-detection model to find the presenter, interview and
 talking-head stretches of documentary footage, so a scene that does not ask
-for a person never gets one (ADR-0063). It only finds where faces are; it
+for a person never gets one (ADR-0064). It only finds where faces are; it
 never recognises who anyone is, and nothing about a face leaves the computer.
 
 - Model: `face_detection_yunet_2023mar.onnx`, YuNet as published in the OpenCV

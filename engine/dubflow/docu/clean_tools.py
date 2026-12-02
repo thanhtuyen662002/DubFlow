@@ -72,7 +72,7 @@ def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[
     blocked = visual.load_blocks(run).get(source.id, [])
     windows, size = visual.clean_source(run, source.id, source.video, duration, list(cuts), ffmpeg=ffmpeg, scanner=scanner,
                                         identity=identity, blocked=blocked, cancelled=cancelled)
-    # How each window will look in the 1080p film (ADR-0063): soft, upscaled or blocky ones rank last.
+    # How each window will look in the 1080p film (ADR-0064): soft, upscaled or blocky ones rank last.
     scan = visual.look_source(run, source.id, source.video, duration, looker, cancelled)
     judged = size or (scan or {}).get("analysed")
     rows, crops = [], {}

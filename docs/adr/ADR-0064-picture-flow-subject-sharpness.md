@@ -1,4 +1,4 @@
-# ADR-0063: A subject-true, smooth and sharp picture plan
+# ADR-0064: A subject-true, smooth and sharp picture plan
 
 Status: Accepted. Issue #1072. Follows ADR-0049 (the matcher) and ADR-0062 (clean framing and the film check).
 

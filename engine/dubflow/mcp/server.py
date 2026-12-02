@@ -450,7 +450,7 @@ class Server:
                           looker=look.looker(self.install.ffmpeg), facer=self._facer())
 
     def _facer(self) -> Any:
-        """The face scanner (ADR-0063), its model downloaded and loaded on first use; None without its profile."""
+        """The face scanner (ADR-0064), its model downloaded and loaded on first use; None without its profile."""
         from engine.dubflow.docu import faces
         from engine.dubflow.models.runtime import ensure_model_profile
 

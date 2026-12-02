@@ -86,7 +86,7 @@ That work also showed gaps in DubFlow itself:
 
 ## Follow-up
 
-ADR-0063 (#1072) makes the plan subject-true, smooth and sharp:
+ADR-0064 (#1072) makes the plan subject-true, smooth and sharp:
 
 - each camera shot is shown once, so there are no A/B/A splits or jump cuts;
 - another subject's footage stays out of scenes that do not name it;

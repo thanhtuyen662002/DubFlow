@@ -206,7 +206,7 @@ def _slice_state(index: int, piece: dict[str, Any]) -> dict[str, Any]:
         # Its own window of the source (ADR-0062): x, y, size of the source's 16:9 frame; never covered.
         state["crop"] = clean.crop_json(piece["crop"])
     if piece.get("flags"):
-        # What the plan needed for it when fresh, sharp, on-subject footage ran out (ADR-0063).
+        # What the plan needed for it when fresh, sharp, on-subject footage ran out (ADR-0064).
         state["flags"] = piece["flags"]
     return state
 

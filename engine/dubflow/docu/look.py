@@ -1,4 +1,4 @@
-"""How sharp and how steady a source looks, measured from its pixels (ADR-0063).
+"""How sharp and how steady a source looks, measured from its pixels (ADR-0064).
 
 A clean window can still look bad on a 1080p film: a source upscaled from 720p, a stretch smeared by a fast pan, an
 out-of-focus moment, a heavily compressed upload whose 8-pixel blocks show on water or foliage. ``scan`` samples a
@@ -6,7 +6,7 @@ source ``LOOK_FPS`` times a second at its own resolution (at most ``LOOK_WIDTH``
 
 * ``edge``: the median width in pixels of its strong edges (contrast over ``EDGE_CONTRAST`` within 9 pixels, the
   steepest one-pixel step at the window's centre): 1.9–3.2 on the medians of 13 sharp 1080p sources measured for
-  ADR-0063, 4 and more on soft or upscaled footage at the film's scale;
+  ADR-0064, 4 and more on soft or upscaled footage at the film's scale;
 * ``tex``: the mean two-pixel difference (how much detail there is at all: sky, fog and water have little, and their
   edge width says little);
 * ``block``: how much stronger the one-pixel steps on the 8-pixel grid are than elsewhere (1.0 none, 1.6 and up:

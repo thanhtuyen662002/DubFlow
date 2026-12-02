@@ -1,4 +1,4 @@
-"""Checking a rendered film frame by frame before anyone else sees it (ADR-0062, ADR-0063).
+"""Checking a rendered film frame by frame before anyone else sees it (ADR-0062, ADR-0064).
 
 Six checks, each returning time intervals of the film (seconds) and a contact sheet to review:
 
@@ -14,14 +14,14 @@ Six checks, each returning time intervals of the film (seconds) and a contact sh
 * **black bars**: a straight dark edge (2–120 px at 1080p) on any side of a frame whose picture is otherwise lit,
   from row and column brightness (the bundled FFmpeg has no cropdetect, and cropdetect takes a logo on a bar for
   picture). Night and dark CG shots can still look like bars: review the sheet;
-* **blur** (ADR-0063): every frame at 1080p, three numbers from every fourth row and column: the detail (mean
+* **blur** (ADR-0064): every frame at 1080p, three numbers from every fourth row and column: the detail (mean
   two-pixel difference), the sharpness (one-pixel over two-pixel differences: low when edges are smeared over several
   pixels) and the 8-pixel blocks (one-pixel steps on the codec's 8-pixel grid over those elsewhere). A frame is
   ``blocky`` when its blocks pass ``BLOCKY_FILM`` with detail to show them (the Tập 3 7:28 seals on rippling water:
   2.0 against 1.0–1.6 elsewhere), ``soft`` when it lost most of its slice's detail and sharpness (an encoder starving,
   a focus pull), and a whole slice is ``soft`` when it is much less sharp than the film's own norm (an upscaled or
   out-of-focus source). Each slice of the plan is one judged stretch; without a plan the film is;
-* **continuity** (ADR-0063): from the plan the film was rendered from, A/B/A splits of one source shot, jump cuts
+* **continuity** (ADR-0064): from the plan the film was rendered from, A/B/A splits of one source shot, jump cuts
   inside one shot, slices too short to read and shots shown again (``continuity``).
 
 Spans where the film shows a generated picture (the satellite map, data slides) and, on a render with graphics on,
