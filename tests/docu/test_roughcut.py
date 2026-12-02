@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 import wave
 
 from engine.dubflow.docu import matcher, roughcut, script
@@ -134,8 +135,8 @@ class RunTests(unittest.TestCase):
 
             def runner(argv, cwd, cancelled):
                 calls.append(argv)
-                if "h264_mf" in argv:
-                    raise ProductError("Render video thất bại: no Media Foundation")
+                if "libopenh264" in argv:
+                    raise ProductError("Render video thất bại: no OpenH264")
                 Path(cwd, Path(argv[-1]).name).write_bytes(b"mp4")
             result = roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: (1920, 1080), ffmpeg_runner=runner)
             self.assertEqual(result["state"], "COMPLETED", result)
@@ -145,8 +146,15 @@ class RunTests(unittest.TestCase):
             self.assertEqual(result["duration"], 6.0 + roughcut.END_CARD)
             self.assertEqual(json.loads((run / "source_credit.json").read_text(encoding="utf-8"))["sources"][0]["source_id"], "src_01")
             self.assertIn("0:00 The Hook", (run / "description.txt").read_text(encoding="utf-8"))
-            frames = [argv[argv.index("-frames:v") + 1] for argv in calls if "-frames:v" in argv and "libopenh264" in argv]
+            frames = [argv[argv.index("-frames:v") + 1] for argv in calls if "-frames:v" in argv and "h264_mf" in argv]
             self.assertEqual(frames[:2], ["90", "90"])
+            # The film's quality on every slice and the card: 20 Mb/s on Media Foundation (#1075), not 8.
+            encoded = [argv for argv in calls if "-frames:v" in argv and "h264_mf" in argv]
+            self.assertEqual(len(encoded), 3)
+            for argv in encoded:
+                self.assertEqual(argv[argv.index("-b:v") + 1], "20000000")
+            # One lossy step: the join and the mux copy the picture.
+            self.assertEqual(calls[-1][calls[-1].index("-c:v") + 1], "copy")
             # Again: every slice is reused; only the card and the mux run.
             calls.clear()
             roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: (1920, 1080), ffmpeg_runner=runner)
@@ -156,6 +164,29 @@ class RunTests(unittest.TestCase):
             stale = roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: (1920, 1080), ffmpeg_runner=runner)
             self.assertEqual(stale["state"], "FAILED")
             self.assertIn("cũ", stale["message"])
+
+    def test_the_film_probes_the_encoders_and_encodes_at_quick_sync_film_quality(self):
+        # MCP's render_rough_cut passes no encoders: the render itself asks which ones work (#1075).
+        from engine.dubflow.media import encoders as h264
+        with TemporaryDirectory() as temp:
+            run, spec, plan = _project(Path(temp))
+            calls = []
+
+            def fake(argv, cwd, cancelled):
+                calls.append(argv)
+                Path(cwd, Path(argv[-1]).name).write_bytes(b"mp4")
+            with mock.patch.object(roughcut, "run_ffmpeg", fake), \
+                    mock.patch.object(h264, "h264_encoders", return_value=("h264_qsv", "libopenh264", "h264_mf")) as chosen:
+                result = roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: (1920, 1080), ffmpeg_runner=fake)
+            self.assertEqual(result["state"], "COMPLETED", result)
+            chosen.assert_called_once_with(Path("ffmpeg"))
+            slices = [argv for argv in calls if "-frames:v" in argv]
+            self.assertEqual(len(slices), 2)
+            for argv in slices:
+                self.assertEqual(argv[argv.index("-c:v"):argv.index("-c:v") + 10], h264.film_args("h264_qsv"))
+                self.assertEqual([argv[i + 1] for i, item in enumerate(argv) if item == "-pix_fmt"], ["nv12"])
+            receipt = json.loads((run / ".dubflow-work/render/slice-0001.json").read_text(encoding="utf-8"))
+            self.assertEqual((receipt["encoder"], receipt["key"]["recipe"]), ("h264_qsv", "docu-roughcut-v9"))
 
     def test_number_cards_captions_and_music_are_in_the_rough_cut(self):
         # 2026-11-04 test: the draft had only B-roll and the voice; the script's cards were editor-only.
