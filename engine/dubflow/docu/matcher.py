@@ -89,6 +89,9 @@ class Source:
     heavy: bool = False
     # A heavy watermark and big text most of the time: only when nothing else exists.
     usable: bool = True
+    # The clean framing (ADR-0062): the only stretches a slice may use, each shown through its own text-free crop.
+    # None: every shot's clean part (``windows``).
+    clean: tuple[tuple[float, float], ...] | None = None
 
     @cached_property
     def _line_starts(self) -> tuple[list[float], float]:
@@ -96,7 +99,10 @@ class Source:
 
     @cached_property
     def windows(self) -> tuple[tuple[float, float], ...]:
-        """The clean part of every shot: its bounds moved ``SHOT_MARGIN`` in from each scdet cut."""
+        """The clean part of every shot: its bounds moved ``SHOT_MARGIN`` in from each scdet cut (in the clean
+        framing, the text-free windows)."""
+        if self.clean is not None:
+            return tuple(self.clean)
         bounds = [0.0, *(cut for cut in self.cuts if 0.0 < cut < self.duration), self.duration]
         found = []
         for a, b in zip(bounds, bounds[1:]):
@@ -259,7 +265,8 @@ def _candidates(scene: Scene, sources: dict[str, Source], *, crossed: bool) -> l
     With ``crossed`` the whole source is one window (the old behaviour, a last resort).
     """
     def windows(source: Source) -> Sequence[tuple[float, float]]:
-        return ((0.0, source.duration),) if crossed else source.windows
+        # Clean windows are never crossed: past their edge the crop would show text.
+        return ((0.0, source.duration),) if crossed and source.clean is None else source.windows
 
     found: list[tuple[int, int, str, float, float, float, float]] = []
     cited = [ref for ref in scene.refs if ref.source_id in sources]

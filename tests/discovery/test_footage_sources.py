@@ -195,7 +195,9 @@ class CliTests(SourceTest):
         saved = sample("skypixel_video_detail")["response_json"]
         client, _ = self.client(reply(saved))
         result = self.invoke(["skypixel", "media", "--id", saved["data"]["item"]["slug"]], client)
-        self.assertEqual(set(result), {"ok", "url", "quality", "license", "width", "height"})
+        self.assertEqual(set(result), {"ok", "url", "quality", "license", "creator", "width", "height"})
+        # Who shot it, for the film's credits (ADR-0062).
+        self.assertEqual(result["creator"], str((saved["data"]["item"].get("user") or {}).get("name") or "").strip()[:120])
 
     def test_usage_errors(self):
         for argv in (["skypixel", "media"], ["bilibili", "media", "--id", "x"], ["bilibili", "search", "--query", "x", "--cursor", "abc"],

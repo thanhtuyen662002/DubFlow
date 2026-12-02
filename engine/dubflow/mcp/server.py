@@ -14,7 +14,7 @@ from typing import Any, Callable, TextIO
 
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio
 from engine.dubflow.mcp.activity import Activity, default_path
-from engine.dubflow.docu import capcut_draft, intake, mcp_tools, overlays, roughcut, visual
+from engine.dubflow.docu import capcut_draft, clean_tools, intake, mcp_tools, overlays, roughcut, visual
 from engine.dubflow.docu.project import DocuError, load_spec, spec_path
 
 PROTOCOL = "2025-06-18"
@@ -36,6 +36,12 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "create_project (speech is recognised when a source has no .srt; music-only B-roll is fine) -> get_script_brief -> "
                 "write the script yourself and "
                 "save_script -> narrate -> plan_visuals -> render_rough_cut. An existing one: list_projects, then inspect_timeline_state. "
+                "Clean picture (no burned-in text, no blur covers): framing clean crops every slice to its own text-free window "
+                "(zoom up to 1.3x, 1.5x on 4K); find_clean_windows shows a source's windows, check_clean_window reads what a crop "
+                "shows at source resolution, verify_clean_plan reads every slice and re-plans around text, add_sources grows the "
+                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars) before anyone sees it. "
+                "render_rough_cut save_as keeps a render by name; export_upload_package builds the YouTube folder (sources need a "
+                "creator: download_video records it, set_source_credit sets it). "
                 "Plan edits (replace_timeline_clip, apply_smart_label_overlay, adjust_pacing_and_transitions, set_framing) take effect after "
                 "render_rough_cut. Not limited to the planned slices: edit_scene_cuts cuts a scene freely (any number of cuts, any "
                 "length, source and start, each with its own cover), edit_timeline_cuts lays cuts along the film's time across "
@@ -65,6 +71,12 @@ _LOGOS = {"type": "array", "maxItems": 16, "description": "Logo / watermark boxe
 _COVER = {"type": ["object", "null"], "additionalProperties": False, "properties": {"band": _BAND, "logos": _LOGOS},
           "description": "This cut's own cover (blurred and darkened in place), for footage whose captions or logos differ from the "
                          "rest of its source; omit or null for the source's cover"}
+_CROP = {"type": ["object", "null"], "additionalProperties": False, "required": ["x", "y", "size"],
+         "description": "This cut's own window of the source (clean framing, ADR-0062): x, y and size as fractions of the "
+                        "source's largest centred 16:9 rectangle; zoom = 1/size, at most 1.3 (1.5 on 4K). Shown whole, never "
+                        "covered. Omit: in the clean framing the text-free one the scan allows; null: the whole frame",
+         "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1},
+                        "size": {"type": "number", "minimum": 0.6, "maximum": 1}}}
 _CUT_SOURCE = {"type": "string", "description": "src_01… (inspect_timeline_state lists the sources and their durations)"}
 _CUT_START = {"type": "number", "minimum": 0, "description": "Seconds into the source where the cut's footage starts"}
 _SCENE_CUT = {"type": "object", "additionalProperties": False, "properties": {
@@ -75,10 +87,10 @@ _SCENE_CUT = {"type": "object", "additionalProperties": False, "properties": {
                "cut runs to the end of the scene"},
     "planned": {"type": "integer", "minimum": 0, "description": "Keep the plan's slice with this index as planned (its footage, or "
                 "the satellite map / data slide drawn there) instead of giving source_id and start"},
-    "cover": _COVER}}
+    "cover": _COVER, "crop": _CROP}}
 _TIMELINE_CUT = {"type": "object", "additionalProperties": False, "required": ["at", "source_id", "start"], "properties": {
     "at": {"type": "number", "minimum": 0, "description": "Film seconds where the cut starts; it runs until the next cut's at"},
-    "source_id": _CUT_SOURCE, "start": _CUT_START, "cover": _COVER}}
+    "source_id": _CUT_SOURCE, "start": _CUT_START, "cover": _COVER, "crop": _CROP}}
 
 _SOURCE = {"type": "object", "additionalProperties": False, "required": ["video"], "properties": {
     "video": {"type": "string", "description": "Absolute path of the video (e.g. from download_video)"},
@@ -99,10 +111,13 @@ TOOLS = [
     _tool("create_project", "Create a documentary project from 2-15 local videos (6-12 give a rich B-roll pool), like the page's Tạo dự án. "
           "A source without subtitles has its speech recognised (faster-whisper on this computer, a few minutes per video). "
           "Music-only B-roll (drone, stock, timelapse) needs no .srt: a source with no speech is kept as pictures, marked "
-          "speech false in the result's sources (with a note), and has no source lines to cite or numbers to vouch for.",
+          "speech false in the result's sources (with a note), and has no source lines to cite or numbers to vouch for. "
+          "Credits come from download_video's record (creator) or the creator given here; add more later with add_sources.",
           {"title": {"type": "string", "maxLength": 120}, "topic": {"type": "string", "maxLength": 600},
            "target_minutes": {"type": "integer", "minimum": 3, "maximum": 20},
-           "framing": {"type": "string", "enum": ["none", "letterbox_235", "overscan_108"], "description": "letterbox_235 hides low captions best"},
+           "framing": {"type": "string", "enum": ["none", "letterbox_235", "overscan_108", "clean"],
+                       "description": "clean: every slice cropped to its own text-free window, nothing covered (best for "
+                                      "footage with captions, credits or watermarks); letterbox_235 hides low captions"},
            "burn_end_credits": {"type": "boolean"}, "source_language": {"type": "string", "enum": ["zh", "en"]},
            "sources": {"type": "array", "minItems": 2, "maxItems": 15, "items": _SOURCE}},
           ["title", "target_minutes", "sources"]),
@@ -131,7 +146,7 @@ TOOLS = [
           "length, set by the narration. The choice survives a new plan (pacing, framing). Re-render to see it.",
           {"project": _PROJECT, "scene_id": {"type": "string"}, "clip_index": {"type": "integer", "minimum": 0},
            "new_source_id": {"type": "string", "description": "src_01…"},
-           "start_time": {"type": "number", "minimum": 0, "description": "Seconds into the source"}},
+           "start_time": {"type": "number", "minimum": 0, "description": "Seconds into the source"}, "crop": _CROP},
           ["project", "scene_id", "clip_index", "new_source_id", "start_time"]),
     _tool("edit_scene_cuts", "Cut one or more scenes freely, not limited to the planned slices, as the editor's cut view does: any "
           "number of cuts (each at least 0.5 s), any length, any source and start, each with its own cover if needed; a cut "
@@ -178,9 +193,10 @@ TOOLS = [
            "ken_burns_intensity": {"type": "number", "minimum": 0, "maximum": 0.1, "description": "0 turns it off; 0.04 is the default"}},
           ["project"]),
     _tool("set_framing", "Change the project's framing look without redoing narration, scans or hand-picked slices: none, "
-          "letterbox_235 (2.35:1 bars, hides low captions best) or overscan_108. Returns which sources still need their caption band "
-          "blurred and darkened in place. Re-render to see it.",
-          {"project": _PROJECT, "preset": {"type": "string", "enum": ["none", "letterbox_235", "overscan_108"]}}, ["project", "preset"]),
+          "letterbox_235 (2.35:1 bars, hides low captions best), overscan_108, or clean (each slice cropped to its own text-free "
+          "window, nothing covered; switching to or from clean needs plan_visuals again). Returns which sources still need their "
+          "caption band blurred and darkened in place. Re-render to see it.",
+          {"project": _PROJECT, "preset": {"type": "string", "enum": ["none", "letterbox_235", "overscan_108", "clean"]}}, ["project", "preset"]),
     _tool("set_render_options", "What the next render_rough_cut draws and plays: the script's number cards and lower-thirds "
           "(graphics, on by default), English captions burned in (captions, off by default: YouTube takes captions_en.srt), "
           "the music bed (music: generated per chapter mood, file with music_path, or none), ducked under the narration, "
@@ -192,8 +208,57 @@ TOOLS = [
            "music": {"type": "string", "enum": ["generated", "file", "none"]},
            "music_path": {"type": "string", "description": "Absolute path of the user's own music file (MP3, WAV, M4A, AAC, FLAC, OGG, OPUS)"}},
           ["project"]),
-    _tool("render_rough_cut", "Render documentary.mp4 from the plan and narration (unchanged slices are reused). Can take minutes.",
-          {"project": _PROJECT}, ["project"]),
+    _tool("render_rough_cut", "Render documentary.mp4 from the plan and narration (unchanged slices are reused). Can take minutes. "
+          "Each render replaces documentary.mp4: save_as also keeps this one as renders\\<name>.mp4 with its plan, options and mix "
+          "report (list_renders; check_film and export_upload_package take the name).",
+          {"project": _PROJECT, "save_as": {"type": "string", "maxLength": 60, "description": "e.g. final-full or picture-voice"}},
+          ["project"]),
+    _tool("list_renders", "The renders kept with render_rough_cut save_as.", {"project": _PROJECT}, ["project"], read_only=True),
+    _tool("add_sources", "Add videos to a project's B-roll pool (up to 40 sources in all) without starting over: they get the next "
+          "source ids, speech is recognised when no .srt is given; script, narration and hand cuts stay. Run plan_visuals again "
+          "to use them.",
+          {"project": _PROJECT, "sources": {"type": "array", "minItems": 1, "maxItems": 25, "items": _SOURCE},
+           "source_language": {"type": "string", "enum": ["zh", "en"]}}, ["project", "sources"]),
+    _tool("set_source_credit", "Set who made a source (the original channel or uploader) for the film's credits; "
+          "inspect_timeline_state marks sources with credit_missing. export_upload_package refuses while a used source has none.",
+          {"project": _PROJECT, "source_id": _CUT_SOURCE, "creator": {"type": "string", "maxLength": 120},
+           "platform": {"type": "string", "maxLength": 40}, "url": {"type": "string"}}, ["project", "source_id", "creator"]),
+    _tool("find_clean_windows", "A source's clean windows: the stretches whose burned-in text, logos and black bars a crop of "
+          "at most 1.3x (1.5x on 4K) keeps out, each with its crop, from a whole-frame text scan (cached; minutes the first "
+          "time). sheet true also draws each window on its frame (contact sheets under the project's qa folder).",
+          {"project": _PROJECT, "source_id": _CUT_SOURCE, "sheet": {"type": "boolean"}}, ["project", "source_id"]),
+    _tool("check_clean_window", "Read the text a crop window of a source really shows, 4 frames a second at the source's own "
+          "resolution (detector and recogniser): faint credits, disclaimers, sliding titles, labels and subtitles that start "
+          "mid-shot. Returns what was read and when, and the clean stretches. At most 120 s per call.",
+          {"project": _PROJECT, "source_id": _CUT_SOURCE, "start": {"type": "number", "minimum": 0},
+           "end": {"type": "number", "minimum": 0}, "crop": _CROP}, ["project", "source_id", "start", "end"], read_only=True),
+    _tool("verify_clean_plan", "Read every footage slice of the plan inside its crop window (as check_clean_window). In the clean "
+          "framing with fix (default), the stretches that read text are left out and the plan is made again, up to rounds "
+          "times; hand-picked slices are only reported. Can take many minutes on a long film.",
+          {"project": _PROJECT, "fix": {"type": "boolean"}, "rounds": {"type": "integer", "minimum": 0, "maximum": 5}}, ["project"]),
+    _tool("check_film", "Check a render frame by frame before anyone sees it: flash frames (cuts under 0.45 s apart), text on any "
+          "frame (detector on every frame), text read at 1080p classed overlay (burned on: captions, credits, watermarks, "
+          "semi-transparent too) / physical (signs, a ship's name) / unsure, and black bars. The map, data slides, number cards, "
+          "labels and the end card are the film's own and not flagged. Writes check.json and contact sheets under qa. Takes "
+          "several minutes.",
+          {"project": _PROJECT, "render": {"type": "string", "description": "A name from list_renders; default documentary.mp4"},
+           "checks": {"type": "array", "items": {"type": "string", "enum": ["flashes", "text", "read", "bars"]},
+                      "description": "Default all four"},
+           "every": {"type": "number", "minimum": 0.25, "maximum": 5, "description": "Seconds between 1080p reads (default 1)"}},
+          ["project"], read_only=True),
+    _tool("export_upload_package", "Build the YouTube upload folder (youtube_upload next to the run): 00_video.mp4, titles (A/B), "
+          "description (intro paragraphs, chapters, key numbers, question, footage credits of the sources the film shows, "
+          "hashtags), tags and English captions. Refused while a source the film shows has no known creator, or when the text "
+          "names voice or music generators.",
+          {"project": _PROJECT, "render": {"type": "string"},
+           "titles": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string", "maxLength": 100}},
+           "intro": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
+           "chapters": {"type": "array", "maxItems": 30, "items": {"type": "object", "additionalProperties": False,
+                        "required": ["scene_id", "label"], "properties": {"scene_id": {"type": "string"}, "label": {"type": "string"}}},
+                        "description": "Default: the four acts"},
+           "key_numbers": {"type": "array", "maxItems": 12, "items": {"type": "string"}}, "question": {"type": "string"},
+           "hashtags": {"type": "string"}, "tags": {"type": "array", "maxItems": 60, "items": {"type": "string"}}},
+          ["project", "titles"]),
     _tool("sync_to_capcut_draft", "Write the rough cut as a CapCut PC draft (one clip per slice plus the narration) and list it first in "
           "CapCut's projects. CapCut must be closed.",
           {"project": _PROJECT, "capcut_drafts_dir": {"type": "string", "description": "Default: CapCut's own draft folder"}}, ["project"]),
@@ -292,15 +357,15 @@ class Server:
                 continue
         return found + [root for root in self.chosen if root not in found]
 
-    def _replan(self, run: Path) -> dict[str, Any]:
+    def _scanner(self) -> tuple[Callable[[], Any] | None, dict[str, Any] | None]:
+        """The text detector (made on first use) and its identity for the scan caches; (None, None) without its profile."""
         from engine.dubflow.ocr import caption_scan
         from engine.dubflow.models.runtime import ensure_model_profile
         import hashlib
 
-        spec = load_spec(spec_path(run))
         profile = self.install.app_root / visual.OCR_PROFILE
         if not profile.is_file():
-            return visual.run(run, spec, ffmpeg=self.install.ffmpeg, scanner=None, ocr_identity=None)
+            return None, None
         manifest = json.loads(profile.read_text(encoding="utf-8"))
         identity = {"recipe": caption_scan.SCAN_RECIPE, "profile": hashlib.sha256(profile.read_bytes()).hexdigest()}
 
@@ -308,6 +373,35 @@ class Server:
             ensure_model_profile(profile, self.install.model_root)
             from engine.dubflow import resources
             return caption_scan.CaptionScanner(self.install.model_root / manifest["model_path"], self.install.ffmpeg, threads=resources.cpu_threads(4))
+        return scanner, identity
+
+    def _readers(self) -> Any:
+        """The detector and the recogniser (ADR-0062), each downloaded and loaded on first use."""
+        from engine.dubflow.docu.textcheck import Readers
+        from engine.dubflow.models.runtime import ensure_model_profile
+        from engine.dubflow.ocr import recognize
+
+        scanner, _identity = self._scanner()
+        profile = self.install.app_root / recognize.PROFILE
+        if scanner is None or not profile.is_file():
+            raise DocuError("Thiếu model đọc chữ (OCR) của DubFlow; hãy cài lại DubFlow")
+
+        def recognizer():
+            ensure_model_profile(profile, self.install.model_root)
+            from engine.dubflow import resources
+            manifest = json.loads(profile.read_text(encoding="utf-8"))
+            return recognize.Recognizer(self.install.model_root / manifest["model_path"], threads=resources.cpu_threads(4))
+        return Readers(scanner, recognizer)
+
+    def _probe(self, video: Path) -> tuple[int, int]:
+        found = sources.probe_size(self.install.ffprobe, video)
+        if not found.get("width") or not found.get("height"):
+            raise DocuError(f"Không đọc được kích thước video {video.name}")
+        return int(found["width"]), int(found["height"])
+
+    def _replan(self, run: Path) -> dict[str, Any]:
+        spec = load_spec(spec_path(run))
+        scanner, identity = self._scanner()
         return visual.run(run, spec, ffmpeg=self.install.ffmpeg, scanner=scanner, ocr_identity=identity)
 
     def call(self, name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
@@ -347,9 +441,15 @@ class Server:
         if name == "download_video":
             page = str(args.get("url") or "")
             fetch, extra = sources.resolve_download_url(page)
-            got = intake.download(fetch, version_root=install.app_root.parent,
-                                  data_root=install.model_root.parent, folder=intake.default_base() / "DubFlow Sources")
-            return _text({**got, "page_url": page, **extra, **sources.probe_size(install.ffprobe, Path(got["video"]))})
+            # Who made it, recorded with the file for the film's credits (ADR-0062).
+            credit = {"creator": extra["creator"], "platform": extra.get("platform", "")} if extra.get("creator") else sources.creator_of(page)
+            got = intake.download(fetch, version_root=install.app_root.parent, data_root=install.model_root.parent,
+                                  folder=intake.default_base() / "DubFlow Sources", extra={"page_url": page, **credit})
+            result = {**got, "page_url": page, **extra, **credit, **sources.probe_size(install.ffprobe, Path(got["video"]))}
+            if not credit.get("creator"):
+                result["credit_missing"] = True
+                result["note"] = "Không tìm được tác giả gốc: truyền creator khi create_project/add_sources hoặc gọi set_source_credit"
+            return _text(result)
         if name == "list_voices":
             return _text(intake.voices(install.app_root))
         if name == "create_project":
@@ -387,7 +487,8 @@ class Server:
         if name == "inspect_timeline_state":
             return _text(mcp_tools.inspect(run))
         if name == "replace_timeline_clip":
-            return _text(mcp_tools.replace_clip(run, args.get("scene_id"), args.get("clip_index"), args.get("new_source_id"), args.get("start_time")))
+            return _text(mcp_tools.replace_clip(run, args.get("scene_id"), args.get("clip_index"), args.get("new_source_id"),
+                                                args.get("start_time"), args.get("crop")))
         if name == "edit_scene_cuts":
             return _text(mcp_tools.edit_scene_cuts(run, args.get("scenes")))
         if name == "edit_timeline_cuts":
@@ -412,11 +513,39 @@ class Server:
             return _text(mcp_tools.adjust_pacing(run, self.install, chapter=args.get("chapter"), max_clip_duration=args.get("max_clip_duration"),
                                                  ken_burns_intensity=args.get("ken_burns_intensity"), replan=self._replan))
         if name == "render_rough_cut":
+            if args.get("save_as") is not None:
+                clean_tools.checked_name(args.get("save_as"))
             status = roughcut.run(run, load_spec(spec_path(run)), ffmpeg=self.install.ffmpeg,
                                   probe=lambda video: roughcut.probe_display(self.install.ffprobe, video))
             if status.get("state") != "COMPLETED":
                 raise DocuError(str(status.get("message")))
+            if args.get("save_as") is not None:
+                status = {**status, "saved": clean_tools.save_render(run, args.get("save_as"), status)}
             return _text(status)
+        if name == "list_renders":
+            return _text({"renders": clean_tools.list_renders(run)})
+        if name == "add_sources":
+            return _text(intake.add_sources(run, args.get("sources"), app_root=install.app_root, model_root=install.model_root,
+                                            ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, language=args.get("source_language") or "zh"))
+        if name == "set_source_credit":
+            return _text(intake.set_source_credit(run, args.get("source_id"), args.get("creator"), args.get("platform"), args.get("url")))
+        if name == "find_clean_windows":
+            scanner, identity = self._scanner()
+            if scanner is None or identity is None:
+                raise DocuError("Thiếu model dò chữ (OCR) của DubFlow; hãy cài lại DubFlow")
+            return _text(clean_tools.find_windows(run, args.get("source_id"), ffmpeg=install.ffmpeg, scanner=scanner, identity=identity,
+                                                  sheet=bool(args.get("sheet"))))
+        if name == "check_clean_window":
+            return _text(clean_tools.check_window(run, args.get("source_id"), args.get("start"), args.get("end"), args.get("crop"),
+                                                  ffmpeg=install.ffmpeg, readers=self._readers(), probe=self._probe))
+        if name == "verify_clean_plan":
+            return _text(clean_tools.verify(run, ffmpeg=install.ffmpeg, readers=self._readers(), probe=self._probe, replan=self._replan,
+                                            fix=bool(args.get("fix", True)), rounds=int(args.get("rounds", 3))))
+        if name == "check_film":
+            return _text(clean_tools.check_film(run, render=args.get("render"), checks=args.get("checks"), every=args.get("every"),
+                                                ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, readers=self._readers()))
+        if name == "export_upload_package":
+            return _text(clean_tools.upload_package(run, args))
         if name == "sync_to_capcut_draft":
             root = Path(args["capcut_drafts_dir"]) if args.get("capcut_drafts_dir") else capcut_draft.default_root()
             return _text(capcut_draft.export(run, load_spec(spec_path(run)), root=root))

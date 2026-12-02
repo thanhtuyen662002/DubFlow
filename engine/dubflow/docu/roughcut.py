@@ -19,7 +19,7 @@ from typing import Any, Callable, Sequence
 from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import audiolib, automix, graphics, infographic, mapgen, overlays, safezone, soundscape
+from . import audiolib, automix, clean, graphics, infographic, mapgen, overlays, safezone, soundscape
 from .narration import _Status
 from .project import DocuError, Spec, replace, script_path, work_dir, write_json
 from .script import CHAPTERS, load_draft
@@ -27,7 +27,7 @@ from .script import CHAPTERS, load_draft
 WIDTH, HEIGHT, FPS = 1920, 1080, 30
 ENCODERS = h264.CPU_ENCODERS  # The CLI puts NVENC first when the GPU really encodes (media/encoders.py).
 VIDEO_BITRATE = "8M"
-RECIPE = "docu-roughcut-v7"
+RECIPE = "docu-roughcut-v8"
 # The bundled LGPL FFmpeg has no `eq`: a gentle S-curve for contrast and +8 % saturation, the same on every source.
 LOOK = "curves=all='0/0 0.25/0.235 0.75/0.77 1/1',huesaturation=saturation=0.08"
 KEN_BURNS_SHOT = 6.0
@@ -82,6 +82,18 @@ def probe_display(ffprobe: Path, video: Path) -> tuple[int, int]:
         return width, height
     except (ValueError, KeyError, IndexError, TypeError) as error:
         raise DocuError(f"Không đọc được kích thước video {video.name}") from error
+
+
+def seek_time(start: float, at: float) -> float:
+    """Where to seek a slice's source so its frames sit on the film's frame grid (ADR-0062).
+
+    The slice's first frame is shown at film frame round(at x FPS), not at ``at``: the source time that belongs
+    there is ``start`` moved by the same rounding. FFmpeg then keeps the first frame at or after the seek, so the seek
+    is half a frame early, which picks the source frame nearest that time. Two slices that continue each other in a
+    source (or two cuts of one butt-joined reel) then show every frame once: a seek left on the raw ``start`` showed
+    one frame twice, or skipped one, at joints whose times fell between frames.
+    """
+    return max(0.0, float(start) + (round(float(at) * FPS) / FPS - float(at)) - 0.5 / FPS)
 
 
 def frame_counts(starts: Sequence[float], total: float) -> list[int]:
@@ -224,8 +236,26 @@ def video_filter(width: int, height: int, framing: dict[str, Any], *, frames: in
     return ";".join(graph)
 
 
+def clean_filter(width: int, height: int, crop: Sequence[float], *, frames: int, ken_burns: bool,
+                 zoom_push: float = KEN_BURNS_ZOOM, labels: str | None = None) -> str:
+    """One slice in the clean framing (ADR-0062): its own crop window of the source filling 1080p, never a cover,
+    a blur or a bar. ``crop`` is ``[x, y, size]`` of the source's 16:9 frame (``clean.crop_pixels``)."""
+    crop_w, crop_h, x, y = clean.crop_pixels(width, height, crop)
+    sharpen = f",{UPSCALE_SHARPEN}" if max(WIDTH / crop_w, HEIGHT / crop_h) > UPSCALE else ""
+    steps = [f"crop={crop_w}:{crop_h}:{x}:{y}",
+             f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:{SCALE_FLAGS},crop={WIDTH}:{HEIGHT}{sharpen},setsar=1",
+             LOOK]
+    if ken_burns and zoom_push > 0:
+        steps.append(f"fps={FPS},scale={WIDTH * 2}:{HEIGHT * 2},zoompan=z='1+{zoom_push:g}*on/{max(1, frames - 1)}':d=1"
+                     f":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':s={WIDTH}x{HEIGHT}:fps={FPS}")
+    if labels:
+        steps.append(f"subtitles={labels}")
+    steps.append(f"fps={FPS},format=yuv420p,setsar=1")
+    return f"[0:v]{','.join(steps)}[video]"
+
+
 def slice_argv(ffmpeg: Path, video: Path, start: float, frames: int, graph: str, encoder: str, output: Path) -> list[str]:
-    return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", *h264.decode_args(encoder), "-ss", f"{start:.3f}", "-i", str(video),
+    return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", *h264.decode_args(encoder), "-ss", f"{start:.6f}", "-i", str(video),
             "-filter_complex", graph, "-map", "[video]", "-an", "-frames:v", str(frames),
             *h264.rate_args(encoder, VIDEO_BITRATE), *resources.ffmpeg_thread_args(), "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "15360",
             "-movflags", "+faststart", "-f", "mp4", str(output)]
@@ -578,14 +608,23 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
             if shown or overlay:
                 ass = f"slice-{index:04d}.ass"
                 (work / ass).write_text(labels_ass(shown, count / FPS, overlay, bar), encoding="utf-8")
-            # A cut with its own cover (#630) is framed with it; the others with their source's.
-            framing = cover_framing(framings.get(source_id, {}), piece.get("cover"), preset)
-            graph = video_filter(*sizes[source_id], framing, frames=count,
-                                 ken_burns=shot_end - shot_start >= KEN_BURNS_SHOT or count / FPS >= KEN_BURNS_SLICE,
-                                 zoom_push=push, labels=ass, reused=(1 if index % 2 else -1) if piece.get("reused") else 0)
+            moving = shot_end - shot_start >= KEN_BURNS_SHOT or count / FPS >= KEN_BURNS_SLICE
+            crop = piece.get("crop")
+            if crop is None and preset == "clean":
+                # The clean framing never covers: a slice without its own window shows the whole 16:9 frame.
+                crop = [0.0, 0.0, 1.0]
+            if crop is not None:
+                graph = clean_filter(*sizes[source_id], crop, frames=count, ken_burns=moving, zoom_push=push, labels=ass)
+            else:
+                # A cut with its own cover (#630) is framed with it; the others with their source's.
+                framing = cover_framing(framings.get(source_id, {}), piece.get("cover"), preset)
+                graph = video_filter(*sizes[source_id], framing, frames=count, ken_burns=moving, zoom_push=push, labels=ass,
+                                     reused=(1 if index % 2 else -1) if piece.get("reused") else 0)
+            # Seeking on the film's frame grid (ADR-0062): every source frame of a joint shows once.
+            start = seek_time(start, float(piece["at"]))
             stat = video.stat()
             output = work / name
-            key = {"recipe": RECIPE, "video": [str(video), stat.st_size, stat.st_mtime_ns], "start": round(start, 3),
+            key = {"recipe": RECIPE, "video": [str(video), stat.st_size, stat.st_mtime_ns], "start": round(start, 6),
                    "frames": count, "graph": graph, "labels": shown, "overlay": overlay}
             if piece.get("reused"):
                 # Only repeats carry it, so the slices of a 1.1.75 plan keep their receipts and are not rendered again.

@@ -12,8 +12,11 @@ import unicodedata
 
 SCHEMA_VERSION = 1
 SPEC_LIMIT = 256 * 1024
-FRAMING_PRESETS = ("none", "letterbox_235", "overscan_108")
-MIN_SOURCES, MAX_SOURCES = 2, 15
+# "clean" (ADR-0062): every footage slice shows its own text-free crop of the source; nothing is ever covered.
+FRAMING_PRESETS = ("none", "letterbox_235", "overscan_108", "clean")
+# A new project starts from at most MAX_SOURCES videos; add_sources grows its pool to MAX_POOL (ADR-0062): a clean
+# film cut from text-free windows needs more footage than one that covers captions.
+MIN_SOURCES, MAX_SOURCES, MAX_POOL = 2, 15, 40
 MIN_MINUTES, MAX_MINUTES = 3, 20
 TRANSCRIPT_SUFFIXES = frozenset({".json", ".srt"})
 _SOURCE_ID = re.compile(r"src_\d{2}")
@@ -78,8 +81,8 @@ def load_spec(path: Path) -> Spec:
     if value["cinematic_framing_preset"] not in FRAMING_PRESETS or type(value["burn_end_credits"]) is not bool:
         raise DocuError("Khung hình hoặc tùy chọn credit không hợp lệ")
     sources = value["sources"]
-    if type(sources) is not list or not MIN_SOURCES <= len(sources) <= MAX_SOURCES:
-        raise DocuError(f"Cần từ {MIN_SOURCES} đến {MAX_SOURCES} nguồn")
+    if type(sources) is not list or not MIN_SOURCES <= len(sources) <= MAX_POOL:
+        raise DocuError(f"Cần từ {MIN_SOURCES} đến {MAX_POOL} nguồn")
     parsed: list[Source] = []
     for index, item in enumerate(sources, 1):
         keys = {"id", "title", "video", "transcript", "origin_url", "credit"}

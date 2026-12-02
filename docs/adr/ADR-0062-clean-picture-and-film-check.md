@@ -1,0 +1,78 @@
+# ADR-0062: Clean picture framing, crop-window reading and the film check
+
+Status: Accepted. Issue #1062.
+
+## Context
+
+Four Mega Project documentaries (2026-12-02) were rejected for two reasons:
+
+- Chinese text stayed visible in the picture: burned-in subtitles, faint credits wandering across the frame, disclaimers
+  on the bottom rows, sliding titles, archive labels (资料), subtitles that start in the middle of a shot.
+- The blur covers that hide captions looked patchy.
+
+The films were re-cut by hand, outside DubFlow, with sandbox tools. Each slice got its own free 16:9 crop (position and
+zoom up to 1.3x) that keeps every piece of text out of the frame. Each crop window was then read at source resolution,
+and each render was checked frame by frame for flash frames, text and black bars.
+
+That work also showed gaps in DubFlow itself:
+
+- 15 sources are too few to fill a film with text-free footage.
+- `{"planned": i}` failed on the satellite map.
+- Slices were cut one frame off at some joints.
+- Every render replaced the only copy of the film.
+- Sources had no known creator for the credits.
+
+## Decision
+
+1. **A fourth framing preset, `clean`.**
+   - A slice in this framing shows its own window of the source, `crop = [x, y, size]`, as fractions of the source's
+     largest centred 16:9 rectangle. Zoom is `1/size`.
+   - The zoom is capped at 1.3, or up to 1.5 when the source is wide enough to stay sharp at 1080p (`clean.zmax_for`).
+   - Nothing in this framing is covered or blurred.
+   - `visual_plan.json` slices, hand cuts (`edit_scene_cuts`, `edit_timeline_cuts`) and replaced slices
+     (`replace_timeline_clip`, the overrides file) may carry `crop`. A slice without `crop` keeps the old behaviour, so
+     existing plans and the other presets render unchanged.
+2. **Clean windows from a whole-frame scan.**
+   - The PP-OCRv4 detector scans each source twice a second at 960 px. Bright and dark rows and columns give its
+     letterbox and pillarbox bars (`picture_box`). The bundled FFmpeg has no cropdetect.
+   - Per camera shot, the stretches a single crop within the zoom cap keeps clear of text, persistent logos and bars
+     become the source's clean windows: `sources/<id>/clean_scan.json` and `clean_windows.json`, both cached and keyed.
+   - In the clean framing, the matcher only cuts inside these windows (`Source.clean`), and each slice takes its window's
+     crop.
+3. **Reading what a window shows.**
+   - A new PP-OCRv4 recogniser (`ocr/recognize.py`, numpy and onnxruntime only) reads the detected text. Its model
+     profile is `production-ocr-rec-v1`, downloaded on first use from a pinned revision.
+   - `verify_clean_plan` reads every footage slice inside its crop, four frames a second at source resolution.
+   - It blocks the stretches that read text for their source (`clean_blocks.json`) and plans again, for a bounded number
+     of rounds. Hand-picked slices are only reported.
+4. **The film check (`check_film`).**
+   - It runs on a render and looks for four things:
+     - flash frames, as scdet cuts less than 0.45 s apart;
+     - text on any frame, with the detector run on every frame at 640 px;
+     - text read at 1080p, each reading classed by the frames 0.4 s either side: `overlay` (same words, same place, the
+       picture moving), `physical`, `unsure`, or `intended` (the film's own cards, labels and credits);
+     - black bars.
+   - The map and data slides are skipped, and so is the end card.
+   - Results and contact sheets go to `<run>/qa/<film>/` (`check.json`).
+5. **Smaller fixes found on the way.**
+   - Slices seek on the 30 fps frame grid (`roughcut.seek_time`), so a joint never repeats or drops a frame. The roughcut
+     recipe goes up to `docu-roughcut-v8`, which re-renders each slice once.
+   - A cut may keep a planned generated picture (the map) by index.
+   - `add_sources` grows a project to 40 sources (`MAX_POOL`). New projects still start from 2–15.
+   - `render_rough_cut save_as` keeps a render as `renders/<name>.mp4`, with its plan, options and mix report.
+   - `download_video` records the uploader with the file (Bilibili owner, YouTube channel by oEmbed, SkyPixel user).
+     `create_project` and `add_sources` read that record, and `set_source_credit` sets the uploader by hand.
+   - `export_upload_package` builds the YouTube folder. It refuses while a source the film shows has no known creator.
+
+## Consequences
+
+- The desktop app offers the preset as "Khung sạch (cắt bỏ chữ, không che)". Planning in it needs the OCR model, as the
+  other presets' caption scan does.
+- Switching to or from `clean` asks for a new plan.
+- Old plans, old projects and the three earlier presets are unchanged.
+- The new caches live in the run's work folder and can be deleted at any time.
+- The first render after the update re-encodes every slice once, because the recipe changed.
+- The recogniser adds a 10.9 MB model, downloaded the first time a crop window or a film is read.
+- Not done here:
+  - a layered Chỉnh sửa draft built natively from a render (music per act, ambience, SFX cues, cards as text);
+  - better subject matching in `plan_visuals`.

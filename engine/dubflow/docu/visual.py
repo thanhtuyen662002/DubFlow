@@ -13,7 +13,7 @@ import traceback
 from typing import Any, Callable
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import infographic, keywords, mapgen, matcher, safezone, shots
+from . import clean, infographic, keywords, mapgen, matcher, safezone, shots
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
@@ -84,7 +84,8 @@ def load_overrides(run_dir: Path) -> dict[str, Any]:
             "scenes": scenes}
 
 
-def save_override(run_dir: Path, script_sha256: str | None, scene_id: str, index: int, source_id: str, start: float) -> None:
+def save_override(run_dir: Path, script_sha256: str | None, scene_id: str, index: int, source_id: str, start: float,
+                  crop: list[float] | None = None) -> None:
     saved = load_overrides(run_dir)
     if saved["script_sha256"] != script_sha256:
         saved = {"schema_version": 1, "script_sha256": script_sha256, "slices": {}, "scenes": {}}
@@ -94,10 +95,15 @@ def save_override(run_dir: Path, script_sha256: str | None, scene_id: str, index
         piece = cut["slices"][index]
         length = float(piece["end"]) - float(piece["start"])
         piece.update({"source_id": source_id, "start": round(float(start), 3), "end": round(float(start) + length, 3), "tier": -1})
-        for key in ("reused", "variation", "kind", "ref", "crossed"):
+        for key in ("reused", "variation", "kind", "ref", "crossed", "crop"):
             piece.pop(key, None)
+        if crop is not None:
+            piece["crop"] = crop
     else:
-        saved["slices"].setdefault(scene_id, {})[str(index)] = {"source_id": source_id, "start": round(float(start), 3)}
+        chosen: dict[str, Any] = {"source_id": source_id, "start": round(float(start), 3)}
+        if crop is not None:
+            chosen["crop"] = crop
+        saved["slices"].setdefault(scene_id, {})[str(index)] = chosen
     write_json(work_dir(run_dir) / OVERRIDES, saved)
 
 
@@ -131,8 +137,15 @@ def apply_overrides(run_dir: Path, plan: dict[str, Any]) -> list[str]:
             piece.update({"source_id": source_id, "start": round(start, 3), "end": round(start + length, 3), "tier": -1})
             # Footage picked by hand is the user's call: framed as planned, not as a repeat; it replaces a generated
             # picture (map, data slide) too.
-            for key in ("reused", "variation", "kind", "ref", "crossed"):
+            for key in ("reused", "variation", "kind", "ref", "crossed", "crop"):
                 piece.pop(key, None)
+            crop = chosen.get("crop")
+            if isinstance(crop, list) and len(crop) == 3:
+                piece["crop"] = crop
+            elif plan.get("cinematic_framing_preset") == "clean":
+                found = clean_crop(run_dir, plan, source_id, piece["start"], piece["end"])
+                if found is not None:
+                    piece["crop"] = found
     graphics = plan.get("graphics") if isinstance(plan.get("graphics"), dict) else {}
     for scene_id, cut in saved["scenes"].items():
         # A scene cut by hand in Chỉnh sửa (#630) comes back whole while its narration timing is unchanged.
@@ -156,6 +169,116 @@ def apply_overrides(run_dir: Path, plan: dict[str, Any]) -> list[str]:
                     piece.pop(key, None)
         scene["slices"] = kept
     return [f"{dropped} lát cắt đã thay tay không còn chỗ trong kế hoạch mới"] if dropped else []
+
+
+# The clean framing (ADR-0062): per source, the whole-frame text scan, its clean windows and the spans a check read
+# text in after the plan (``verify_clean_plan``), which every later plan leaves out.
+CLEAN_SCAN = "clean_scan.json"
+CLEAN_WINDOWS = "clean_windows.json"
+CLEAN_BLOCKS = "clean_blocks.json"
+
+
+def load_blocks(run_dir: Path) -> dict[str, list[list[float]]]:
+    try:
+        value = json.loads((work_dir(run_dir) / CLEAN_BLOCKS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    found = value.get("sources") if isinstance(value, dict) else None
+    if not isinstance(found, dict):
+        return {}
+    return {key: [[float(a), float(b)] for a, b in spans if isinstance(a, (int, float)) and isinstance(b, (int, float))]
+            for key, spans in found.items() if isinstance(spans, list)}
+
+
+def save_blocks(run_dir: Path, blocks: dict[str, list[list[float]]]) -> None:
+    merged = {}
+    for source_id, spans in blocks.items():
+        joined: list[list[float]] = []
+        for a, b in sorted(spans):
+            if joined and a <= joined[-1][1] + 0.05:
+                joined[-1][1] = max(joined[-1][1], b)
+            else:
+                joined.append([round(a, 3), round(b, 3)])
+        merged[source_id] = joined
+    write_json(work_dir(run_dir) / CLEAN_BLOCKS, {"schema_version": 1, "sources": merged})
+
+
+def load_clean_scan(run_dir: Path, source_id: str) -> dict[str, Any] | None:
+    try:
+        value = json.loads((context_path(run_dir, source_id).with_name(CLEAN_SCAN)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) and isinstance(value.get("samples"), list) else None
+
+
+def load_clean_windows(run_dir: Path, source_id: str) -> list[list[float]]:
+    try:
+        value = json.loads((context_path(run_dir, source_id).with_name(CLEAN_WINDOWS)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    windows = value.get("windows") if isinstance(value, dict) else None
+    return [list(item) for item in windows if isinstance(item, list) and len(item) == 6] if isinstance(windows, list) else []
+
+
+def _source_cuts(run_dir: Path, source_id: str) -> list[float]:
+    try:
+        return [float(cut) for cut in json.loads(context_path(run_dir, source_id).with_name("shots.json").read_text(encoding="utf-8"))["cuts"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def clean_crop(run_dir: Path, plan: dict[str, Any], source_id: str, start: float, end: float) -> list[float] | None:
+    """A text-free crop for [start, end] of a source: its clean window's, else the least zoomed one the scan allows;
+    None when there is no scan yet or no crop within the zoom limit clears the text."""
+    crop = clean.window_crop(load_clean_windows(run_dir, source_id), float(start), float(end))
+    if crop is not None:
+        return crop
+    scan = load_clean_scan(run_dir, source_id)
+    if scan is None:
+        return None
+    duration = next((float(item["duration"]) for item in plan.get("sources", []) if item.get("id") == source_id), None)
+    duration = duration or (float(scan["samples"][-1][0]) + 0.5 if scan["samples"] else float(end))
+    width, height = scan.get("source") or scan.get("frame") or (1920, 1080)
+    return clean.crop_for_span(scan, _source_cuts(run_dir, source_id), duration, float(start), float(end),
+                               clean.zmax_for(width, height))
+
+
+def clean_source(run_dir: Path, source_id: str, video: Path, duration: float, cuts: list[float], *, ffmpeg: Path,
+                 scanner: ScannerFactory, identity: dict[str, Any], blocked: list[list[float]],
+                 cancelled: Callable[[], bool] = lambda: False) -> tuple[list[list[float]], list[int] | None]:
+    """A source's clean windows ([start, end, zoom, x, y, size]) and its size, scanning it once (cached)."""
+    folder = context_path(run_dir, source_id).parent
+    scan_identity = clean.identity_of(video, identity)
+    scan = clean.scan(video, ffmpeg=ffmpeg, scanner=scanner, cache=folder / CLEAN_SCAN, identity=scan_identity,
+                      cancelled=cancelled, duration=duration)
+    width, height = scan.get("source") or scan.get("frame") or (None, None)
+    zmax = clean.zmax_for(width, height)
+    key = clean.windows_key(scan_identity, cuts, duration, zmax, blocked)
+    path = folder / CLEAN_WINDOWS
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        if saved.get("key") == key:
+            return saved["windows"], [width, height] if width else None
+    except (OSError, ValueError, KeyError):
+        pass
+    found = clean.runs(scan, cuts, duration, zmax, blocked=blocked)
+    write_json(path, {"schema_version": 1, "key": key, "zmax": zmax, "source": [width, height], "tiers": clean.tiers(found),
+                      "windows": found})
+    return found, [width, height] if width else None
+
+
+# Clean footage under this many times the narration means slices repeat: the plan says to add sources.
+CLEAN_SHORT = 1.5
+
+
+def clean_short_warning(seconds: float, duration: float) -> str:
+    return (f"Chỉ có {seconds:.0f} s cảnh sạch chữ cho {duration:.0f} s lời đọc: nhiều cảnh sẽ lặp lại. Tải thêm nguồn sạch "
+            "(search_sources với 空镜, 航拍 4K) rồi add_sources và lập lại kế hoạch")
+
+
+def no_clean_warning(source_id: str) -> str:
+    return (f"{source_id} không có đoạn nào sạch chữ trong khung ≤ 1,3x (chữ, logo hay viền đen khắp hình): khung sạch "
+            "không dùng nguồn này")
 
 
 def source_warnings(sources: list[dict[str, Any]], preset: str) -> list[str]:
@@ -184,12 +307,18 @@ def reframe(run_dir: Path, preset: str) -> dict[str, Any]:
         saved = source.get("framing") or {}
         band = safezone.Band(**saved["band"]) if saved.get("band") else None
         source["framing"] = {**saved, **safezone.frame_logos(band, saved.get("logos") or [], preset).to_dict()}
+    was = plan.get("cinematic_framing_preset")
     plan["cinematic_framing_preset"] = preset
     others = [note for note in plan.get("warnings", []) if not note.startswith("Phụ đề gốc của") and "là video dọc" not in note]
     plan["warnings"] = source_warnings(plan["sources"], preset) + others
     write_json(plan_path, plan)
-    return {"framing": preset, "plan": True, "warnings": plan["warnings"],
-            "sources": [{"source_id": source["id"], "clear": source["framing"]["clear"]} for source in plan["sources"]]}
+    result = {"framing": preset, "plan": True, "warnings": plan["warnings"],
+              "sources": [{"source_id": source["id"], "clear": source["framing"]["clear"]} for source in plan["sources"]]}
+    if (preset == "clean") != (was == "clean"):
+        # The clean framing picks footage by its text-free windows, the others by covers: only a new plan matches it.
+        result["replan"] = True
+        result["note"] = "Hãy lập lại kế hoạch (plan_visuals) để chọn lại cảnh theo khung mới; các lát cắt chọn tay được giữ"
+    return result
 
 
 COVER_EDITS = "cover_edits.json"
@@ -265,6 +394,7 @@ def set_cover(run_dir: Path, source_id: str, band: Any, logos: Any) -> dict[str,
 MIN_CUT = 0.5
 MAX_CUTS = 400
 PLANNED_KEYS = ("kind", "ref", "reused", "variation", "crossed")
+GENERATED_KINDS = ("map", "infographic")
 
 
 def cover_framing(saved: dict[str, Any], cover: dict[str, Any] | None, preset: str) -> dict[str, Any]:
@@ -309,6 +439,19 @@ def _edited_scene(scene: dict[str, Any], items: Any, originals: dict[tuple[str, 
         if length < MIN_CUT - 1e-6:
             raise DocuError(f"Mỗi lát cắt cần dài ít nhất {MIN_CUT} giây")
         source_id = item.get("source_id")
+        origin = item.get("from")
+        planned = originals.get((str(origin[0]), int(origin[1]))) if (isinstance(origin, list) and len(origin) == 2
+                                                                      and isinstance(origin[1], int)) else None
+        if (planned and planned.get("kind") in GENERATED_KINDS and source_id == planned.get("source_id")
+                and isinstance(item.get("start"), (int, float)) and abs(float(planned.get("start", 0.0)) - float(item["start"])) < 2e-3):
+            # A generated picture kept where the plan drew it (the satellite map may have no footage, so no source): it
+            # takes this cut's place and length (ADR-0062; before, {"planned": i} on the map failed).
+            first = float(planned.get("start", 0.0))
+            piece = {"source_id": source_id or "", "start": round(first, 3), "end": round(first + length, 3), "at": round(at, 3),
+                     "duration": length, "tier": planned.get("tier", 0)}
+            piece.update({key: planned[key] for key in PLANNED_KEYS if key in planned})
+            pieces.append(piece)
+            continue
         if source_id not in durations:
             raise DocuError(f"Không có nguồn {source_id}")
         start = item.get("start")
@@ -320,16 +463,20 @@ def _edited_scene(scene: dict[str, Any], items: Any, originals: dict[tuple[str, 
         start = round(max(0.0, min(float(start), durations[source_id] - length)), 3)
         piece: dict[str, Any] = {"source_id": source_id, "start": start, "end": round(start + length, 3), "at": round(at, 3),
                                  "duration": length, "tier": -1}
-        origin = item.get("from")
-        planned = originals.get((str(origin[0]), int(origin[1]))) if (isinstance(origin, list) and len(origin) == 2
-                                                                      and isinstance(origin[1], int)) else None
         if planned and planned.get("source_id") == source_id and abs(float(planned.get("start", -1)) - start) < 2e-3:
             # Still the planned footage: it keeps how it was planned (a map, a data slide, a repeat's other crop).
             piece["tier"] = planned.get("tier", 0)
             piece.update({key: planned[key] for key in PLANNED_KEYS if key in planned})
+            if planned.get("crop") and item.get("crop") is None:
+                piece["crop"] = planned["crop"]
         cover = _checked_cover(item.get("cover"))
         if cover is not None:
             piece["cover"] = cover
+        crop = clean.checked_crop(item.get("crop"))
+        if crop is not None:
+            # Its own text-free window of the source (ADR-0062): no cover is drawn on it.
+            piece["crop"] = crop
+            piece.pop("cover", None)
         pieces.append(piece)
     return pieces
 
@@ -505,6 +652,11 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         framings: dict[str, dict[str, Any]] = {}
         warnings: list[str] = []
         done = 0
+        clean_mode = spec.cinematic_framing_preset == "clean"
+        if clean_mode and (scanner is None or ocr_identity is None):
+            raise DocuError("Khung sạch cần model dò chữ (OCR) của DubFlow; hãy cài lại DubFlow hoặc chọn khung khác")
+        blocks = load_blocks(run_dir) if clean_mode else {}
+        windows_of: dict[str, list[list[float]]] = {}
         for source in spec.sources:
             if cancel.exists():
                 raise Cancelled()
@@ -515,6 +667,25 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             cuts = shots.detect(source.video, duration, context_path(run_dir, source.id).with_name("shots.json"),
                                 ffmpeg=ffmpeg, run=ffmpeg_runner, cancelled=cancel.exists)
             done += 1
+            if clean_mode:
+                status.write(done=done, message=f"Đang dò chữ trên toàn khung của {source.id}…")
+                found, size = clean_source(run_dir, source.id, source.video, duration, list(cuts), ffmpeg=ffmpeg, scanner=scanner,
+                                           identity=ocr_identity, blocked=blocks.get(source.id, []), cancelled=cancel.exists)
+                done += 1
+                windows_of[source.id] = found
+                portrait = safezone.is_portrait(size)
+                if portrait:
+                    warnings.append(portrait_warning(source.id))
+                if not found:
+                    warnings.append(no_clean_warning(source.id))
+                framings[source.id] = {"band": None, "zoom": 1.0, "shift": 0.0, "letterbox": 0.0, "clear": True, "shift_x": 0.0,
+                                       "frame_size": size, "portrait": portrait, "logos": [], "text_spans": [],
+                                       "heavy_watermark": False, "usable": bool(found),
+                                       "clean": {"windows": len(found), "seconds": clean.tiers(found),
+                                                 "zmax": clean.zmax_for(*(size or (None, None)))}}
+                sources.append(matcher.Source(source.id, duration, tuple(cuts), portrait, (), source_lines(contexts[source.id]),
+                                              False, bool(found), clean=tuple((float(a), float(b)) for a, b, *_ in found)))
+                continue
             band, size, logos, texts = None, None, [], []
             if scanner is not None and ocr_identity is not None:
                 status.write(done=done, message=f"Đang dò phụ đề gốc của {source.id}…")
@@ -560,6 +731,10 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         try:
             planned = matcher.plan(scenes, sources)
         except ValueError as error:
+            if clean_mode:
+                seconds = sum(b - a for found in windows_of.values() for a, b, *_ in found)
+                raise DocuError(f"Không đủ cảnh sạch cho lời đọc: các nguồn chỉ có {seconds:.0f} s cảnh không chữ (khung ≤ 1,3x). "
+                                "Tải thêm nguồn sạch (search_sources với 空镜, 航拍 4K) rồi add_sources") from error
             raise DocuError("Video nguồn quá ngắn để dựng đủ hình cho lời đọc") from error
         plan = {
             "schema_version": 1, "script_sha256": script.get("script_sha256"), "timeline_sha256": _sha256(timeline_path),
@@ -574,6 +749,17 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             "graphics": graphics,
             "warnings": warnings,
         }
+        if clean_mode:
+            seconds = sum(b - a for found in windows_of.values() for a, b, *_ in found)
+            if seconds < CLEAN_SHORT * float(timeline["duration"]):
+                plan["warnings"].append(clean_short_warning(seconds, float(timeline["duration"])))
+            # Every footage slice lies inside one clean window: it shows that window's crop.
+            for scene in plan["scenes"]:
+                for piece in scene["slices"]:
+                    if not piece.get("kind"):
+                        crop = clean.window_crop(windows_of.get(piece["source_id"], []), piece["start"], piece["end"])
+                        if crop is not None:
+                            piece["crop"] = crop
         plan["warnings"] += apply_overrides(run_dir, plan)
         write_json(run_dir / PLAN, plan)
         count = sum(len(scene["slices"]) for scene in plan["scenes"])

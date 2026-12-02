@@ -20,7 +20,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from . import context, script, transcribe
-from .project import FRAMING_PRESETS, MAX_SOURCES, MIN_SOURCES, DocuError, load_spec, script_path, spec_path, work_dir, write_json
+from .project import FRAMING_PRESETS, MAX_POOL, MAX_SOURCES, MIN_SOURCES, DocuError, load_spec, script_path, spec_path, work_dir, write_json
 from .script import CHAPTERS
 
 PREFIX = "Phim tai lieu - "
@@ -87,6 +87,26 @@ def default_base() -> Path:
     return Path(os.environ.get("USERPROFILE") or Path.home()) / "Videos"
 
 
+def downloaded_info(video: Path) -> dict[str, Any]:
+    """What ``download`` recorded next to a video (``info.json``: page url, provider, title, creator), or nothing."""
+    try:
+        value = json.loads((video.parent / "info.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _with_download(item: dict[str, Any]) -> dict[str, Any]:
+    """A source as given, its url, creator and platform filled from its download record when left out (ADR-0062)."""
+    info = downloaded_info(Path(str(item.get("video") or "")))
+    filled = dict(item)
+    for key, saved in (("url", info.get("page_url") or info.get("url")), ("creator", info.get("creator")),
+                       ("platform", info.get("platform"))):
+        if not filled.get(key) and isinstance(saved, str) and saved.strip():
+            filled[key] = saved.strip()
+    return filled
+
+
 def _credit(item: dict[str, Any]) -> dict[str, Any] | None:
     url = item.get("url")
     if not (item.get("creator") or url):
@@ -104,16 +124,11 @@ def create_project(*, title: str, topic: str, target_minutes: int, framing: str,
                    recognise: Callable[..., Any] | None = None) -> dict[str, Any]:
     """A run folder, a spec and source contexts, like the page's "Tạo dự án"; a source without subtitles is transcribed."""
     if framing not in FRAMING_PRESETS:
-        raise DocuError("framing phải là none, letterbox_235 hoặc overscan_108")
+        raise DocuError("framing phải là none, letterbox_235, overscan_108 hoặc clean")
     if not isinstance(sources, list) or not MIN_SOURCES <= len(sources) <= MAX_SOURCES:
-        raise DocuError(f"Cần từ {MIN_SOURCES} đến {MAX_SOURCES} nguồn")
-    for index, item in enumerate(sources, 1):
-        video = Path(str(item.get("video") or "")) if isinstance(item, dict) else Path()
-        if not video.is_absolute() or video.suffix.casefold() not in VIDEO_SUFFIXES or not video.is_file():
-            raise DocuError(f"Nguồn {index}: cần đường dẫn đầy đủ tới một video MP4, MOV, MKV, WEBM, AVI, M4V hoặc FLV có thật")
-        subtitles = item.get("subtitles")
-        if subtitles and (not Path(subtitles).is_absolute() or Path(subtitles).suffix.casefold() != ".srt" or not Path(subtitles).is_file()):
-            raise DocuError(f"Nguồn {index}: phụ đề phải là file .srt có đường dẫn đầy đủ")
+        raise DocuError(f"Cần từ {MIN_SOURCES} đến {MAX_SOURCES} nguồn (thêm nguồn sau bằng add_sources, tối đa {MAX_POOL})")
+    _check_sources(sources)
+    sources = [_with_download(item) for item in sources]
     run = run_folder(base or default_base(), title)
     if any(part.name.casefold() == "source-media" for part in run.parents):
         raise DocuError("Không tạo dự án trong kho source-media của DubFlow")
@@ -145,6 +160,90 @@ def create_project(*, title: str, topic: str, target_minutes: int, framing: str,
         result["notes"] = [f"{', '.join(silent)}: không nghe thấy lời nói (B-roll chỉ có nhạc/tiếng nền); vẫn dùng làm hình, "
                            "nhưng không có câu nguồn nào để trích hay để xác nhận số liệu"]
     return result
+
+
+def _check_sources(sources: list[Any]) -> None:
+    for index, item in enumerate(sources, 1):
+        video = Path(str(item.get("video") or "")) if isinstance(item, dict) else Path()
+        if not video.is_absolute() or video.suffix.casefold() not in VIDEO_SUFFIXES or not video.is_file():
+            raise DocuError(f"Nguồn {index}: cần đường dẫn đầy đủ tới một video MP4, MOV, MKV, WEBM, AVI, M4V hoặc FLV có thật")
+        subtitles = item.get("subtitles")
+        if subtitles and (not Path(subtitles).is_absolute() or Path(subtitles).suffix.casefold() != ".srt" or not Path(subtitles).is_file()):
+            raise DocuError(f"Nguồn {index}: phụ đề phải là file .srt có đường dẫn đầy đủ")
+
+
+def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ffmpeg: Path, ffprobe: Path, language: str = "zh",
+                probe: Callable[[Path], int] | None = None, recognise: Callable[..., Any] | None = None) -> dict[str, Any]:
+    """Grow a project's B-roll pool (up to ``MAX_POOL`` sources) without starting over: the new sources get the next ids,
+    their speech is recognised when no .srt is given, and the script, narration and hand cuts stay. Plan again to use them."""
+    if not isinstance(sources, list) or not sources:
+        raise DocuError("sources: ít nhất một video")
+    _check_sources(sources)
+    path = spec_path(run)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    have = raw.get("sources") or []
+    if len(have) + len(sources) > MAX_POOL:
+        raise DocuError(f"Dự án có {len(have)} nguồn; tối đa {MAX_POOL}")
+    known = {str(Path(item.get("video") or "")).casefold() for item in have}
+    numbers = [int(item["id"][4:]) for item in have if re.fullmatch(r"src_\d+", str(item.get("id") or ""))]
+    added = []
+    for item in (_with_download(item) for item in sources):
+        video = Path(item["video"])
+        if str(video).casefold() in known:
+            continue
+        known.add(str(video).casefold())
+        source_id = f"src_{max(numbers, default=0) + 1:02d}"
+        numbers.append(int(source_id[4:]))
+        if item.get("subtitles"):
+            transcript = Path(item["subtitles"])
+        else:
+            transcript = transcribe.transcribe(video, work_dir(run) / "sources" / source_id, app_root=app_root, model_root=model_root,
+                                               ffmpeg=ffmpeg, language=language, recognise=recognise)
+        have.append({"id": source_id, "title": str(item.get("title") or video.stem)[:120], "video": str(video),
+                     "transcript": str(transcript), "origin_url": item.get("url") or None, "credit": _credit(item)})
+        added.append(source_id)
+    raw["sources"] = have
+    write_json(path, raw)
+    spec = load_spec(path)
+    if probe is None:
+        from engine.dubflow.product.job import probe_duration_ms
+        probe = lambda video: probe_duration_ms(ffprobe, video)  # noqa: E731
+    summary = context.build_all(run, spec, probe)
+    result: dict[str, Any] = {"project": str(run), "added": [item for item in summary if item["id"] in added],
+                              "sources": len(spec.sources),
+                              "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để dùng nguồn mới; kịch bản và lời đọc giữ nguyên"}
+    missing = [item["id"] for item in have if item["id"] in added and not ((item.get("credit") or {}).get("creator"))]
+    if missing:
+        result["credit_missing"] = missing
+    return result
+
+
+def set_source_credit(run: Path, source_id: Any, creator: Any, platform: Any = None, url: Any = None) -> dict[str, Any]:
+    """Who made a source (the uploader or channel), for the film's credits and its upload package."""
+    name = str(creator or "").strip()
+    if not name or len(name) > 120 or name.casefold() in ("unknown", "n/a", "none", "?"):
+        raise DocuError("creator: tên kênh/tác giả thật, 1-120 ký tự")
+    path = spec_path(run)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    item = next((entry for entry in raw.get("sources") or [] if entry.get("id") == source_id), None)
+    if item is None:
+        raise DocuError(f"Không có nguồn {source_id}")
+    if url is not None and str(url).strip() and urlsplit(str(url)).scheme not in ("http", "https"):
+        raise DocuError("url phải là link http(s)")
+    credit = dict(item.get("credit") or {})
+    link = str(url or "").strip() or str(credit.get("url") or item.get("origin_url") or "")
+    site = str(platform or "").strip() or str(credit.get("platform") or "")
+    if not site and link:
+        site = (urlsplit(link).hostname or "").removeprefix("www.").split(".")[0].capitalize()
+    credit.update({"schema_version": 1, "creator": name, "url": link[:500], "platform": site[:40]})
+    credit.setdefault("rights", "unknown")
+    credit.setdefault("note", "")
+    item["credit"] = credit
+    if link and not item.get("origin_url"):
+        item["origin_url"] = link
+    write_json(path, raw)
+    load_spec(path)
+    return {"source_id": source_id, "credit": credit, "note": "Dựng lại bản nháp để cập nhật phần ghi nguồn"}
 
 
 def _lines(contexts: dict[str, dict[str, Any]]) -> tuple[list[str], list[str]]:
@@ -200,8 +299,10 @@ def provider_of(url: str) -> str:
     return next((name for name, hosts in _PROVIDERS if any(host == item or host.endswith("." + item) for item in hosts)), "generic")
 
 
-def download(url: str, *, version_root: Path, data_root: Path, folder: Path, adapter_factory: Callable[[str], Any] | None = None) -> dict[str, Any]:
-    """One video through DubFlow's own verified downloader (the link path of the queue), saved under ``folder``."""
+def download(url: str, *, version_root: Path, data_root: Path, folder: Path, adapter_factory: Callable[[str], Any] | None = None,
+             extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One video through DubFlow's own verified downloader (the link path of the queue), saved under ``folder``;
+    ``extra`` (the page url, its creator and platform) is recorded with it for the film's credits."""
     provider = provider_of(url)
     if adapter_factory is None:
         def adapter_factory(name: str) -> Any:
@@ -226,6 +327,7 @@ def download(url: str, *, version_root: Path, data_root: Path, folder: Path, ada
     result = adapter.download(item, destination, root=work, resume=False, cancel=None, progress=lambda done, total: None)
     info = {"url": url, "provider": provider, "source_id": item.identity.source_id, "title": item.title,
             "duration_s": None if item.duration_ticks is None else round(int(item.duration_ticks) / 1000, 3)}
+    info.update({key: value for key, value in (extra or {}).items() if isinstance(value, str) and value.strip()})
     write_json(work / "info.json", info)
     return {**info, "video": str(destination), "size_bytes": result.size_bytes}
 
