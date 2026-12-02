@@ -239,12 +239,22 @@ def _stamp(seconds: float) -> str:
     return f"{s // 60}:{s % 60:02d}" if s < 3600 else f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
 
+_PLAN_SOURCE_ID = re.compile(r"src_[0-9]{2}")
+
+
 def _used_sources(plan: dict[str, Any]) -> list[str]:
+    """The sources the film's footage slices show, in order. A slice names a project source id (src_NN); any other
+    value is a damaged plan, refused before it can become part of a path."""
     order: list[str] = []
     for scene in plan.get("scenes", []):
         for piece in sorted(scene.get("slices", []), key=lambda item: float(item.get("at") or 0)):
             source_id = piece.get("source_id")
-            if source_id and not piece.get("kind") and source_id not in order:
+            if source_id is None or source_id == "" or piece.get("kind"):
+                continue
+            if type(source_id) is not str or not _PLAN_SOURCE_ID.fullmatch(source_id):
+                raise DocuError(f"Kế hoạch hình ảnh của bản dựng này hỏng: cảnh {str(scene.get('scene_id'))[:40]} dùng nguồn "
+                                f"{repr(source_id)[:60]}, không phải mã nguồn của dự án (src_01…). Dựng lại phim rồi tạo gói lại")
+            if source_id not in order:
                 order.append(source_id)
     return order
 
@@ -273,9 +283,19 @@ def footage_line(source: Any) -> str:
 
 def _former_source(run: Path, source_id: str) -> Any:
     """A source the plan shows that the project no longer lists: its title from the source_context.json kept in the
-    project (no creator or link is recorded there)."""
+    project (no creator or link is recorded there). Only a file really inside this project's sources folder is read:
+    a link (symlink, junction) on the way that leads anywhere else is refused before reading."""
     from types import SimpleNamespace
-    found = _json(context_path(run, source_id))
+    path = context_path(run, source_id)
+    try:
+        real = path.resolve(strict=True)
+        inside = work_dir(run).resolve(strict=True) / "sources" / source_id / path.name
+    except OSError:  # nothing kept for it
+        real = inside = None
+    if real is not None and os.path.normcase(real) != os.path.normcase(inside):
+        raise DocuError(f"Thư mục nguồn {source_id} trong .dubflow-work/sources là liên kết trỏ ra ngoài dự án nên không đọc. "
+                        "Bỏ liên kết đó (hoặc thêm lại nguồn bằng add_sources) rồi tạo gói lại")
+    found = _json(real) if real is not None else None
     title = str(found.get("title") or "").strip() if isinstance(found, dict) else ""
     return SimpleNamespace(id=source_id, title=title, credit=None, origin_url=None)
 

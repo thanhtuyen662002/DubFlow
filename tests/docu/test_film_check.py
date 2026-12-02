@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -241,6 +242,65 @@ class PackageTests(unittest.TestCase):
         credits = json.loads((Path(result["folder"]) / "credits.json").read_text(encoding="utf-8"))["sources"]
         self.assertEqual([(item["source_id"], item.get("in_project", True), item["title"]) for item in credits][2:],
                          [("src_07", False, "Cầu cảng Đại Liên"), ("src_08", False, None)])
+
+    def _package_reading(self, source_id: object) -> tuple[list[Path], DocuError | None]:
+        """Build the package from a plan whose last footage slice shows ``source_id``; every file _json read, and the
+        refusal if any."""
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        plan["scenes"][2]["slices"].append({"source_id": source_id, "start": 0.0, "end": 1.0, "at": 14.0, "tier": 0})
+        write_json(self.run / "visual_plan.json", plan)
+        read: list[Path] = []
+        real_json = clean_tools._json
+
+        def spy(path):
+            read.append(Path(path))
+            return real_json(path)
+
+        with mock.patch.object(clean_tools, "_json", side_effect=spy):
+            try:
+                clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"]})
+            except DocuError as error:
+                return read, error
+        return read, None
+
+    def test_a_plan_source_id_that_is_not_a_project_id_is_refused_before_any_path(self):
+        # Lead security review of #1071: the plan is read from JSON, so a slice's source_id may be anything. One that is
+        # not a project id (src_NN) never becomes a path: the package is refused before any read or write.
+        outside = Path(self.temp.name) / "outside"
+        write_json(outside / "source_context.json", {"title": "OUTSIDE SECRET"})
+        package = self.run.parent / "youtube_upload"
+        original = (self.run / "visual_plan.json").read_text(encoding="utf-8")
+        for bad in ("../../outside", "..\\..\\outside", "src_07/../../../../outside", str(outside), outside.as_posix(),
+                    "src_7", "src_007", "src_07\n", "SRC_07", 7, True, ["src_01"], {"id": "src_01"}):
+            with self.subTest(source_id=bad):
+                (self.run / "visual_plan.json").write_text(original, encoding="utf-8")
+                read, refused = self._package_reading(bad)
+                self.assertIsNotNone(refused, "a malformed source id is refused")
+                self.assertIn("src_01", refused.message)
+                self.assertEqual([path for path in read if outside.name in path.parts], [], "nothing outside is read")
+                self.assertFalse(package.exists(), "no package is written from a malformed plan")
+
+    def test_a_linked_source_folder_that_leads_outside_the_project_is_never_read(self):
+        # A valid id whose folder is a symlink or junction to another place: the kept context is not read from there.
+        outside = Path(self.temp.name) / "outside"
+        write_json(outside / "source_context.json", {"title": "OUTSIDE SECRET"})
+        link = context_path(self.run, "src_09").parent
+        link.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.symlink(outside, link, target_is_directory=True)
+        except OSError:  # Windows without the symlink right: a junction needs none
+            import _winapi
+            _winapi.CreateJunction(str(outside), str(link))
+        try:
+            self.assertEqual(context_path(self.run, "src_09").resolve(), (outside / "source_context.json").resolve())
+            read, refused = self._package_reading("src_09")
+            self.assertIsNotNone(refused, "a link out of the project is refused")
+            self.assertIn("src_09", refused.message)
+            self.assertEqual([path for path in read if outside.name in path.resolve().parts], [], "nothing outside is read")
+            self.assertFalse((self.run.parent / "youtube_upload").exists())
+        finally:
+            os.rmdir(link) if os.name == "nt" else os.unlink(link)
+        self.assertTrue((outside / "source_context.json").is_file(), "removing the link left the outside alone")
 
     def test_footage_line_without_a_creator(self):
         source = SimpleNamespace(title="在海上建一座机场有多难？", origin_url="https://www.bilibili.com/video/BV1rZAmzfEh2", credit=None)
