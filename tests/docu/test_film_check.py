@@ -194,21 +194,37 @@ class PackageTests(unittest.TestCase):
             with self.assertRaises(DocuError):
                 clean_tools.checked_name(bad)
 
-    def test_upload_package_refuses_unknown_creators(self):
+    def test_upload_package_is_built_without_a_creator(self):
+        # Owner, 2026-12-03 (#1070): a missing creator is a warning, never a refusal, and the description never names a
+        # placeholder creator.
         args = {"titles": ["How a Dam Defies Physics"], "tags": ["dam", "engineering"]}
-        with self.assertRaises(DocuError) as caught:
-            clean_tools.upload_package(self.run, args)
-        self.assertIn("src_02", caught.exception.message)
+        result = clean_tools.upload_package(self.run, args)
+        description = (Path(result["folder"]) / "02_description.txt").read_text(encoding="utf-8")
+        self.assertEqual(result["credit_missing"], ["src_02"])
+        self.assertTrue(any("src_02" in problem for problem in result["problems"]))
+        self.assertIn("• Kênh A (Bilibili)", description)
+        footage = description.split("FOOTAGE\n", 1)[1].split("\n\n", 1)[0].splitlines()
+        self.assertEqual(len(footage), 2)
+        self.assertTrue(footage[1].startswith("• ") and "Kênh" not in footage[1], footage[1])
+        for word in ("unknown", "not recorded", "n/a"):
+            self.assertNotIn(word, description.casefold())
+        self.assertTrue((Path(result["folder"]) / "00_video.mp4").is_file())
         from engine.dubflow.docu import intake
         intake.set_source_credit(self.run, "src_02", "Kênh B", url="https://www.youtube.com/watch?v=abc")
         result = clean_tools.upload_package(self.run, args)
         description = (Path(result["folder"]) / "02_description.txt").read_text(encoding="utf-8")
         self.assertIn("• Kênh B (Youtube): https://www.youtube.com/watch?v=abc", description)
-        self.assertIn("• Kênh A (Bilibili)", description)
-        self.assertNotIn("Unknown", description)
+        self.assertNotIn("credit_missing", result)
         self.assertEqual(result["sources_used"], ["src_01", "src_02"])
         with self.assertRaises(DocuError):
             clean_tools.upload_package(self.run, {**args, "titles": ["Narrated by an AI voice"]})
+
+    def test_footage_line_without_a_creator(self):
+        source = SimpleNamespace(title="在海上建一座机场有多难？", origin_url="https://www.bilibili.com/video/BV1rZAmzfEh2", credit=None)
+        self.assertEqual(clean_tools.footage_line(source), "• 在海上建一座机场有多难？ (Bilibili): https://www.bilibili.com/video/BV1rZAmzfEh2")
+        source = SimpleNamespace(title="Tunnel", origin_url=None, credit={"creator": "", "platform": "", "url": "https://youtu.be/x"})
+        self.assertEqual(clean_tools.footage_line(source), "• Tunnel (YouTube): https://youtu.be/x")
+        self.assertEqual(clean_tools.footage_line(SimpleNamespace(title="Local clip", origin_url=None, credit=None)), "• Local clip")
 
     def test_frame_box_maps_a_crop_onto_the_frame(self):
         self.assertEqual(clean_tools.frame_box([1440, 1080], [0.0, 0.0, 1.0]), [0.0, 0.125, 1.0, 0.875])

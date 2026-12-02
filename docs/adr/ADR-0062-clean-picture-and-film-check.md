@@ -64,7 +64,9 @@ That work also showed gaps in DubFlow itself:
    - `render_rough_cut save_as` keeps a render as `renders/<name>.mp4`, with its plan, options and mix report.
    - `download_video` records the uploader with the file (Bilibili owner, YouTube channel by oEmbed, SkyPixel user).
      `create_project` and `add_sources` read that record, and `set_source_credit` sets the uploader by hand.
-   - `export_upload_package` builds the YouTube folder. It refuses while a source the film shows has no known creator.
+   - `export_upload_package` builds the YouTube folder. It never refuses over credits (owner, 2026-12-03, #1070): a source
+     the film shows without a recorded creator is listed in FOOTAGE by its title, platform and link, with no name and
+     never a placeholder such as "Unknown", and the result returns it in `credit_missing` as a warning.
 
 ## Consequences
 

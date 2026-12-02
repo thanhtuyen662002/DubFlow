@@ -6,7 +6,8 @@
 * ``verify``: every footage slice of the plan read that way, and (``fix``) re-planned around what was read;
 * ``check_film``: a rendered film checked frame by frame (``filmqa``);
 * ``save_render``: keep a render under its own name (``renders/<name>.mp4``), as the next render replaces documentary.mp4;
-* ``upload_package``: the YouTube folder of a render, refused while a source in it has no known creator.
+* ``upload_package``: the YouTube folder of a render; a source without a recorded creator is credited by its title,
+  platform and link and reported as a warning, never a refusal.
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from pathlib import Path
 import re
 import shutil
 from typing import Any, Callable, Sequence
+from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
 from . import clean, filmqa, overlays, roughcut, sheets, shots, textcheck, visual
@@ -247,9 +249,32 @@ def _used_sources(plan: dict[str, Any]) -> list[str]:
     return order
 
 
+def _platform(link: str) -> str:
+    """The site of a link, as set_source_credit names it (bilibili.com -> Bilibili)."""
+    host = (urlsplit(link).hostname or "").removeprefix("www.").removeprefix("m.")
+    known = {"youtu.be": "YouTube", "youtube.com": "YouTube", "bilibili.com": "Bilibili", "b23.tv": "Bilibili",
+             "skypixel.com": "SkyPixel"}
+    return known.get(host) or host.split(".")[0].capitalize()
+
+
+def footage_line(source: Any) -> str:
+    """One FOOTAGE line: the creator (platform) and link, or, when no creator is recorded, the source's own title,
+    platform and link. Never a placeholder name such as "Unknown"."""
+    credit = source.credit if isinstance(source.credit, dict) else {}
+    creator = str(credit.get("creator") or "").strip()
+    url = str(credit.get("url") or source.origin_url or "").strip()
+    site = str(credit.get("platform") or "").strip() or (_platform(url) if url else "")
+    if creator:
+        return f"• {creator} ({site or 'Web'})" + (f": {url}" if url else "")
+    title = " ".join(str(source.title or "").split())[:120]
+    head = f"{title} ({site})" if title and site else title or site
+    return "• " + ": ".join(part for part in (head, url) if part)
+
+
 def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     """``<project folder>/youtube_upload``: the film, titles, description (chapters, footage credits), tags, captions.
-    Refused while a source the film shows has no known creator (set_source_credit)."""
+    Always built: a source without a recorded creator is credited by its title, platform and link, and reported in
+    ``credit_missing`` (a warning; set_source_credit adds the name for the next package)."""
     film = _film(run, args.get("render"))
     saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
     plan = (saved or {}).get("plan") if isinstance(saved, dict) and isinstance(saved.get("plan"), dict) else _json(run / visual.PLAN)
@@ -257,12 +282,8 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
         raise DocuError("Dự án chưa có kế hoạch hình ảnh")
     spec = load_spec(spec_path(run))
     by_id = {source.id: source for source in spec.sources}
-    used = _used_sources(plan)
-    missing = [source_id for source_id in used
-               if not str(((by_id[source_id].credit or {}) if source_id in by_id else {}).get("creator") or "").strip()]
-    if missing:
-        raise DocuError(f"Chưa rõ tác giả của {', '.join(missing)}: gọi set_source_credit cho từng nguồn (tên kênh/tác giả gốc) "
-                        "rồi tạo gói lại. Gói đăng không ghi nguồn 'Unknown'")
+    used = [source_id for source_id in _used_sources(plan) if source_id in by_id]
+    missing = [source_id for source_id in used if not str((by_id[source_id].credit or {}).get("creator") or "").strip()]
     titles = [str(item).strip() for item in args.get("titles") or [] if str(item).strip()]
     if not 1 <= len(titles) <= 2:
         raise DocuError("titles: 1 hoặc 2 tiêu đề (A/B)")
@@ -285,13 +306,10 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     for (a, _), (b, label) in zip(lines, lines[1:]):
         if b - a < 10:
             problems.append(f"chương {label} chỉ cách chương trước {b - a:.1f} s (YouTube cần ≥ 10 s)")
-    footage = []
-    for source_id in used:
-        source = by_id[source_id]
-        credit = source.credit or {}
-        url = str(credit.get("url") or source.origin_url or "").strip()
-        site = str(credit.get("platform") or "").strip() or "Web"
-        footage.append(f"• {str(credit['creator']).strip()} ({site})" + (f": {url}" if url else ""))
+    footage = [footage_line(by_id[source_id]) for source_id in used]
+    if missing:
+        problems.append(f"Chưa ghi tác giả của {', '.join(missing)}: phần FOOTAGE ghi tên video, nền tảng và link của nguồn đó. "
+                        "Muốn ghi tên kênh thì gọi set_source_credit rồi tạo gói lại (không bắt buộc)")
     parts = [str(item).strip() for item in args.get("intro") or [] if str(item).strip()]
     parts.append("CHAPTERS\n" + "\n".join(f"{_stamp(at)} {label}" for at, label in lines))
     numbers = [str(item).strip() for item in args.get("key_numbers") or [] if str(item).strip()]
@@ -328,5 +346,8 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
                                       "sources": [{"source_id": source_id, "title": by_id[source_id].title,
                                                    "credit": by_id[source_id].credit, "origin_url": by_id[source_id].origin_url}
                                                   for source_id in used]})
-    return {"folder": str(out), "video": str(video), "sources_used": used, "description_chars": len(description),
-            "tags_chars": len(tags), "problems": problems}
+    result = {"folder": str(out), "video": str(video), "sources_used": used, "description_chars": len(description),
+              "tags_chars": len(tags), "problems": problems}
+    if missing:
+        result["credit_missing"] = missing
+    return result
