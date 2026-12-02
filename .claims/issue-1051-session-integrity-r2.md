@@ -1,7 +1,7 @@
 DUBFLOW_PR_V1
 Issue: #1051
 Lease-Owner: Claude/issue-1051-session-integrity-r2
-Lease-Heartbeat: 2026-12-02T17:40:00Z
+Lease-Heartbeat: 2026-12-02T17:44:22Z
 Tested-Base-SHA: d9797c5255127b42a7c13e1c8cec7e11f70a40f0
 Conflict-Domains: desktop-bilibili-session-integrity,desktop-host-command-serialization
 Expected-Paths:
