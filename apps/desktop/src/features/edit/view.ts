@@ -36,6 +36,7 @@ import { mountDocuCuts } from "./docu_cuts_view.ts";
 import { mountVersions } from "./versions_view.ts";
 import { mountDocuLayers } from "./docu_layers_view.ts";
 import type { Layers } from "./docu_layers.ts";
+import { DRAFT_WATCH_MS, draftMark, watchStep } from "./draft_watch.ts";
 import type { AudioFacts } from "../sfx/library.ts";
 import { mountAudio } from "./audio_view.ts";
 import { mountStems } from "./stems_view.ts";
@@ -232,6 +233,9 @@ type Session = {
   markOut: number | null;
   /** J/K/L: the playback rate on top of each segment's speed. */
   shuttle: number;
+  /** The layered draft this editor opened (make_edit_draft's mark, ADR-0063), and the newer one it last said it is waiting on. */
+  agentMark: string | null;
+  markNoted: string | null;
 };
 
 type Mode = "template" | "cut" | "insert" | "subs" | "cover" | "audio" | "text" | "more";
@@ -1185,6 +1189,9 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
     note,
     confirm: (options) => host.confirm(options),
     reload: (layers) => reopenSame(() => applyLayers(layers)),
+    // the layered draft (ADR-0063) replaces the draft on disk: every change of this editor goes there first (kept in Phiên bản)
+    flush: async () => { await flushOwn(); return ownOnDisk(); },
+    reopen: () => reopenSame(() => undefined),
   });
 
   /**
@@ -1625,6 +1632,33 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
   // the window hidden or the page going away: what is pending goes to disk now, not after the wait
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") void flush(); });
   window.addEventListener("pagehide", () => { void flush(); });
+
+  /**
+   * A layered draft make_edit_draft installed while this documentary is open (ADR-0063, Issue #1074): the film opens
+   * afresh on it once the editor is idle. The draft it replaces is in Phiên bản, and so is the new one.
+   */
+  let watchingDraft = false;
+  async function watchDraft(): Promise<void> {
+    const watched = session;
+    if (!watched || watchingDraft || opening || watched.target.kind !== "docu" || document.visibilityState === "hidden") return;
+    watchingDraft = true;
+    try {
+      const answer = await invoke<{ mark?: unknown }>("edit_draft_mark", { outputPath: watched.outputPath, kind: watched.target.kind }).catch(() => null);
+      if (!answer || session !== watched || opening) return;
+      const idle = ownOnDisk() && !watched.draft && !watched.exporting && !docuLayers.busy && !docuCover.busy && !docuCuts.dirty && !subs.dirty();
+      const step = watchStep(answer.mark, watched.agentMark, idle);
+      if (step === "reload") {
+        watched.agentMark = String(answer.mark);
+        await reopenSame(() => note("Đã mở bản nháp nhiều lớp mới; bản nháp trước nằm trong Phiên bản"));
+      } else if (step === "wait" && watched.markNoted !== answer.mark) {
+        watched.markNoted = String(answer.mark);
+        note("Có bản nháp nhiều lớp mới trong Phiên bản");
+      }
+    } finally {
+      watchingDraft = false;
+    }
+  }
+  window.setInterval(() => void watchDraft(), DRAFT_WATCH_MS);
 
   // ---------- Operations ----------
 
@@ -3651,6 +3685,8 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
       }
       const opened = resolveTarget(target, loaded.kind);
       const info = { path: outputPath, title: opened.displayName, width: loaded.width, height: loaded.height, fps: loaded.fps ?? 30, hasAudio: loaded.has_audio };
+      // the layered draft on disk it opens (ADR-0063), before a carried change takes its place
+      const agentMark = draftMark(loaded.project);
       if (carry) loaded.project = carry.project;
       const project = parseProject(loaded.project, loaded.duration, info);
       const edit = project?.edit ?? (opened.seed ?? ((fresh: Edit) => fresh))(createEdit(loaded.duration, info));
@@ -3676,6 +3712,7 @@ export function mountEditor(invoke: Invoke, host: EditorHost): Editor {
         keepOld: carry ? carry.keepOld : !!loaded.draft_problem || (!!loaded.project && !project) || !!project?.trimmed,
         oldKept: carry ? carry.oldKept : !!loaded.draft_problem || (!!loaded.project && !project), plainSubs: null, subsTouched: false,
         steps: [], redoSteps: [], subsPast: [], subsFuture: [], subsShadow: "", subsAt: 0, subsBurst: null, markIn: null, markOut: null, shuttle: 1,
+        agentMark, markNoted: null,
       };
       session.plainCover = !session.reviewable;
       // "Chỉ xuất âm thanh" is for one export, not a preference: a video opened afterwards exports its picture again

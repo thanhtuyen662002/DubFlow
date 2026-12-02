@@ -2722,6 +2722,20 @@ pub async fn edit_project_load(output_path: String, kind: String) -> Result<Valu
         "draft_problem": draft_problem}))
 }
 
+/// The mark a DubFlow agent left on this video's draft on disk (`agent.id`: make_edit_draft's layered draft, ADR-0063),
+/// or null. An open Chỉnh sửa asks every few seconds and opens the film afresh on a draft installed meanwhile (Issue #1074).
+#[tauri::command]
+pub async fn edit_draft_mark(output_path: String, kind: String) -> Result<Value, String> {
+    let target = edit_target(&output_path, &kind)?;
+    Ok(json!({"mark": draft_mark(&target.work.join("project.json"))}))
+}
+
+/// `agent.id` of the readable draft at `path`, when it carries one; the editor's own saves leave it out.
+fn draft_mark(path: &Path) -> Value {
+    let (Some(project), _) = read_draft(path) else { return Value::Null };
+    project["agent"]["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 64).map_or(Value::Null, |id| json!(id))
+}
+
 /// "30000/1001" as frames per second, to the millisecond.
 fn fps_value(fps: &str) -> f64 {
     fps.split_once('/').and_then(|(n, d)| Some(n.parse::<f64>().ok()? / d.parse::<f64>().ok()?.max(1.0)))
@@ -4737,6 +4751,21 @@ mod tests {
     }
 
     // Phase 9A: a draft the app cannot read (empty after a power cut, a newer DubFlow's) is set aside, never replaced
+    #[test]
+    fn a_layered_draft_s_mark_is_read_for_the_open_editor() {
+        let (_base, work) = scratch("draft-mark");
+        let path = work.join("project.json");
+        assert_eq!(draft_mark(&path), Value::Null, "no draft yet");
+        fs::write(&path, br#"{"schema_version":4,"segments":[{}],"agent":{"id":"layers-1796233246746","saved":"2026-12-03T00:00:00+00:00"}}"#).unwrap();
+        assert_eq!(draft_mark(&path), json!("layers-1796233246746"));
+        fs::write(&path, br#"{"schema_version":4,"segments":[{}]}"#).unwrap();
+        assert_eq!(draft_mark(&path), Value::Null, "the editor's own save carries no mark");
+        fs::write(&path, br#"{"schema_version":9,"agent":{"id":"layers-1"}}"#).unwrap();
+        assert_eq!(draft_mark(&path), Value::Null, "an unreadable draft is not loaded either");
+        fs::write(&path, format!(r#"{{"schema_version":4,"agent":{{"id":"{}"}}}}"#, "x".repeat(65))).unwrap();
+        assert_eq!(draft_mark(&path), Value::Null);
+    }
+
     #[test]
     fn an_unreadable_draft_is_kept_aside_and_never_overwritten() {
         let dir = std::env::temp_dir().join(format!("dubflow-draft-keep-{}", std::process::id()));

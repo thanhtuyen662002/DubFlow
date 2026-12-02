@@ -14,7 +14,7 @@ from typing import Any, Callable, TextIO
 
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio
 from engine.dubflow.mcp.activity import Activity, default_path
-from engine.dubflow.docu import capcut_draft, clean_tools, intake, mcp_tools, overlays, roughcut, visual
+from engine.dubflow.docu import capcut_draft, clean_tools, edit_layers, intake, mcp_tools, overlays, roughcut, visual
 from engine.dubflow.docu.project import DocuError, load_spec, spec_path
 
 PROTOCOL = "2025-06-18"
@@ -40,8 +40,9 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "(zoom up to 1.3x, 1.5x on 4K); find_clean_windows shows a source's windows, check_clean_window reads what a crop "
                 "shows at source resolution, verify_clean_plan reads every slice and re-plans around text, add_sources grows the "
                 "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars) before anyone sees it. "
-                "render_rough_cut save_as keeps a render by name; export_upload_package builds the YouTube folder (a source's creator "
-                "comes from download_video or set_source_credit; one without is credited by its title and link). "
+                "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
+                "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
+                "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link). "
                 "Plan edits (replace_timeline_clip, apply_smart_label_overlay, adjust_pacing_and_transitions, set_framing) take effect after "
                 "render_rough_cut. Not limited to the planned slices: edit_scene_cuts cuts a scene freely (any number of cuts, any "
                 "length, source and start, each with its own cover), edit_timeline_cuts lays cuts along the film's time across "
@@ -214,6 +215,19 @@ TOOLS = [
           {"project": _PROJECT, "save_as": {"type": "string", "maxLength": 60, "description": "e.g. final-full or picture-voice"}},
           ["project"]),
     _tool("list_renders", "The renders kept with render_rough_cut save_as.", {"project": _PROJECT}, ["project"], read_only=True),
+    _tool("make_edit_draft", "Build and install the film's layered Chỉnh sửa draft (the hand-off format): from a full render "
+          "(graphics, music and sfx on, mix auto) and a picture+voice render (graphics, captions and sfx off, music none), both "
+          "kept with render_rough_cut save_as. Puts back as editable items over the clean film: the auto mix's music per act "
+          "(same tracks, engine EQ, its levels and cross-fades), every ambience stretch, transition and UI cue at the auto-mix "
+          "levels, the number cards, hero card and lower thirds as Chữ texts, the English captions as a Phụ đề track that is "
+          "never burned, and act and scene markers. documentary.mp4 becomes the picture+voice render. The draft's mixdown is "
+          "measured with the editor's export chain and trimmed into -16 to -15.5 LUFS (loudness in the result). The previous "
+          "draft is kept in Phiên bản; an open Chỉnh sửa loads the new one by itself. Takes a minute or two.",
+          {"project": _PROJECT, "full_render": {"type": "string", "description": "A name from list_renders, e.g. final-full"},
+           "clean_render": {"type": "string", "description": "A name from list_renders, e.g. picture-voice; default: the current "
+                            "documentary.mp4 when it was rendered clean"},
+           "install": {"type": "boolean", "description": "Default true; false only writes the draft and its report"}},
+          ["project", "full_render"]),
     _tool("add_sources", "Add videos to a project's B-roll pool (up to 40 sources in all) without starting over: they get the next "
           "source ids, speech is recognised when no .srt is given; script, narration and hand cuts stay. Run plan_visuals again "
           "to use them.",
@@ -529,6 +543,9 @@ class Server:
             return _text(status)
         if name == "list_renders":
             return _text({"renders": clean_tools.list_renders(run)})
+        if name == "make_edit_draft":
+            return _text(edit_layers.build(run, full=args.get("full_render"), clean=args.get("clean_render"), ffmpeg=install.ffmpeg,
+                                           ffprobe=install.ffprobe, install=args.get("install") is not False))
         if name == "add_sources":
             return _text(intake.add_sources(run, args.get("sources"), app_root=install.app_root, model_root=install.model_root,
                                             ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, language=args.get("source_language") or "zh"))

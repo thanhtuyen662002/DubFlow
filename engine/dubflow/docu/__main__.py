@@ -1,4 +1,5 @@
-"""python -m engine.dubflow.docu {context,check,narrate,plan,reframe,cover,slices,options,transcribe,render,capcut}; the last stdout line is ASCII JSON."""
+"""python -m engine.dubflow.docu {context,check,narrate,plan,reframe,cover,slices,options,transcribe,render,keep-render,edit-draft,capcut};
+the last stdout line is ASCII JSON."""
 from __future__ import annotations
 
 import argparse
@@ -139,6 +140,14 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("app-root", "model-root", "ffmpeg"):
         listen.add_argument(f"--{name}", type=Path, required=True)
     listen.add_argument("--language", default="zh", choices=("zh", "en"))
+    keep = commands.add_parser("keep-render", help="keep documentary.mp4 as renders/<name>.mp4 with its plan, options and mix report")
+    keep.add_argument("--run-dir", type=Path, required=True)
+    keep.add_argument("--name", required=True)
+    layered = commands.add_parser("edit-draft", help="install the layered Chỉnh sửa draft from a full render and the clean film")
+    for name in ("run-dir", "ffmpeg", "ffprobe"):
+        layered.add_argument(f"--{name}", type=Path, required=True)
+    layered.add_argument("--full", required=True, help="the full render's name (renders/<name>.mp4)")
+    layered.add_argument("--clean", help="the picture+voice render's name; default: documentary.mp4 as last rendered")
     capcut = commands.add_parser("capcut", help="write the rough cut as a CapCut draft and list it in CapCut")
     capcut.add_argument("--run-dir", type=Path, required=True)
     capcut.add_argument("--root", type=Path, help="CapCut's draft folder (default: CapCut's own)")
@@ -172,6 +181,24 @@ def main(argv: list[str] | None = None) -> int:
             path = transcribe.transcribe(args.video, args.out_dir, app_root=args.app_root, model_root=args.model_root,
                                          ffmpeg=args.ffmpeg, language=args.language)
             result = {"state": "COMPLETED", "message": "", "transcript": str(path)}
+        elif args.command == "keep-render":
+            from . import clean_tools
+            from .project import work_dir
+            status = json.loads((work_dir(args.run_dir) / "render" / "status.json").read_text(encoding="utf-8"))
+            if status.get("state") != "COMPLETED":
+                raise DocuError("Chưa có bản dựng hoàn chỉnh để giữ lại")
+            saved = clean_tools.save_render(args.run_dir, args.name, status)
+            if isinstance(status.get("overlays"), dict):
+                # What this render burned in, not the options saved since (they may have changed after it).
+                info_path = args.run_dir / clean_tools.RENDERS / f"{saved['name']}.json"
+                info = json.loads(info_path.read_text(encoding="utf-8"))
+                info["options"] = {**(info.get("options") or {}), **status["overlays"]}
+                write_json(info_path, info)
+            result = {"state": "COMPLETED", "message": "", **saved}
+        elif args.command == "edit-draft":
+            from . import edit_layers
+            result = {"state": "COMPLETED", "message": "", **edit_layers.build(args.run_dir, full=args.full, clean=args.clean,
+                                                                                ffmpeg=args.ffmpeg, ffprobe=args.ffprobe)}
         elif args.command == "capcut":
             exported = capcut_draft.export(args.run_dir, load_spec(spec_path(args.run_dir)), root=args.root or capcut_draft.default_root())
             result = {"state": "COMPLETED", "message": "", **exported}

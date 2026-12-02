@@ -596,6 +596,8 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       docuRenders.set(dir, { polls: 0, cancelled: false });
       return { graphics: true, captions: false, music: "generated", bed: `${dir}\\music_bed.wav` } as T;
     }
+    // The layered draft (ADR-0063): built from the full render kept before the split.
+    case "docu_edit_draft": return { state: "COMPLETED", audio: 62, texts: 11, markers: 43, subtitle_lines: 137, installed: true } as T;
     case "docu_render_status": return previewRender(String(args.dir)) as T;
     case "docu_render_options": {
       // A cancelled split puts the cards and music back.
@@ -626,6 +628,8 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
     case "docu_plan_cancel": { const run = docuPlans.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }
     case "docu_narration_cancel": { const run = docuNarration.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }
     case "docu_pick_file": return (args.kind === "video" ? "D:\\Documentary\\local-source.mp4" : "D:\\Documentary\\local-source.srt") as T;
+    // No agent installs a layered draft in the preview.
+    case "edit_draft_mark": return { mark: null } as T;
     case "edit_project_load": {
       const path = String(args.outputPath);
       const product = /[\\/]video-(\d+)\.mp4$/i.exec(path);

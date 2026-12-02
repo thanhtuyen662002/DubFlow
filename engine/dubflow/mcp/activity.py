@@ -66,6 +66,7 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "verify_clean_plan": lambda: "Đọc chữ mọi lát cắt" + (" và sửa kế hoạch" if args.get("fix", True) else ""),
         "check_film": lambda: f"Kiểm tra từng khung hình của {arg('render', 60) or 'bản nháp'}",
         "list_renders": lambda: "Xem các bản dựng đã lưu",
+        "make_edit_draft": lambda: f"Dựng bản nháp nhiều lớp cho Chỉnh sửa từ “{arg('full_render', 60)}”",
         "export_upload_package": lambda: f"Tạo gói đăng YouTube từ {arg('render', 60) or 'bản nháp'}",
         # #994: finding footage on every source.
         "search_sources": lambda: f"Tìm footage trên {', '.join(args.get('sources') or ['Bilibili', 'YouTube', 'SkyPixel'])[:60]}: "

@@ -646,10 +646,32 @@ pub async fn docu_render_options(dir: String, graphics: bool, captions: bool, mu
 /// The music bed kept beside the project when the film is split into layers (Issue #525).
 const LAYER_BED: &str = "music_bed.wav";
 
+/// The film kept whole before "Tách lớp để chỉnh" renders it clean (ADR-0063): its auto mix's music, ambience and cues,
+/// its cards and its captions become the layered draft (`docu_edit_draft`).
+const LAYERS_FULL: &str = "ban-day-du-truoc-tach-lop";
+
+fn keep_render_args(dir: &Path, name: &str) -> Vec<OsString> {
+    vec!["-m".into(), "engine.dubflow.docu".into(), "keep-render".into(), "--run-dir".into(), dir.into(), "--name".into(), name.into()]
+}
+
+fn edit_draft_args(dir: &Path, root: &Path, full: &str) -> Vec<OsString> {
+    vec!["-m".into(), "engine.dubflow.docu".into(), "edit-draft".into(), "--run-dir".into(), dir.into(),
+        "--ffmpeg".into(), root.join("runtime/media/ffmpeg.exe").into(), "--ffprobe".into(), root.join("runtime/media/ffprobe.exe").into(),
+        "--full".into(), full.into()]
+}
+
+/// Whether the last render's layers can come back as a layered draft: the auto mix (#1026) made it and it burned in
+/// cards, music or sound effects.
+fn layered_split(before: &Value) -> bool {
+    before["mix"] == "auto" && (before["graphics"] == true || before["music"].as_str().is_some_and(|music| music != "none") || before["sfx"] == true)
+}
+
 /// Split the film into layers for Chỉnh sửa (Issue #525): keep the current
 /// music bed as a file, render a clean picture (no number cards, captions or
 /// music) and say what was burned before, so the editor puts those back as
-/// Chữ texts, Phụ đề lines and an Âm thanh clip.
+/// Chữ texts, Phụ đề lines and an Âm thanh clip. A film the auto mix made is
+/// kept whole first and rendered without its sound effects too: its layers
+/// come back as the layered draft of ADR-0063 (`full` names the kept render).
 #[tauri::command]
 pub async fn docu_layers(dir: String) -> Result<Value, String> {
     let dir = docu_dir(&dir)?;
@@ -662,8 +684,13 @@ pub async fn docu_layers(dir: String) -> Result<Value, String> {
     let status = crate::product::read_small_json(&dir.join(".dubflow-work/render/status.json"), 64 * 1024).unwrap_or(Value::Null);
     let before = &status["overlays"];
     let music = before["music"].as_str().unwrap_or("none").to_owned();
+    let layered = layered_split(before);
+    if layered {
+        let kept = python_json(keep_render_args(&dir, LAYERS_FULL), "bộ xử lý phim tài liệu").await?;
+        if kept["state"] != "COMPLETED" { return Err(fail(script_error(&kept))); }
+    }
     let bed = dir.join(".dubflow-work/render/bed.wav");
-    let kept = if music != "none" && bed.is_file() {
+    let kept = if !layered && music != "none" && bed.is_file() {
         let target = dir.join(LAYER_BED);
         let partial = dir.join(format!("{LAYER_BED}.partial"));
         fs::copy(&bed, &partial).and_then(|_| fs::rename(&partial, &target)).map_err(|error| fail(format!("Không giữ được nhạc nền: {error}")))?;
@@ -672,13 +699,25 @@ pub async fn docu_layers(dir: String) -> Result<Value, String> {
     } else {
         None
     };
-    let result = python_json(options_args(&dir, false, false, "none", None, None, None), "bộ xử lý phim tài liệu").await?;
+    let result = python_json(options_args(&dir, false, false, "none", None, layered.then_some(false), None), "bộ xử lý phim tài liệu").await?;
     if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
     let root = version_root()?;
     spawn_job(&dir, &RENDER_JOB, render_args(&dir, &root))?;
-    // music_path lets a cancelled split put the film's own options back.
+    // music_path and sfx let a cancelled split put the film's own options back.
     Ok(json!({"graphics": before["graphics"] == true, "captions": before["captions"] == true, "music": music,
-        "music_path": before["music_path"].as_str(), "bed": kept}))
+        "music_path": before["music_path"].as_str(), "sfx": before["sfx"] == true, "bed": kept, "full": layered.then_some(LAYERS_FULL)}))
+}
+
+/// The layered Chỉnh sửa draft of a film "Tách lớp để chỉnh" just rendered clean, from the full render it kept before
+/// (ADR-0063, Issue #1074): every sound of the auto mix, the cards, the captions and the markers, installed as the draft.
+#[tauri::command]
+pub async fn docu_edit_draft(dir: String, full: String) -> Result<Value, String> {
+    let dir = docu_dir(&dir)?;
+    if full != LAYERS_FULL { return Err(fail("Bản dựng đầy đủ không hợp lệ")); }
+    let root = version_root()?;
+    let result = python_json(edit_draft_args(&dir, &root, &full), "bộ dựng bản nháp nhiều lớp").await?;
+    if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
+    Ok(result)
 }
 
 fn capcut_args(dir: &Path) -> Vec<OsString> {
@@ -965,6 +1004,22 @@ mod tests {
         let args: Vec<String> = capcut_args(Path::new("run")).iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(args, ["-m", "engine.dubflow.docu", "capcut", "--run-dir", "run"]);
         fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn an_auto_mixed_film_splits_into_a_layered_draft() {
+        assert!(layered_split(&json!({"mix": "auto", "graphics": false, "music": "generated", "sfx": false})));
+        assert!(layered_split(&json!({"mix": "auto", "graphics": false, "music": "none", "sfx": true})));
+        assert!(!layered_split(&json!({"mix": "auto", "graphics": false, "music": "none", "sfx": false})), "a clean film");
+        assert!(!layered_split(&json!({"mix": "mega", "graphics": true, "music": "generated", "sfx": true})), "only the auto mix reports its layers");
+        assert!(!layered_split(&json!({"graphics": true, "music": "generated"})), "a render older than the auto mix");
+        let text = |args: Vec<OsString>| args.into_iter().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(text(keep_render_args(Path::new(r"C:\run"), LAYERS_FULL)),
+            ["-m", "engine.dubflow.docu", "keep-render", "--run-dir", r"C:\run", "--name", LAYERS_FULL]);
+        let args = text(edit_draft_args(Path::new(r"C:\run"), Path::new("C:/DubFlow/versions/1.2.13"), LAYERS_FULL));
+        assert_eq!(args[..5], ["-m", "engine.dubflow.docu", "edit-draft", "--run-dir", r"C:\run"]);
+        assert_eq!(args[args.len() - 2..], ["--full", LAYERS_FULL]);
+        assert!(args.iter().any(|arg| arg.ends_with("ffprobe.exe")));
     }
 
     #[test]
