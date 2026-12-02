@@ -1,6 +1,6 @@
-"""Checking a rendered film frame by frame before anyone else sees it (ADR-0062).
+"""Checking a rendered film frame by frame before anyone else sees it (ADR-0062, ADR-0063).
 
-Four checks, each returning time intervals of the film (seconds) and a contact sheet to review:
+Six checks, each returning time intervals of the film (seconds) and a contact sheet to review:
 
 * **flash frames**: picture cuts closer together than ``FLASH_GAP`` (scdet at threshold ``CUT_THRESHOLD`` on a 480 px
   copy): a slice that starts or ends on the frames of another shot. ``STEP_RUN`` or more such short shots back to back
@@ -13,7 +13,16 @@ Four checks, each returning time intervals of the film (seconds) and a contact s
   ``physical`` (a sign, a ship's name, a machine's logo), anything else ``unsure``;
 * **black bars**: a straight dark edge (2–120 px at 1080p) on any side of a frame whose picture is otherwise lit,
   from row and column brightness (the bundled FFmpeg has no cropdetect, and cropdetect takes a logo on a bar for
-  picture). Night and dark CG shots can still look like bars: review the sheet.
+  picture). Night and dark CG shots can still look like bars: review the sheet;
+* **blur** (ADR-0063): every frame at 1080p, three numbers from every fourth row and column: the detail (mean
+  two-pixel difference), the sharpness (one-pixel over two-pixel differences: low when edges are smeared over several
+  pixels) and the 8-pixel blocks (one-pixel steps on the codec's 8-pixel grid over those elsewhere). A frame is
+  ``blocky`` when its blocks pass ``BLOCKY_FILM`` with detail to show them (the Tập 3 7:28 seals on rippling water:
+  2.0 against 1.0–1.6 elsewhere), ``soft`` when it lost most of its slice's detail and sharpness (an encoder starving,
+  a focus pull), and a whole slice is ``soft`` when it is much less sharp than the film's own norm (an upscaled or
+  out-of-focus source). Each slice of the plan is one judged stretch; without a plan the film is;
+* **continuity** (ADR-0063): from the plan the film was rendered from, A/B/A splits of one source shot, jump cuts
+  inside one shot, slices too short to read and shots shown again (``continuity``).
 
 Spans where the film shows a generated picture (the satellite map, data slides) and, on a render with graphics on,
 the number cards and lower thirds, are skipped: their text is meant to be there.
@@ -27,9 +36,9 @@ import re
 import subprocess
 import sys
 import tempfile
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
-from . import clean, sheets
+from . import clean, continuity, sheets
 from .textcheck import Readers
 
 FLASH_GAP = 0.45
@@ -41,7 +50,19 @@ NEIGHBOUR = 0.4
 BAR_FPS = 10
 BAR_MIN, BAR_MAX = 2, 120
 FPS = 30
-CHECKS = ("flashes", "text", "read", "bars")
+CHECKS = ("flashes", "text", "read", "bars", "blur", "continuity")
+# blur: a frame with 8-pixel blocks this strong and at least BLOCK_TEX of detail is blocky.
+BLOCKY_FILM = 1.8
+BLOCK_TEX = 2.5
+# A frame under SOFT_TEX of its slice's median detail and SOFT_SHARP under its slice's sharpness is soft…
+SOFT_TEX = 0.6
+SOFT_SHARP = 0.04
+# …a slice is soft when its median sharpness is SLICE_SOFT under the film's; only frames with JUDGE_TEX of detail count.
+SLICE_SOFT = 0.05
+JUDGE_TEX = 2.0
+# Flagged frames closer than this (s) make one interval; intervals shorter than BLUR_MIN are dropped.
+BLUR_JOIN = 0.2
+BLUR_MIN = 0.1
 
 
 def _flags() -> int:
@@ -296,12 +317,129 @@ def black_bars(ffmpeg: Path, film: Path, skip: Sequence[Sequence[float]] = (),
     return intervals
 
 
+# ------------------------------------------------------------------------------------------------------------- blur
+def frame_look(gray: Any) -> tuple[float, float, float]:
+    """(sharpness, detail, blocks) of one grey 1080p frame from every fourth row and column (see the module notes)."""
+    import numpy as np
+
+    found = []
+    for lines in (gray[2::4], gray[:, 2::4].T):
+        values = lines.astype(np.int16)
+        one = np.abs(values[:, 1:] - values[:, :-1])
+        two = np.abs(values[:, 2:] - values[:, :-2])
+        profile = one.mean(axis=0)
+        grid = profile[7::8]
+        rest = (profile.sum() - grid.sum()) / max(1, len(profile) - len(grid))
+        off_grid = np.ones(one.shape[1], bool)
+        off_grid[7::8] = False
+        detail = float(two.mean())
+        found.append((float(one[:, off_grid].mean()) / max(detail, 1e-3), detail, float(grid.mean()) / max(float(rest), 1e-3)))
+    return ((found[0][0] + found[1][0]) / 2, (found[0][1] + found[1][1]) / 2, max(found[0][2], found[1][2]))
+
+
+def gray_frames(ffmpeg: Path, film: Path, width: int = 1920, height: int = 1080) -> Iterator[Any]:
+    """Every frame of ``film`` as a grey ``height`` x ``width`` array."""
+    import numpy as np
+
+    process = subprocess.Popen([str(ffmpeg), "-nostdin", "-v", "error", "-i", str(film), "-an", "-vf",
+                                f"scale={width}:{height}:flags=area,format=gray", "-f", "rawvideo", "-"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=_flags())
+    try:
+        while True:
+            data = process.stdout.read(width * height)
+            if len(data) < width * height:
+                break
+            yield np.frombuffer(data, np.uint8).reshape(height, width)
+    finally:
+        process.stdout.close()
+        process.kill()
+        process.wait()
+
+
+def _median(values: Sequence[float]) -> float | None:
+    ordered = sorted(values)
+    if not ordered:
+        return None
+    middle = len(ordered) // 2
+    return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def judge_blur(samples: Sequence[Sequence[float]], spans: Sequence[Sequence[float]], skip: Sequence[Sequence[float]] = ()
+               ) -> dict[str, Any]:
+    """Blocky and soft intervals from per-frame [t, sharpness, detail, blocks], judged per span (the plan's slices).
+
+    Returns {"norm": the film's median sharpness, "slices": soft slices, "intervals": [{start, end, kind, ...}]}."""
+    kept = [s for s in samples if not _skipped(float(s[0]), skip)]
+    judged = [float(s[1]) for s in kept if float(s[2]) >= JUDGE_TEX]
+    norm = _median(judged)
+    stretches = [(float(a), float(b)) for a, b in spans] or ([(0.0, float(kept[-1][0]) + 1.0)] if kept else [])
+    flagged: list[tuple[float, str, float, float, float]] = []
+    soft_slices: list[dict[str, Any]] = []
+    for low, high in stretches:
+        inside = [s for s in kept if low <= float(s[0]) < high]
+        if not inside:
+            continue
+        sharp = _median([float(s[1]) for s in inside if float(s[2]) >= JUDGE_TEX])
+        detail = _median([float(s[2]) for s in inside]) or 0.0
+        if sharp is not None and norm is not None and sharp < norm - SLICE_SOFT:
+            soft_slices.append({"start": round(low, 3), "end": round(high, 3), "sharpness": round(sharp, 3),
+                                "film_sharpness": round(norm, 3), "detail": round(detail, 2)})
+        for t, frame_sharp, frame_detail, blocks in ((float(a), float(b), float(c), float(d)) for a, b, c, d in inside):
+            if blocks >= BLOCKY_FILM and frame_detail >= BLOCK_TEX:
+                flagged.append((t, "blocky", frame_sharp, frame_detail, blocks))
+            elif (sharp is not None and detail >= 2 * JUDGE_TEX and frame_detail < SOFT_TEX * detail
+                  and frame_sharp < sharp - SOFT_SHARP):
+                flagged.append((t, "soft", frame_sharp, frame_detail, blocks))
+    intervals: list[dict[str, Any]] = []
+    for t, kind, frame_sharp, frame_detail, blocks in sorted(flagged):
+        last = intervals[-1] if intervals else None
+        if last is not None and t - last["end"] <= BLUR_JOIN:
+            last["end"] = round(t, 3)
+            last["frames"] += 1
+            last["kinds"].add(kind)
+            last["blocks"] = round(max(last["blocks"], blocks), 2)
+            last["detail"] = round(min(last["detail"], frame_detail), 2)
+        else:
+            intervals.append({"start": round(t, 3), "end": round(t, 3), "frames": 1, "kinds": {kind},
+                              "blocks": round(blocks, 2), "detail": round(frame_detail, 2)})
+    found = []
+    for item in intervals:
+        item["end"] = round(item["end"] + 1 / FPS, 3)
+        if item["end"] - item["start"] < BLUR_MIN - 1e-6:
+            continue
+        item["kind"] = "blocky" if "blocky" in item["kinds"] else "soft"
+        del item["kinds"]
+        found.append(item)
+    return {"norm": round(norm, 3) if norm is not None else None, "slices": soft_slices, "intervals": found}
+
+
+def blur(ffmpeg: Path, film: Path, spans: Sequence[Sequence[float]] = (), skip: Sequence[Sequence[float]] = (),
+         cancelled: Callable[[], bool] = lambda: False, frame_source: Callable[..., Iterator[Any]] = gray_frames
+         ) -> dict[str, Any]:
+    """The blur check over every frame of ``film`` (see ``judge_blur``)."""
+    from engine.dubflow.product.job import Cancelled
+
+    samples: list[list[float]] = []
+    for index, gray in enumerate(frame_source(ffmpeg, film)):
+        if cancelled():
+            raise Cancelled()
+        t = index / FPS
+        if _skipped(t, skip):
+            continue
+        samples.append([round(t, 3), *(round(value, 4) for value in frame_look(gray))])
+    result = judge_blur(samples, spans, skip)
+    result["frames"] = len(samples)
+    return result
+
+
 # ------------------------------------------------------------------------------------------------------------ check
 def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None, out: Path,
           skip: Sequence[Sequence[float]] = (), checks: Sequence[str] = CHECKS, every: float = READ_EVERY,
-          intended: Sequence[str] = (), cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+          intended: Sequence[str] = (), cancelled: Callable[[], bool] = lambda: False,
+          plan: dict[str, Any] | None = None, cuts: dict[str, Sequence[float]] | None = None) -> dict[str, Any]:
     """Run the chosen checks on ``film``; writes ``out/check.json`` and the contact sheets into ``out``. ``intended``:
-    the film's own words (cards, lower thirds, labels, credits), read but not flagged."""
+    the film's own words (cards, lower thirds, labels, credits), read but not flagged. ``plan`` (the plan the film was
+    rendered from) and ``cuts`` (each source's shot cuts) feed the blur check's slices and the continuity check."""
     intended = [plain for plain in (_plain(text) for text in intended) if len(plain) >= 2]
     out.mkdir(parents=True, exist_ok=True)
     result: dict[str, Any] = {"film": str(film), "duration": round(duration, 3), "skipped": [list(span) for span in skip]}
@@ -340,6 +478,22 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         made["bars"] = sheets.build(ffmpeg, film, [sheets.Item((item["start"] + item["end"]) / 2,
                                                                f"{item['start']:.2f}-{item['end']:.2f}s {item['edges']}", bar_marks(item["edges"]))
                                                    for item in bars], out, "bars")
+    if "blur" in checks:
+        spans = [(float(piece["at"]), float(piece["at"]) + float(piece["end"]) - float(piece["start"]))
+                 for piece in continuity.footage(plan or {}) if not piece.get("kind")]
+        found = blur(ffmpeg, film, spans, skip, cancelled)
+        result["blur"] = found
+        made["blur"] = sheets.build(ffmpeg, film, [
+            *(sheets.Item((item["start"] + item["end"]) / 2, f"{item['start']:.2f}-{item['end']:.2f}s {item['kind']} "
+                          f"blocks {item['blocks']:.2f} detail {item['detail']:.1f}") for item in found["intervals"]),
+            *(sheets.Item((item["start"] + item["end"]) / 2, f"{item['start']:.2f}-{item['end']:.2f}s soft slice "
+                          f"{item['sharpness']:.3f} < film {item['film_sharpness']:.3f}") for item in found["slices"])],
+            out, "blur")
+    if "continuity" in checks and plan is not None:
+        report = continuity.analyse(plan, cuts or {})
+        result["continuity"] = report
+        made["continuity"] = sheets.build(ffmpeg, film, [sheets.Item(t + 0.2, f"{t:.2f}s {label}")
+                                                         for t, label in continuity.problem_times(report)], out, "continuity")
     overlay = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "overlay"]
     unsure = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "unsure"]
     result["summary"] = {"flashes": len(result.get("flashes", [])), "steps": len(result.get("steps", [])),
@@ -347,7 +501,15 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
                          "overlay_text": len(overlay), "unsure_text": len(unsure),
                          "physical_text": sum(1 for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "physical"),
                          "bars": len(result.get("bars", [])),
-                         "clean": not (result.get("flashes") or overlay or unsure or result.get("bars"))}
+                         "blocky": sum(1 for item in (result.get("blur") or {}).get("intervals", []) if item["kind"] == "blocky"),
+                         "soft": sum(1 for item in (result.get("blur") or {}).get("intervals", []) if item["kind"] == "soft"),
+                         "soft_slices": len((result.get("blur") or {}).get("slices", [])),
+                         **{key: (result.get("continuity") or {}).get("summary", {}).get(key, 0)
+                            for key in ("splits", "jump_cuts", "short", "repeats")}}
+    summary = result["summary"]
+    summary["clean"] = not (result.get("flashes") or overlay or unsure or result.get("bars") or summary["blocky"]
+                            or summary["soft"] or summary["soft_slices"] or summary["splits"] or summary["jump_cuts"]
+                            or summary["short"] or summary["repeats"])
     result["sheets"] = made
     (out / "check.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     return result

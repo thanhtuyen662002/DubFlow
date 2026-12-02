@@ -1,0 +1,130 @@
+# ADR-0063: A subject-true, smooth and sharp picture plan
+
+Status: Accepted. Issue #1072. Follows ADR-0049 (the matcher) and ADR-0062 (clean framing and the film check).
+
+## Context
+
+Oscar's review of the four Mega Project films (2026-12-03) asked for three things in the automatic plan.
+
+- **Subject.** 20–40% of slices showed the wrong thing: another bridge, another experiment, Kansai airport in a film
+  about Dalian, a presenter's face. In Tập 3, footage of Kansai filled 34 slices in 18 scenes that never mention
+  Kansai.
+- **Flow.** "1 cảnh của 1 src nó bị cách cảnh là show ra làm cảm giác xem nhưng bị đứt mạch": one camera shot of a
+  source cut apart and shown again a few seconds later, with another shot in between (A/B/A). The matcher kept two
+  slices of one source 8 s apart and never looked at shots: the ep02 test plan had 87 such splits and 63 shots shown
+  again later, one shot 17 times.
+- **Sharpness.** A blurred ("nhòe") shot at 7:28 of Tập 3. Measured, it is not a soft source: 8-pixel blocks from the
+  film's own encode (h264_mf at 8 Mb/s starving on rippling water), strength 2.0–2.1 against 1.0–1.6 everywhere else.
+  Soft sources exist too: upscaled 720p uploads and out-of-focus close-ups.
+
+## Decision
+
+1. **Every camera shot is shown once.** The matcher tracks each `(source, shot)` it has put on screen (`_Flow`).
+   - Two slices in a row from one shot must continue each other: the second starts where the first ended. That is
+     one continuous shot on screen, never a jump cut. A run of one shot lasts at most `HOLD_MAX` (9 s).
+   - A shot the film has left is not used again while any fresh shot fits. When the pool runs out it may come back
+     only `REVISIT_GAP` (60 s) of film later. The slice is flagged `revisit` and the plan warns.
+   - Two slices in a row from one source go forward in it. A pan is not followed by a pan the other way when
+     anything else fits. Motion comes from the look scan (point 3).
+   - A slice that would leave less than `TAIL` (1 s) of its shot runs on to the shot's end, its natural cut.
+   - Generated pictures (the map, data slides) break a run. A shot shown before and after one is still a split.
+   - The searching passes, each allowing a little more:
+     1. fresh, sharp, on-subject footage;
+     2. soft filler;
+     3. slices down to `RELAXED` (now 1.5 s, was 1.0 s);
+     4. a revisit after 60 s;
+     5. repeated seconds (`reused`, rendered with another crop);
+     6. a revisit sooner than 60 s;
+     7. footage with big burned-in text;
+     8. another subject's footage or presenter stretches;
+     9. last, a slice across a shot cut.
+   - Each slice records what it needed in `flags`: `soft`, `short`, `revisit`, `off_subject`, `person`. Each scene
+     gets a note, and the plan asks for more sources (`add_sources`) when shots had to come back.
+   - `SAME_SOURCE_GAP` is gone, since the shot rules replace it. `plan.rules` records `one_use_per_shot`,
+     `revisit_gap` and `hold_max`.
+2. **Subject (`subject.py`).**
+   - **The bridge between languages.** The narration is English and the sources are Chinese. The script's citations
+     link them.
+   - **Names.** A name is a word the script capitalises in mid-sentence, or an acronym. Generic place words (Bay,
+     Airport…) do not count.
+   - **A source's own names.** These are the names shared by at least half the scenes that cite the source, and at
+     least twice as common among them as in the film. They exclude the film's main subject, which is named in the
+     first sentence of the project's topic.
+   - **Sources that stay main footage.** A source keeps no own names in four cases:
+     - most of the scenes citing it also name the main subject (it is shown in a comparison);
+     - its title shares rare character pairs with the most cited sources' titles;
+     - it is one of the most cited sources;
+     - `set_source_subject` says so.
+   - **Classes for a scene:**
+     - footage of another named subject is `ON` where the scene names that subject, else `OFF`;
+     - a scene that cites `OFF` footage loses that citation (Kansai cited for "waves gnaw at the seawalls" in a Dalian
+       scene);
+     - `OFF` footage fills a scene only in the search's last passes, flagged.
+   - **Filler.** Uncited footage ranks by how close the scene's words are to the words of the scenes that cite its
+     source (TF-IDF cosine, 0–10), plus 3 when it is `ON`, plus the old keyword score of its source lines.
+   - **People.** Presenter and interviewee stretches (`Source.people`) are used only by a scene whose visual tags ask
+     for a person (interview, portrait, scientist…).
+   - **By hand.** `set_source_subject` (new MCP tool, `.dubflow-work/subjects.json`) names a source's subject, marks it
+     as main footage, or marks its presenter stretches. These marks win over the citations.
+3. **Sharpness (`look.py`).**
+   - `plan_visuals` and `find_clean_windows` sample each source once a second at its own resolution (at most 1920
+     wide). The result is cached as `sources/<id>/look_scan.json` and keyed by the file's size and time.
+   - Each sample keeps five measures:
+     - the median width of its strong edges;
+     - its detail (mean two-pixel difference);
+     - its 8-pixel blocks;
+     - its global motion (phase correlation of 64x36 thumbnails).
+   - `window_quality` judges each clean window through its crop. It is `soft` when:
+     - the film enlarges the source more than 1.6 times (fewer than 1200 source pixels across 1920);
+     - its edges are wider than 4 px at the film's scale;
+     - its edges are 1.45 times its own source's usual width;
+     - or its blocks reach 1.6.
+   - The thresholds come from 15 real sources. On the 13 sharp 1080p ones the median edge width is 1.9–3.2 px. The two
+     720p uploads come out at 4.4–4.8 px at 1080p.
+   - **Uncited filler** never uses a soft window while sharp filler is left. **Cited footage** keeps its soft windows,
+     ranked after the sharp ones of the same citation. The citation is what the scene is about.
+   - `find_clean_windows` reports each window's upscale, edge width, blocks and reasons, and lists soft windows last.
+   - A failed look scan never stops a plan. That footage is just not ranked by sharpness.
+4. **Two new `check_film` checks.**
+   - **`blur`** runs over every frame at 1080p (about 18 ms a frame) and measures sharpness (one-pixel over two-pixel
+     differences), detail and 8-pixel blocks on every fourth row and column. It flags three things:
+     - `blocky` frames: blocks ≥ 1.8 with detail;
+     - `soft` frames: under 60% of their slice's detail and 0.04 under its sharpness;
+     - soft slices: median sharpness 0.05 under the film's.
+     On Tập 3 it finds exactly one blocky interval, 447.4–448.6 s: the 7:28 seals. It also finds 8 soft slices; the
+     ones looked at are out-of-focus close-ups.
+   - **`continuity`** (`continuity.py`) reads the plan the film was rendered from and the sources' `shots.json`. It
+     reports A/B/A splits (a shot back within 30 s), jump cuts inside one shot, slices under 1.5 s, and shots shown
+     again. The same summary is saved in every new plan as `plan.flow`.
+   - Both checks write contact sheets under `qa/<film>/` and count against `summary.clean`.
+
+## Results
+
+These were measured on copies in `_sandbox\clean-native-test`, re-planned with the old (`main` d9797c52) and the new
+matcher from the same script, timeline and scans. No narration or dubbing was run.
+
+| | ep02 JUNO (clean framing) before | after | Tập 3 Dalian (overscan) before | after |
+|---|---|---|---|---|
+| footage slices | 203 | 217 | 185 | 202 |
+| A/B/A splits | 87 | 0 | 44 | 0 |
+| jump cuts inside a shot | 0 | 0 | 0 | 0 |
+| slices under 1.5 s | 0 | 0 | 0 | 0 |
+| shots shown again (> 30 s later) | 63 | 118, all ≥ 60 s apart | 24 | 4 |
+| a shot back at all (splits + repeats) | 150 | 118 | 68 | 4 |
+| Kansai footage in scenes not naming Kansai | – | – | 34 slices in 18 scenes | 0 |
+
+- ep02 has 233 s of text-free footage for 612 s of narration (ADR-0062 already warned), so shots must come back:
+  2.6 times over on average. The new plan never brings one back within 60 s, flags each such slice `revisit`, and asks
+  for more sources.
+- Presenter stretches are not found automatically. No face detector ships with DubFlow, and downloading one needs
+  Oscar's approval. Until then `set_source_subject people` marks them by hand.
+
+## Consequences
+
+- Plans made before this change still render. Their slices have no `flags`, and `plan.flow` is absent until the next
+  `plan_visuals`.
+- The first `plan_visuals` after the update scans every source once for sharpness: about a minute per 10 minutes of
+  1080p footage. Later plans read the cache.
+- `check_film` with its default checks takes a few minutes longer: the blur check reads every frame.
+- The render's own blocking (7:28) is found, not fixed. The h264_mf rate control for high-detail slices is a separate
+  change.

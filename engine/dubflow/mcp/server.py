@@ -39,7 +39,7 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "Clean picture (no burned-in text, no blur covers): framing clean crops every slice to its own text-free window "
                 "(zoom up to 1.3x, 1.5x on 4K); find_clean_windows shows a source's windows, check_clean_window reads what a crop "
                 "shows at source resolution, verify_clean_plan reads every slice and re-plans around text, add_sources grows the "
-                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars) before anyone sees it. "
+                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it. set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
                 "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
                 "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
                 "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link). "
@@ -135,7 +135,24 @@ TOOLS = [
            "speed": {"type": "number", "minimum": 0.8, "maximum": 1.2}}, ["project", "voice"]),
     _tool("plan_visuals", "Cut the sources into B-roll slices for every scene (shots, burned-in captions, logos), like the page's "
           "Lập kế hoạch hình ảnh: each slice inside one camera shot (1.8-6.5 s), logos cropped away where possible, heavily "
-          "watermarked sources last, plus a satellite fly-in at the script's coordinates and up to 4 data slides. Hand-picked slices are kept.", {"project": _PROJECT}, ["project"]),
+          "watermarked sources last, plus a satellite fly-in at the script's coordinates and up to 4 data slides. Smooth and "
+          "subject-true: every camera shot is shown once (never A/B/A, never a jump inside one shot), footage of another "
+          "named subject only in the scenes that name it (a scene citing it without naming it loses that citation), presenter "
+          "stretches only where a scene asks for a person, soft/upscaled/blocky stretches after sharp ones (measured from the "
+          "pixels, cached; a minute or two per source the first time). Each slice says what it needed (flags: soft, short, "
+          "revisit, off_subject, person); when the pool runs short the warnings ask for more sources (add_sources). "
+          "The plan's flow gives A/B/A splits, jump cuts, short slices and repeats; subjects gives each source's subject. "
+          "Hand-picked slices are kept.", {"project": _PROJECT}, ["project"]),
+    _tool("set_source_subject", "Say by hand what a source shows, for the next plan_visuals: names (e.g. [\"Beipanjiang\"] for "
+          "a video of another bridge no scene cites; its footage then fills only scenes that name it; [] makes it footage of "
+          "the film's main subject), and people: the [start, end] stretches (source seconds) showing a presenter or an "
+          "interviewee, used only by scenes that ask for a person. clear forgets the hand subject. Wins over what the "
+          "script's citations say.",
+          {"project": _PROJECT, "source_id": _CUT_SOURCE,
+           "names": {"type": "array", "items": {"type": "string", "maxLength": 40}, "maxItems": 12},
+           "people": {"type": "array", "maxItems": 200, "items": {"type": "array", "items": {"type": "number", "minimum": 0},
+                                                                  "minItems": 2, "maxItems": 2}},
+           "clear": {"type": "boolean"}}, ["project", "source_id"]),
     _tool("list_projects", "List DubFlow documentary projects, newest first, with what each has (script, narration, plan, rough cut).",
           {"root": {"type": "string", "description": "A 'DubFlow Output' folder to search (absolute path); its projects "
                             "can then be used in this session. Default: the user's Videos\\DubFlow Output"}}, [],
@@ -240,7 +257,9 @@ TOOLS = [
            "platform": {"type": "string", "maxLength": 40}, "url": {"type": "string"}}, ["project", "source_id", "creator"]),
     _tool("find_clean_windows", "A source's clean windows: the stretches whose burned-in text, logos and black bars a crop of "
           "at most 1.3x (1.5x on 4K) keeps out, each with its crop, from a whole-frame text scan (cached; minutes the first "
-          "time). sheet true also draws each window on its frame (contact sheets under the project's qa folder).",
+          "time), and how each will look in the 1080p film (look: upscale, edge width, compression blocks; soft ones are "
+          "listed last and plan_visuals uses them after every sharp one). sheet true also draws each window on its frame "
+          "(contact sheets under the project's qa folder).",
           {"project": _PROJECT, "source_id": _CUT_SOURCE, "sheet": {"type": "boolean"}}, ["project", "source_id"]),
     _tool("check_clean_window", "Read the text a crop window of a source really shows, 4 frames a second at the source's own "
           "resolution (detector and recogniser): faint credits, disclaimers, sliding titles, labels and subtitles that start "
@@ -254,12 +273,16 @@ TOOLS = [
     _tool("check_film", "Check a render frame by frame before anyone sees it: flash frames (cuts under 0.45 s apart; 3 or more "
           "such short shots back to back are a timelapse's or hyperlapse's steps, reported apart and not a fault), text on any "
           "frame (detector on every frame), text read at 1080p classed overlay (burned on: captions, credits, watermarks, "
-          "semi-transparent too) / physical (signs, a ship's name) / unsure, and black bars. The map, data slides, number cards, "
+          "semi-transparent too) / physical (signs, a ship's name) / unsure, black bars, blur (every frame: 8-px compression "
+          "blocks, frames much softer than their slice, slices much softer than the film) and continuity (from the plan the "
+          "film was rendered from: A/B/A splits of one source shot, jump cuts inside a shot, slices too short to read, shots "
+          "shown again). The map, data slides, number cards, "
           "labels and the end card are the film's own and not flagged. Writes check.json and contact sheets under qa. Takes "
           "several minutes.",
           {"project": _PROJECT, "render": {"type": "string", "description": "A name from list_renders; default documentary.mp4"},
-           "checks": {"type": "array", "items": {"type": "string", "enum": ["flashes", "text", "read", "bars"]},
-                      "description": "Default all four"},
+           "checks": {"type": "array", "items": {"type": "string",
+                                                 "enum": ["flashes", "text", "read", "bars", "blur", "continuity"]},
+                      "description": "Default all six"},
            "every": {"type": "number", "minimum": 0.25, "maximum": 5, "description": "Seconds between 1080p reads (default 1)"}},
           ["project"], read_only=True),
     _tool("export_upload_package", "Build the YouTube upload folder (youtube_upload next to the run): 00_video.mp4, titles (A/B), "
@@ -421,7 +444,9 @@ class Server:
     def _replan(self, run: Path) -> dict[str, Any]:
         spec = load_spec(spec_path(run))
         scanner, identity = self._scanner()
-        return visual.run(run, spec, ffmpeg=self.install.ffmpeg, scanner=scanner, ocr_identity=identity)
+        from engine.dubflow.docu import look
+        return visual.run(run, spec, ffmpeg=self.install.ffmpeg, scanner=scanner, ocr_identity=identity,
+                          looker=look.looker(self.install.ffmpeg))
 
     def call(self, name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
         install = self.install
@@ -516,6 +541,9 @@ class Server:
             return _text(mcp_tools.reset_scene_cuts(run, args.get("scene_ids"), replan=self._replan))
         if name == "set_source_cover":
             return _text(mcp_tools.set_source_cover(run, args.get("source_id"), args.get("band"), args.get("logos")))
+        if name == "set_source_subject":
+            return _text(visual.set_subject(run, args.get("source_id"), args.get("names"), args.get("people"),
+                                            clear=bool(args.get("clear"))))
         if name == "apply_smart_label_overlay":
             return _text(mcp_tools.apply_label(run, args.get("scene_id"), args.get("text_en"), args.get("pos_x"), args.get("pos_y"),
                                                args.get("width"), args.get("clip_index")))
@@ -555,8 +583,9 @@ class Server:
             scanner, identity = self._scanner()
             if scanner is None or identity is None:
                 raise DocuError("Thiếu model dò chữ (OCR) của DubFlow; hãy cài lại DubFlow")
+            from engine.dubflow.docu import look
             return _text(clean_tools.find_windows(run, args.get("source_id"), ffmpeg=install.ffmpeg, scanner=scanner, identity=identity,
-                                                  sheet=bool(args.get("sheet"))))
+                                                  sheet=bool(args.get("sheet")), looker=look.looker(install.ffmpeg)))
         if name == "check_clean_window":
             return _text(clean_tools.check_window(run, args.get("source_id"), args.get("start"), args.get("end"), args.get("crop"),
                                                   ffmpeg=install.ffmpeg, readers=self._readers(), probe=self._probe))

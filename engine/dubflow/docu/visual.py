@@ -13,7 +13,7 @@ import traceback
 from typing import Any, Callable
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import clean, infographic, keywords, mapgen, matcher, safezone, shots
+from . import clean, continuity, infographic, keywords, look, mapgen, matcher, safezone, shots, subject
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
@@ -23,6 +23,10 @@ TIMELINE = "master_audio_timeline.json"
 PLAN = "visual_plan.json"
 
 ScannerFactory = Callable[[], Any]
+# (video, duration, cache file, cancelled) -> the source's look scan (``look.scan``); None skips the sharpness check.
+Looker = Callable[[Path, float, Path, Callable[[], bool]], dict[str, Any]]
+LOOK_SCAN = "look_scan.json"
+SUBJECTS = "subjects.json"
 
 
 def _sha256(path: Path) -> str:
@@ -64,6 +68,8 @@ def slice_json(piece: matcher.Slice) -> dict[str, Any]:
         value["crossed"] = True
     if piece.reused:
         value.update({"reused": True, "variation": "alt_crop"})
+    if piece.flags:
+        value["flags"] = list(piece.flags)
     return value
 
 
@@ -169,6 +175,96 @@ def apply_overrides(run_dir: Path, plan: dict[str, Any]) -> list[str]:
                     piece.pop(key, None)
         scene["slices"] = kept
     return [f"{dropped} lát cắt đã thay tay không còn chỗ trong kế hoạch mới"] if dropped else []
+
+
+# Subjects and sharpness (ADR-0063).
+def load_subjects(run_dir: Path) -> dict[str, dict[str, Any]]:
+    """Subjects set by hand per source (``set_source_subject``): {source: {"names": [...], "people": [[start, end]]}}."""
+    try:
+        value = json.loads((work_dir(run_dir) / SUBJECTS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    found = value.get("sources") if isinstance(value, dict) else None
+    return {key: item for key, item in found.items() if isinstance(item, dict)} if isinstance(found, dict) else {}
+
+
+def set_subject(run_dir: Path, source_id: Any, names: Any = None, people: Any = None, *, clear: bool = False) -> dict[str, Any]:
+    """Name what a source shows (``names``; an empty list: the film's main subject) and the stretches showing a
+    presenter or an interviewee (``people``), by hand; ``clear`` forgets both. Used by the next plan."""
+    spec = load_spec(spec_path(run_dir))
+    if source_id not in {source.id for source in spec.sources}:
+        raise DocuError(f"Không có nguồn {source_id} trong dự án")
+    saved = load_subjects(run_dir)
+    entry = {} if clear else dict(saved.get(source_id, {}))
+    if names is not None:
+        if not isinstance(names, list) or len(names) > 12 or not all(isinstance(name, str) and 0 < len(name.strip()) <= 40
+                                                                     for name in names):
+            raise DocuError("names phải là danh sách tối đa 12 tên (mỗi tên 1-40 ký tự)")
+        entry["names"] = sorted({name.strip() for name in names})
+    if people is not None:
+        if not isinstance(people, list) or len(people) > 200:
+            raise DocuError("people phải là danh sách tối đa 200 đoạn [start, end]")
+        spans = []
+        for item in people:
+            if (not isinstance(item, list) or len(item) != 2 or not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in item)
+                    or not 0 <= item[0] < item[1]):
+                raise DocuError("Mỗi đoạn people là [start, end] tính bằng giây, start < end")
+            spans.append([round(float(item[0]), 3), round(float(item[1]), 3)])
+        entry["people"] = sorted(spans)
+    if entry:
+        saved[source_id] = entry
+    else:
+        saved.pop(source_id, None)
+    write_json(work_dir(run_dir) / SUBJECTS, {"schema_version": 1, "sources": saved})
+    return {"source_id": source_id, "subject": entry, "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng"}
+
+
+def subjects_of(run_dir: Path, spec: Spec, script: dict[str, Any]) -> subject.Subjects:
+    """What each source shows for every scene, from the script, the source titles and the hand marks."""
+    hand = {key: item["names"] for key, item in load_subjects(run_dir).items() if isinstance(item.get("names"), list)}
+    return subject.from_script(script, {source.id: source.title for source in spec.sources}, spec.topic, hand)
+
+
+def look_source(run_dir: Path, source_id: str, video: Path, duration: float, looker: Looker | None,
+                cancelled: Callable[[], bool]) -> dict[str, Any] | None:
+    """The source's look scan (cached next to its context), or None without a looker or when it fails."""
+    if looker is None:
+        return None
+    try:
+        return looker(video, duration, context_path(run_dir, source_id).with_name(LOOK_SCAN), cancelled)
+    except Cancelled:
+        raise
+    except Exception:  # a failed sharpness scan never stops the plan: the footage is just not ranked by it
+        traceback.print_exc()
+        return None
+
+
+def soft_spans(scan: dict[str, Any] | None, windows: list[tuple[float, float, list[float] | None]],
+               size: list[int] | None) -> tuple[list[tuple[float, float]], list[dict[str, Any]]]:
+    """The windows that look soft in the film (``look.window_quality``) and the quality of each soft one."""
+    spans, found = [], []
+    for start, end, crop in windows:
+        quality = look.window_quality(scan, start, end, crop, size)
+        if quality["soft"]:
+            spans.append((start, end))
+            found.append({"start": start, "end": end, **{key: quality[key] for key in ("upscale", "edge", "block", "reasons")}})
+    return spans, found
+
+
+POOL_LABELS = (("revisit", "cú máy chiếu lại"), ("reused", "lát dùng lại cảnh đã chiếu"),
+               ("off_subject", "lát lấy nguồn khác chủ thể"), ("person", "lát có người dẫn/phỏng vấn"),
+               ("soft", "lát mờ/phóng to"))
+
+
+def pool_warning(planned: list[tuple[matcher.Scene, list[matcher.Slice], list[str]]]) -> str | None:
+    """Ask for more sources when the plan had to show a shot again, repeat footage or use another subject's footage."""
+    pieces = [piece for _, slices, _ in planned for piece in slices if piece.kind == matcher.FOOTAGE]
+    counts = {key: sum(1 for piece in pieces if (piece.reused if key == "reused" else key in piece.flags)) for key, _ in POOL_LABELS}
+    if not (counts["revisit"] or counts["reused"] or counts["off_subject"]):
+        return None
+    shown = [f"{counts[key]} {label}" for key, label in POOL_LABELS if counts[key]]
+    return (f"Kho cảnh chưa đủ cho {len(pieces)} lát cắt: " + ", ".join(shown) + ". Tải thêm nguồn đúng chủ thể "
+            "(search_sources) rồi add_sources và lập lại kế hoạch thay vì để phim lặp cảnh")
 
 
 # The clean framing (ADR-0062): per source, the whole-frame text scan, its clean windows and the spans a check read
@@ -393,7 +489,7 @@ def set_cover(run_dir: Path, source_id: str, band: Any, logos: Any) -> dict[str,
 # from the plan only while it still shows the planned footage.
 MIN_CUT = 0.5
 MAX_CUTS = 400
-PLANNED_KEYS = ("kind", "ref", "reused", "variation", "crossed")
+PLANNED_KEYS = ("kind", "ref", "reused", "variation", "crossed", "flags")
 GENERATED_KINDS = ("map", "infographic")
 
 
@@ -554,7 +650,8 @@ def load_pacing(run_dir: Path) -> dict[str, Any]:
     return {"max_slice": paces, "ken_burns": float(burns) if isinstance(burns, (int, float)) and 0 <= burns <= 0.1 else None}
 
 
-def _scenes(script: dict[str, Any], timeline: dict[str, Any], paces: dict[str, float] | None = None) -> list[matcher.Scene]:
+def _scenes(script: dict[str, Any], timeline: dict[str, Any], paces: dict[str, float] | None = None,
+            subjects: subject.Subjects | None = None, source_ids: tuple[str, ...] = ()) -> list[matcher.Scene]:
     by_id = {scene["scene_id"]: scene for chapter in script["chapters"] for scene in chapter["scenes"]}
     paces = paces or {}
     result = []
@@ -564,8 +661,15 @@ def _scenes(script: dict[str, Any], timeline: dict[str, Any], paces: dict[str, f
         pace = paces.get(timed.get("chapter_type"), matcher.MAX_SLICE)
         tags = [tag for tag in scene.get("visual_search_tags") or [] if isinstance(tag, str)]
         terms = keywords.scene_terms(tags, str(scene.get("narration_text") or ""))
+        classes: tuple[tuple[str, int, int], ...] = ()
+        people_ok = False
+        if subjects is not None:
+            scene_id = timed["scene_id"]
+            classes = tuple((source_id, subjects.subject(scene_id, source_id), subjects.similarity.get((scene_id, source_id), 0))
+                            for source_id in source_ids)
+            people_ok = subjects.people.get(scene_id, False)
         result.append(matcher.Scene(timed["scene_id"], float(timed["start"]), float(timed["slot_end"]), cited, pace, terms,
-                                    _hold(timeline["scenes"], index)))
+                                    _hold(timeline["scenes"], index), subjects=classes, people_ok=people_ok))
     if result:
         # The film starts with the first picture, not with the first word.
         result[0] = replace(result[0], start=0.0)
@@ -631,13 +735,37 @@ def source_lines(context: dict[str, Any]) -> tuple[tuple[float, float, frozenset
     return tuple(sorted(lines, key=lambda line: (line[0], line[1])))
 
 
+def _people(hand: dict[str, dict[str, Any]], source_id: str) -> tuple[tuple[float, float], ...]:
+    spans = hand.get(source_id, {}).get("people") or []
+    return tuple((float(a), float(b)) for a, b in spans)
+
+
+def _look(run_dir: Path, source: Any, duration: float, looker: Looker | None, cancelled: Callable[[], bool], status: Any,
+          done: int, size: list[int] | None, windows: list[tuple[float, float, list[float] | None]],
+          looks: dict[str, dict[str, Any]]) -> tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float, float], ...]]:
+    """Soft windows and motion of one source from its look scan (ADR-0063); none without a looker."""
+    if looker is not None:
+        status.write(done=done, message=f"Đang đo độ nét của {source.id}…")
+    scan = look_source(run_dir, source.id, source.video, duration, looker, cancelled)
+    # The source's own size: the clean scan's, else what the look scan decoded (the caption scan's is a small copy).
+    size = size or (scan or {}).get("analysed")
+    if scan is None and not size:
+        return (), ()
+    spans, found = soft_spans(scan, windows, size)
+    looks[source.id] = {"baseline": (scan or {}).get("baseline"), "analysed": (scan or {}).get("analysed"),
+                        "windows": len(windows), "soft_windows": len(found),
+                        "soft_seconds": round(sum(item["end"] - item["start"] for item in found), 1), "soft": found[:200]}
+    motion = tuple((float(s[0]), float(s[5]), float(s[6])) for s in (scan or {}).get("samples") or [] if len(s) >= 7)
+    return tuple(spans), motion
+
+
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | None, ocr_identity: dict[str, Any] | None,
-        ffmpeg_runner: Callable = run_ffmpeg) -> dict[str, Any]:
+        ffmpeg_runner: Callable = run_ffmpeg, looker: Looker | None = None) -> dict[str, Any]:
     work = work_dir(run_dir) / "visual"
     work.mkdir(parents=True, exist_ok=True)
     cancel = work / "cancel"
     cancel.unlink(missing_ok=True)
-    status = _Status(work / "status.json", len(spec.sources) * 2 + 1, message="Đang chuẩn bị kế hoạch hình ảnh…")
+    status = _Status(work / "status.json", len(spec.sources) * (3 if looker else 2) + 1, message="Đang chuẩn bị kế hoạch hình ảnh…")
     try:
         script = load_draft(script_path(run_dir))
         timeline_path = run_dir / TIMELINE
@@ -657,6 +785,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             raise DocuError("Khung sạch cần model dò chữ (OCR) của DubFlow; hãy cài lại DubFlow hoặc chọn khung khác")
         blocks = load_blocks(run_dir) if clean_mode else {}
         windows_of: dict[str, list[list[float]]] = {}
+        hand = load_subjects(run_dir)
+        looks: dict[str, dict[str, Any]] = {}
         for source in spec.sources:
             if cancel.exists():
                 raise Cancelled()
@@ -683,8 +813,12 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                                        "heavy_watermark": False, "usable": bool(found),
                                        "clean": {"windows": len(found), "seconds": clean.tiers(found),
                                                  "zmax": clean.zmax_for(*(size or (None, None)))}}
+                soft, motion = _look(run_dir, source, duration, looker, cancel.exists, status, done, size,
+                                     [(float(a), float(b), [float(x), float(y), float(w)]) for a, b, _zoom, x, y, w in found], looks)
+                done += 1 if looker else 0
                 sources.append(matcher.Source(source.id, duration, tuple(cuts), portrait, (), source_lines(contexts[source.id]),
-                                              False, bool(found), clean=tuple((float(a), float(b)) for a, b, *_ in found)))
+                                              False, bool(found), clean=tuple((float(a), float(b)) for a, b, *_ in found),
+                                              soft=soft, people=_people(hand, source.id), motion=motion))
                 continue
             band, size, logos, texts = None, None, [], []
             if scanner is not None and ocr_identity is not None:
@@ -719,15 +853,24 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             framings[source.id] = {"band": band.__dict__ if band else None, **framing.to_dict(),
                                    "frame_size": list(size) if size else None, "portrait": portrait, "logos": logos,
                                    "text_spans": texts, **marks}
+            plain = matcher.Source(source.id, duration, tuple(cuts))
+            # The film shows this source zoomed by its framing: that is the crop its sharpness is judged through.
+            across = [0.0, 0.0, 1.0 / max(1.0, float(framing.zoom))]
+            soft, motion = _look(run_dir, source, duration, looker, cancel.exists, status, done, None,
+                                 [(a, b, across) for a, b in plain.windows], looks)
+            done += 1 if looker else 0
             sources.append(matcher.Source(source.id, duration, tuple(cuts), portrait, tuple((a, b) for a, b in texts),
-                                          source_lines(contexts[source.id]), marks["heavy_watermark"], marks["usable"]))
+                                          source_lines(contexts[source.id]), marks["heavy_watermark"], marks["usable"],
+                                          soft=soft, people=_people(hand, source.id), motion=motion))
         place = mapgen.target(script)
         if place is not None:
             # Fetched now so the render works offline; without a network the map is drawn as a vector chart.
             status.write(done=done, message="Đang tải ảnh vệ tinh của địa điểm…")
             mapgen.fetch_tiles(place["lat"], place["lon"], mapgen.tile_folder(work_dir(run_dir)), cancelled=cancel.exists)
         status.write(done=done, message="Đang ghép lát cắt cho từng cảnh…")
-        scenes, graphics = add_graphics(_scenes(script, timeline, load_pacing(run_dir)["max_slice"]), script, timeline, place)
+        subjects = subjects_of(run_dir, spec, script)
+        scenes, graphics = add_graphics(_scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects,
+                                                tuple(source.id for source in sources)), script, timeline, place)
         try:
             planned = matcher.plan(scenes, sources)
         except ValueError as error:
@@ -739,10 +882,14 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         plan = {
             "schema_version": 1, "script_sha256": script.get("script_sha256"), "timeline_sha256": _sha256(timeline_path),
             "duration": timeline["duration"], "cinematic_framing_preset": spec.cinematic_framing_preset,
-            "rules": {"min_slice": matcher.MIN_SLICE, "max_slice": matcher.MAX_SLICE, "same_source_gap": matcher.SAME_SOURCE_GAP,
-                      "shot_margin": matcher.SHOT_MARGIN, "one_shot_per_slice": True},
+            "rules": {"min_slice": matcher.MIN_SLICE, "max_slice": matcher.MAX_SLICE, "shot_margin": matcher.SHOT_MARGIN,
+                      "one_shot_per_slice": True, "one_use_per_shot": True, "revisit_gap": matcher.REVISIT_GAP,
+                      "hold_max": matcher.HOLD_MAX},
             "sources": [{"id": source.id, "duration": source.duration, "shots": len(source.cuts) + 1, "framing": framings[source.id],
-                         "heavy_watermark": source.heavy, "usable": source.usable} for source in sources],
+                         "heavy_watermark": source.heavy, "usable": source.usable,
+                         **({"look": looks[source.id]} if source.id in looks else {}),
+                         **({"people": [list(span) for span in source.people]} if source.people else {})} for source in sources],
+            "subjects": {**subjects.to_dict(), "hand": sorted(key for key, item in hand.items() if "names" in item)},
             "scenes": [{"scene_id": scene.scene_id, "start": scene.start, "end": scene.end, "warnings": notes,
                         "slices": [slice_json(piece) for piece in slices]}
                        for scene, slices, notes in planned],
@@ -760,7 +907,11 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                         crop = clean.window_crop(windows_of.get(piece["source_id"], []), piece["start"], piece["end"])
                         if crop is not None:
                             piece["crop"] = crop
+        warning = pool_warning(planned)
+        if warning:
+            plan["warnings"].append(warning)
         plan["warnings"] += apply_overrides(run_dir, plan)
+        plan["flow"] = continuity.analyse(plan, {source.id: source.cuts for source in sources})["summary"]
         write_json(run_dir / PLAN, plan)
         count = sum(len(scene["slices"]) for scene in plan["scenes"])
         status.write(state="COMPLETED", done=status.value["total"], message=f"Đã lập kế hoạch: {count} lát cắt")

@@ -8,11 +8,10 @@ Expected-Paths:
 - .claims/issue-1072-picture-flow.md
 - docs/adr/ADR-0062-clean-picture-and-film-check.md
 - docs/adr/ADR-0063-picture-flow-subject-sharpness.md
-- engine/dubflow/docu/clean.py
+- engine/dubflow/docu/__main__.py
 - engine/dubflow/docu/clean_tools.py
 - engine/dubflow/docu/continuity.py
 - engine/dubflow/docu/filmqa.py
-- engine/dubflow/docu/keywords.py
 - engine/dubflow/docu/look.py
 - engine/dubflow/docu/matcher.py
 - engine/dubflow/docu/mcp_tools.py
@@ -21,8 +20,9 @@ Expected-Paths:
 - engine/dubflow/mcp/activity.py
 - engine/dubflow/mcp/server.py
 - tests/docu/test_continuity.py
-- tests/docu/test_film_check.py
 - tests/docu/test_look.py
-- tests/docu/test_matcher.py
+- tests/docu/test_mcp.py
+- tests/docu/test_picture_flow.py
 - tests/docu/test_subject.py
+- tests/docu/test_visual.py
 Required-CI: PR Fast + PR Integration

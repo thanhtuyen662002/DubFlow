@@ -83,3 +83,14 @@ That work also showed gaps in DubFlow itself:
 - Not done here:
   - a layered Chỉnh sửa draft built natively from a render (music per act, ambience, SFX cues, cards as text);
   - better subject matching in `plan_visuals`.
+
+## Follow-up
+
+ADR-0063 (#1072) makes the plan subject-true, smooth and sharp:
+
+- each camera shot is shown once, so there are no A/B/A splits or jump cuts;
+- another subject's footage stays out of scenes that do not name it;
+- soft, upscaled or blocky clean windows rank last.
+
+`check_film` gains `blur` and `continuity`. The clean windows of this ADR are unchanged; `find_clean_windows` now
+also says how each one will look at 1080p.
