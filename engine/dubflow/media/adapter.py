@@ -49,13 +49,10 @@ _STREAM_TYPES = frozenset({"video", "audio", "subtitle", "data", "attachment"})
 _MAX_DIAGNOSTIC = 4096
 _DEFAULT_TIMEOUT_SECONDS = 15 * 60
 # The shipped Windows FFmpeg runtime is the LGPL build, so GPL-only libx264
-# is intentionally unavailable. Media Foundation's H.264 encoder is part of
-# the Windows FFmpeg build and keeps the production bundle license-compatible
-# while preserving the H.264 output contract without requiring a GPU.
-_WINDOWS_H264_ENCODER = "h264_mf"
-# Media Foundation is missing on Windows "N" editions and refuses some inputs;
-# the bundled Cisco OpenH264 encoder keeps the same H.264/MP4 contract then.
-_FALLBACK_H264_ENCODER = "libopenh264"
+# is intentionally unavailable. The H.264 encoders it has are tried in the
+# order of media/encoders.py: the GPU encoders that really work on this
+# machine, then the bundled Cisco OpenH264 and Media Foundation in software,
+# so the H.264/MP4 contract never requires a GPU.
 # H.264 4:2:0 needs even dimensions; odd inputs (853x479) are rounded down by
 # at most one pixel instead of failing the whole export.
 _EVEN_DIMENSIONS = "scale=trunc(iw/2)*2:trunc(ih/2)*2"
@@ -994,7 +991,7 @@ class FfmpegMediaAdapter:
         self._encoders: tuple[str, ...] | None = tuple(video_encoders) if video_encoders else None
 
     def video_encoders(self) -> tuple[str, ...]:
-        """H.264 encoders in the order render tries them (NVENC only when it really works here)."""
+        """H.264 encoders in the order render tries them (a GPU encoder only when it really works here)."""
         if self._encoders is None:
             # An injected runner is a test double: never probe a real GPU behind it.
             self._encoders = (encoders.CPU_ENCODERS if self.runner is not None
@@ -1255,7 +1252,7 @@ class FfmpegMediaAdapter:
                 args.append("-sn")
             encoder_at = len(args)
             bitrate = video_bitrate(source_probe.video if source_probe is not None else None)
-            args.extend(("-pix_fmt", "yuv420p"))
+            # The pixel format comes with each encoder's own arguments (encoders.rate_args): QSV takes NV12.
             if audio is not None or preserve_original_audio:
                 args.extend(("-c:a", "aac", "-b:a", "192k"))
             if video_duration is not None:
@@ -1282,8 +1279,9 @@ class FfmpegMediaAdapter:
                         raise
                     # Any part that will not render: the proven single pass below.
             first: MediaAdapterError | None = None
-            # NVENC (GPU decode + encode) when it works, then Media Foundation,
-            # then OpenH264: a failed encoder never fails the export by itself.
+            # The GPU encoders that work here (NVENC with GPU decode), then
+            # OpenH264 and Media Foundation: a failed encoder never fails the
+            # export by itself.
             for encoder in self.video_encoders():
                 argv = [*args[:decode_at], *encoders.decode_args(encoder), *args[decode_at:encoder_at],
                         *encoders.rate_args(encoder, bitrate), *resources.ffmpeg_thread_args(), *args[encoder_at:]]
@@ -1309,7 +1307,7 @@ class FfmpegMediaAdapter:
         if seconds < _PARALLEL_MIN_SECONDS:
             return None
         chain = self.video_encoders()
-        workers = resources.parallel_renders(gpu=chain[:1] == (encoders.NVENC,))
+        workers = resources.parallel_renders(gpu=bool(chain) and chain[0] in encoders.HARDWARE_ENCODERS)
         if workers < 2:
             return None
         count = max(workers, math.ceil(seconds / _PART_SECONDS))
@@ -1360,7 +1358,7 @@ class FfmpegMediaAdapter:
                     argv = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-copyts", *encoders.decode_args(encoder),
                             "-ss", _decimal(seek), "-i", source,
                             *filters(index), "-map", "0:v:0", "-an", "-sn", "-dn",
-                            *encoders.rate_args(encoder, bitrate), *per_part, "-pix_fmt", "yuv420p"]
+                            *encoders.rate_args(encoder, bitrate), *per_part]
                     made = self._write_atomic(target, tuple(argv), output_format="mp4", cwd=cwd, frames=moved if self.runner is None else None)
                     # A part that came out short (a seek past its frames) must not
                     # shift the picture against the sound: use the single pass.
@@ -1387,8 +1385,6 @@ class FfmpegMediaAdapter:
             rest = args[filter_at + 2:]
             rest[rest.index("0:v:0")] = f"{inputs}:v:0"
             final += [*rest[:encoder_at - filter_at - 2], "-c:v", "copy", *rest[encoder_at - filter_at - 2:]]
-            final.remove("-pix_fmt")
-            final.remove("yuv420p")
             return self._write_atomic(output, tuple(final), output_format="mp4", cwd=cwd)
         finally:
             shutil.rmtree(parts_dir, ignore_errors=True)

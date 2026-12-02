@@ -1,13 +1,19 @@
-"""H.264 encoder choice: NVIDIA NVENC first when it really works, else the CPU encoders.
+"""H.264 encoder choice: the hardware encoders that really work here first, then the CPU encoders (media/README.md).
 
-A GPU is an accelerator, never a correctness dependency (AGENTS.md). The shipped
-LGPL FFmpeg build contains ``h264_nvenc`` (NVIDIA's headers are MIT), but the
-encoder only runs with an NVIDIA driver and a GeForce/RTX card. So the app
-encodes one tiny test frame once per FFmpeg executable; only when that succeeds
-is NVENC put in front of Media Foundation and OpenH264. Every caller keeps its
-CPU fallback, so a driver that breaks mid-render still finishes on the CPU.
+A GPU is an accelerator, never a correctness dependency (AGENTS.md). The shipped LGPL FFmpeg build has no libx264,
+but it has every vendor's hardware encoder: NVIDIA NVENC, Intel Quick Sync (QSV), AMD AMF, and the hardware encoder
+Windows exposes through Media Foundation for any of them. Each runs only with its own GPU and driver, so the app
+encodes one small test picture with each, once per FFmpeg executable, with the same options a real encode uses.
+The ones that work go in front of the CPU encoders, in this order:
 
-``DUBFLOW_ACCELERATOR=cpu`` (or the job's ``accelerator: cpu``) skips the GPU.
+    NVENC -> QSV -> AMF -> Media Foundation (hardware) -> OpenH264 -> Media Foundation (software)
+
+Every caller keeps the rest of the chain as its fallback, so a driver that breaks mid-render still finishes on the
+next encoder. ``DUBFLOW_ACCELERATOR=cpu`` (or the job's ``accelerator: cpu``) skips the hardware: OpenH264, then
+Media Foundation.
+
+Media Foundation in software encodes only Constrained Baseline H.264; at 8 Mb/s it turned water and foliage into
+macroblock smear (#1075). Every other encoder here encodes High profile.
 """
 from __future__ import annotations
 
@@ -18,13 +24,27 @@ import threading
 from typing import Sequence
 
 NVENC = "h264_nvenc"
-MEDIA_FOUNDATION = "h264_mf"
+QSV = "h264_qsv"
+AMF = "h264_amf"
+# Not an FFmpeg name: h264_mf with "-hw_encoding 1", the GPU's own encoder behind Media Foundation.
+MEDIA_FOUNDATION_HW = "h264_mf_hw"
 OPENH264 = "libopenh264"
-CPU_ENCODERS: tuple[str, ...] = (MEDIA_FOUNDATION, OPENH264)
-GPU_ENCODERS: tuple[str, ...] = (NVENC, *CPU_ENCODERS)
+MEDIA_FOUNDATION = "h264_mf"
+HARDWARE_ENCODERS: tuple[str, ...] = (NVENC, QSV, AMF, MEDIA_FOUNDATION_HW)
+CPU_ENCODERS: tuple[str, ...] = (OPENH264, MEDIA_FOUNDATION)
 ENV = "DUBFLOW_ACCELERATOR"
+
+# The documentary film is the file uploaded to YouTube: about 20 Mb/s on textured 1080p30 footage, High profile.
+# QSV and NVENC encode at a constant quality (they spend the bits where the picture needs them), the others at this
+# average bitrate. Measured on a 16 s 1080p30 shot of water and foliage (SSIM against the lossless picture):
+# Media Foundation software at 8 Mb/s 0.904; QSV ICQ 16 0.957 at 20.3 Mb/s; Media Foundation hardware at 20 Mb/s
+# 0.956; OpenH264 High at 20 Mb/s 0.953.
+FILM_BITRATE = 20_000_000
+FILM_QSV_QUALITY = 16
+FILM_NVENC_QUALITY = 18
+_LABELS = {NVENC: "GPU NVIDIA", QSV: "GPU Intel", AMF: "GPU AMD", MEDIA_FOUNDATION_HW: "GPU"}
 _PROBE_SECONDS = 30
-_CACHE: dict[str, bool] = {}
+_CACHE: dict[tuple[str, str], bool] = {}
 _LOCK = threading.Lock()
 
 
@@ -32,22 +52,26 @@ def _cpu_only(accelerator: str | None) -> bool:
     return (accelerator or "auto") == "cpu" or os.environ.get(ENV, "").strip().lower() == "cpu"
 
 
-def nvenc_available(ffmpeg: str | Path) -> bool:
-    """Whether this FFmpeg can encode H.264 on an NVIDIA GPU right now (cached per executable)."""
-    key = os.fspath(ffmpeg)
+def probe_argv(ffmpeg: str | Path, encoder: str) -> list[str]:
+    """One FFmpeg that encodes a test picture with ``encoder`` twice: the film's options and a render's.
+
+    256x256: NVENC refuses frames smaller than its minimum (~145x49). NVENC's "-hwaccel cuda" proves the CUDA device
+    opens too: FFmpeg fails a render outright when it cannot, rather than decoding on the CPU.
+    """
+    return [os.fspath(ffmpeg), "-hide_banner", "-v", "error", "-nostdin", *decode_args(encoder),
+            "-f", "lavfi", "-i", "color=c=black:s=256x256:r=25:d=0.2",
+            *film_args(encoder), "-f", "null", "-", *rate_args(encoder, 2_000_000), "-f", "null", "-"]
+
+
+def available(ffmpeg: str | Path, encoder: str) -> bool:
+    """Whether this FFmpeg can encode with ``encoder`` on this machine right now (cached per executable)."""
+    key = (os.fspath(ffmpeg), encoder)
     with _LOCK:
         if key in _CACHE:
             return _CACHE[key]
         try:
-            # 256x256: NVENC refuses frames smaller than its minimum (~145x49).
-            # "-hwaccel cuda" proves the CUDA device opens too: FFmpeg fails a
-            # render outright when it cannot, rather than decoding on the CPU.
-            result = subprocess.run(
-                [key, "-hide_banner", "-v", "error", "-nostdin", "-hwaccel", "cuda",
-                 "-f", "lavfi", "-i", "color=c=black:s=256x256:r=25:d=0.2",
-                 "-c:v", NVENC, "-pix_fmt", "yuv420p", "-f", "null", "-"],
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=_PROBE_SECONDS,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            result = subprocess.run(probe_argv(ffmpeg, encoder), stdin=subprocess.DEVNULL, capture_output=True,
+                                    timeout=_PROBE_SECONDS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             usable = result.returncode == 0
         except (OSError, subprocess.SubprocessError, ValueError):
             usable = False
@@ -55,11 +79,16 @@ def nvenc_available(ffmpeg: str | Path) -> bool:
         return usable
 
 
+def nvenc_available(ffmpeg: str | Path) -> bool:
+    """Whether this FFmpeg can encode H.264 on an NVIDIA GPU right now (cached per executable)."""
+    return available(ffmpeg, NVENC)
+
+
 def h264_encoders(ffmpeg: str | Path, accelerator: str | None = "auto") -> tuple[str, ...]:
-    """Encoders to try in order: NVENC (when usable), Media Foundation, OpenH264."""
+    """Encoders to try in order: the hardware encoders that work here, then OpenH264 and Media Foundation."""
     if _cpu_only(accelerator):
         return CPU_ENCODERS
-    return GPU_ENCODERS if nvenc_available(ffmpeg) else CPU_ENCODERS
+    return tuple(name for name in HARDWARE_ENCODERS if available(ffmpeg, name)) + CPU_ENCODERS
 
 
 def decode_args(encoder: str) -> list[str]:
@@ -73,22 +102,48 @@ def decode_args(encoder: str) -> list[str]:
 
 
 def rate_args(encoder: str, bitrate: int | str) -> list[str]:
-    """``-c:v`` and rate control for ``encoder`` at an average ``bitrate`` (bits/s or "8M")."""
+    """``-c:v``, rate control, profile and pixel format for ``encoder`` at an average ``bitrate`` (bits/s or "8M").
+
+    The pixel format comes last on purpose: QSV and Media Foundation's hardware encoder take NV12 (the same 4:2:0
+    picture as yuv420p), and an output option given later would override it.
+    """
     value = _bits(bitrate)
-    args = ["-c:v", encoder, "-b:v", str(bitrate)]
+    peak = ["-maxrate", str(value * 3 // 2), "-bufsize", str(value * 2)]
     if encoder == NVENC:
-        # p4 is NVENC's balanced preset: several times real time on an RTX 3060
-        # with quality at least that of Media Foundation at the same bitrate.
-        args += ["-preset", "p4", "-tune", "hq", "-rc", "vbr", "-maxrate", str(value * 3 // 2), "-bufsize", str(value * 2),
-                 "-spatial-aq", "1", "-bf", "3"]
-    elif encoder == OPENH264:
-        args += ["-maxrate", str(value * 3 // 2), "-bufsize", str(value * 2)]
-    return args
+        # p4 is NVENC's balanced preset: several times real time on an RTX 3060.
+        return ["-c:v", NVENC, "-b:v", str(bitrate), "-preset", "p4", "-tune", "hq", "-rc", "vbr", *peak,
+                "-spatial-aq", "1", "-bf", "3", "-profile:v", "high", "-pix_fmt", "yuv420p"]
+    if encoder == QSV:
+        # veryslow is still about 4x real time at 1080p30 on an Iris Xe laptop.
+        return ["-c:v", QSV, "-b:v", str(bitrate), *peak, "-preset", "veryslow", "-profile:v", "high", "-pix_fmt", "nv12"]
+    if encoder == AMF:
+        return ["-c:v", AMF, "-usage", "transcoding", "-quality", "quality", "-rc", "vbr_peak", "-b:v", str(bitrate), *peak,
+                "-profile:v", "high", "-pix_fmt", "nv12"]
+    if encoder == MEDIA_FOUNDATION_HW:
+        # Media Foundation takes the profile as its number (100 = High); the software encoder refuses any profile.
+        return ["-c:v", MEDIA_FOUNDATION, "-hw_encoding", "1", "-b:v", str(bitrate), "-profile:v", "100", "-pix_fmt", "nv12"]
+    if encoder == OPENH264:
+        return ["-c:v", OPENH264, "-b:v", str(bitrate), *peak, "-profile:v", "high", "-pix_fmt", "yuv420p"]
+    # Media Foundation in software (Constrained Baseline only) or another FFmpeg encoder.
+    return ["-c:v", encoder, "-b:v", str(bitrate), "-pix_fmt", "yuv420p"]
+
+
+def film_args(encoder: str) -> list[str]:
+    """The documentary film's encode at YouTube-upload quality (``FILM_BITRATE``): constant quality on QSV (ICQ) and
+    NVENC (CQ, capped at twice the film's bitrate), the film's bitrate on every other encoder."""
+    if encoder == QSV:
+        return ["-c:v", QSV, "-global_quality", str(FILM_QSV_QUALITY), "-preset", "veryslow", "-profile:v", "high",
+                "-pix_fmt", "nv12"]
+    if encoder == NVENC:
+        return ["-c:v", NVENC, "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", str(FILM_NVENC_QUALITY), "-b:v", "0",
+                "-maxrate", str(FILM_BITRATE * 2), "-bufsize", str(FILM_BITRATE * 2), "-spatial-aq", "1", "-bf", "3",
+                "-profile:v", "high", "-pix_fmt", "yuv420p"]
+    return rate_args(encoder, FILM_BITRATE)
 
 
 def label(encoder: str) -> str:
     """Vietnamese name shown in progress messages."""
-    return "GPU NVIDIA" if encoder == NVENC else "CPU"
+    return _LABELS.get(encoder, "CPU")
 
 
 def _bits(bitrate: int | str) -> int:
@@ -104,5 +159,6 @@ def ordered(encoders: Sequence[str], current: str) -> list[str]:
     return [current] + [name for name in encoders if name != current]
 
 
-__all__ = ["CPU_ENCODERS", "GPU_ENCODERS", "MEDIA_FOUNDATION", "NVENC", "OPENH264", "decode_args", "h264_encoders",
-           "label", "nvenc_available", "ordered", "rate_args"]
+__all__ = ["AMF", "CPU_ENCODERS", "FILM_BITRATE", "HARDWARE_ENCODERS", "MEDIA_FOUNDATION", "MEDIA_FOUNDATION_HW", "NVENC",
+           "OPENH264", "QSV", "available", "decode_args", "film_args", "h264_encoders", "label", "nvenc_available", "ordered",
+           "probe_argv", "rate_args"]
