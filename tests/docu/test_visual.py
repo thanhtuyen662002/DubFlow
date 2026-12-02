@@ -170,8 +170,14 @@ class MatcherTests(unittest.TestCase):
         for previous, piece in zip(slices, slices[1:]):
             self.assertAlmostEqual(piece.at, previous.at + previous.duration, places=2)
             if piece.source_id == previous.source_id:
-                gap = max(piece.start - previous.end, previous.start - piece.end)
-                self.assertGreaterEqual(gap, matcher.SAME_SOURCE_GAP - 1e-6)
+                # Two in a row from one source: another shot, or the same shot running on (never a jump inside it).
+                source = by_id[piece.source_id]
+                same_shot = source.shot(piece.start + 0.06) == source.shot(previous.end - 0.06)
+                self.assertTrue(not same_shot or abs(piece.start - previous.end) <= matcher.JOIN, (previous, piece))
+        # Every camera shot is shown once (ADR-0064).
+        shown = [(p.source_id, by_id[p.source_id].shot((p.start + p.end) / 2)) for p in slices]
+        runs = [shot for n, shot in enumerate(shown) if n == 0 or shown[n - 1] != shot]
+        self.assertEqual(len(runs), len(set(runs)), runs)
         for a in slices:
             for b in slices:
                 if a is not b and a.source_id == b.source_id:

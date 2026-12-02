@@ -1,4 +1,4 @@
-"""VisualMatcher: B-roll slices for every narrated scene (ADR-0049, phase 2b; Tier-3).
+"""VisualMatcher: B-roll slices for every narrated scene (ADR-0049, phase 2b; Tier-3; ADR-0064).
 
 Each scene's slot (its narration plus the pause after it) is filled with
 slices cut from the footage its script cites. Rules, in order:
@@ -6,32 +6,43 @@ slices cut from the footage its script cites. Rules, in order:
 * one shot, one slice (Tier-3): every slice lies inside one continuous shot
   of ``shots.json``, kept 0.12 s away from each ``scdet`` cut so a dissolve
   frame of the source never shows, so a slice never jumps to another camera
-  angle part-way (the old 3.0–4.5 s grid snapped to a cut only within 0.4 s
-  and often ran across one);
+  angle part-way;
 * slices are 1.8–6.5 s long, following the clean shots and the act's rhythm
   instead of an even ~3.8 s: a 2.2 s shot gives a ~2 s slice, a long aerial
   shot opening the hook or the engineering act, or closing the verdict, is
   held for 5–6 s, and in between the lengths alternate long, short and medium;
+  a slice that would leave less than a second of its shot runs on to the
+  shot's end, its natural cut;
+* smooth flow (ADR-0064): a camera shot of a source is shown once. The film
+  never leaves a shot and comes back to it (A/B/A), and two slices in a row
+  from one shot always continue each other (no jump cut inside a shot), for
+  at most ``HOLD_MAX`` s together. Two slices in a row from one source go
+  forward in it, and a pan is not followed by a pan the other way when
+  anything else fits;
 * footage the scene cites first, then a few seconds around it, then uncited
-  footage (the rest of the cited sources or any other source, ranked equally so
-  interleaving decides, then the closest to the cited ranges); the scene says
-  when it had to look further;
-* consecutive slices alternate sources when the candidates allow it (A/B
-  interleaving); two consecutive slices from one source are at least 8 s apart
-  in that source;
-* no source range is used twice in the project; when nothing unused is left,
-  a slice that repeats footage (the reuse tier, or more than half of it shown
-  before) is marked ``reused`` so the rough cut frames it differently;
-* footage showing big burned-in text (a Chinese title card, a giant number) is
-  never used while any other footage, even reused footage, can fill the slot;
+  footage (the rest of the cited sources or any other source), the closest to
+  what the scene is about first; the scene says when it had to look further;
+* subject (ADR-0064, ``subject``): footage of another named subject (a Kansai
+  video in a film about Dalian) fills only the scenes that name it; a scene
+  that cites it without naming it loses that citation. Uncited filler ranks by
+  how close the scene's words are to the scenes that cite its source, and by
+  what its source lines talk about (``keywords``). Presenter and interview
+  stretches are used only by a scene that asks for a person;
+* sharpness (ADR-0064, ``look``): soft, upscaled or blocky stretches rank
+  after sharp footage of the same tier, and uncited filler never uses them
+  while sharp filler is left;
+* no source range is used twice in the project. When fresh footage runs out,
+  in order: soft filler, slices down to ``RELAXED`` s, a shot shown again at
+  least ``REVISIT_GAP`` s of film later, repeated footage (marked ``reused``
+  so the rough cut frames it differently), a shot back sooner than that,
+  footage with big burned-in text, then off-subject or presenter footage,
+  and last a slice across a shot cut.
+  Each slice says what it needed (``flags``) and each scene why;
 * a source with a watermark too big to hide (``heavy``) ranks after every clean
   source; a source marked unusable (a heavy watermark and text most of the
   time) is used only when there is nothing else at all;
 * a portrait (phone) source keeps only a strip in 16:9: its footage ranks as
   uncited and after any landscape footage of the same rank;
-* uncited filler goes first to footage whose source lines talk about what the
-  scene does (``keywords``), so a scene about biogas gets footage about manure
-  and gas, not the control room;
 * a scene can reserve part of its slot for a generated picture (the satellite
   map, an infographic: ``Insert``); footage fills the rest.
 
@@ -40,38 +51,59 @@ Everything is deterministic: the same inputs give the same plan.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+import math
 from dataclasses import dataclass, field
 from functools import cached_property
-import math
-from typing import Iterable, Sequence
+from typing import Iterable, NamedTuple, Sequence
 
 from . import keywords
 
 MIN_SLICE, MAX_SLICE = 1.8, 6.5
 # Kept away from every scdet cut so a dissolve or a flash frame of the source never shows.
 SHOT_MARGIN = 0.12
-SAME_SOURCE_GAP = 8.0
 WIDEN = 6.0
 # The lines that count for a candidate slice: those spoken over it, give or take this much (speech and picture drift).
 LINE_REACH = 1.0
 EPSILON = 0.05
-# The shortest slice when the sources cut faster than MIN_SLICE everywhere.
-RELAXED = 1.0
+# The shortest slice when the sources cut faster than MIN_SLICE everywhere: still long enough to read.
+RELAXED = 1.5
 # A held establishing shot: the first slice of the hook and of the engineering act, the last of the verdict.
 LONG_TARGET = 5.6
 LONG_MIN = 5.0
 # Lengths in between, long and short alternating so the cut breathes instead of ticking.
 RHYTHM = (4.4, 2.6, 3.4, 5.0, 2.2, 3.8, 2.9, 4.6, 3.1, 2.4)
+# A shot may be shown again only this many film seconds after it was last on screen, and only when nothing fresh is left.
+REVISIT_GAP = 60.0
+# One shot continued over several slices stays on screen at most this long.
+HOLD_MAX = 9.0
+# A slice that would leave less than this of its shot runs on to the shot's end.
+TAIL = 1.0
+# The next slice continues the last one when it starts within this of where the last one ended.
+JOIN = 0.05
 # Tiers, best first.
 CITED, AROUND, SAME_SOURCES, ANY_SOURCE, REUSED = range(5)
+# Subject classes of uncited footage for a scene (``subject``): on its subject, nothing known, another subject.
+ON, NEUTRAL, OFF = 0, 1, 2
 TIER_NOTES = {
     AROUND: "Một số lát cắt lấy ngay quanh đoạn nguồn kịch bản gợi ý",
     SAME_SOURCES: "Một số lát cắt lấy từ phần khác của nguồn được gợi ý",
     ANY_SOURCE: "Một số lát cắt lấy từ nguồn khác vì đoạn gợi ý không đủ",
     REUSED: "Đã dùng lại cảnh đã có vì hết cảnh chưa dùng",
 }
+# What a slice needed when fresh, sharp, on-subject footage ran out (``Slice.flags``), and the scene's note for it.
+FLAG_NOTES = {
+    "soft": "Một số lát cắt mờ, phóng to hoặc nén nặng vì hết cảnh nét",
+    "short": "Một số lát cắt ngắn hơn mức tối thiểu vì nguồn cắt cảnh quá nhanh",
+    "revisit": "Một cú máy được chiếu lại (cách lần trước ≥ 60 s) vì hết cú máy mới — nên thêm nguồn",
+    "off_subject": "Có lát cắt lấy từ nguồn của chủ thể khác vì hết cảnh đúng chủ thể — nên thêm nguồn",
+    "person": "Có lát cắt có người dẫn/phỏng vấn vì hết cảnh khác",
+}
+FLAGS = tuple(FLAG_NOTES)
+DROPPED_NOTE = "Bỏ đoạn gợi ý của nguồn {sources} vì nguồn quay chủ thể khác mà cảnh không nhắc tới"
 CROSSED_NOTE = "Một lát cắt phải vắt qua điểm chuyển cảnh của nguồn vì không còn cú máy nào đủ dài"
 FOOTAGE = "footage"
+# A pan this fast (frame widths per second) has a direction worth keeping.
+PAN = 0.03
 
 
 @dataclass(frozen=True)
@@ -92,6 +124,12 @@ class Source:
     # The clean framing (ADR-0062): the only stretches a slice may use, each shown through its own text-free crop.
     # None: every shot's clean part (``windows``).
     clean: tuple[tuple[float, float], ...] | None = None
+    # Stretches measured soft, upscaled or blocky (ADR-0064, ``look``): after sharp footage.
+    soft: tuple[tuple[float, float], ...] = ()
+    # Stretches showing a presenter or an interviewee: only for a scene that asks for a person.
+    people: tuple[tuple[float, float], ...] = ()
+    # (time, dx, dy): how the picture moves, frame widths per second (``look``).
+    motion: tuple[tuple[float, float, float], ...] = ()
 
     @cached_property
     def _line_starts(self) -> tuple[list[float], float]:
@@ -112,6 +150,10 @@ class Source:
                 found.append((round(low, 3), round(high, 3)))
         return tuple(found)
 
+    @cached_property
+    def _sorted_cuts(self) -> tuple[float, ...]:
+        return tuple(sorted(self.cuts))
+
     def concepts_between(self, start: float, end: float) -> frozenset[str]:
         """The concepts of the lines spoken over [start, end], give or take ``LINE_REACH``."""
         starts, longest = self._line_starts
@@ -125,6 +167,28 @@ class Source:
 
     def shows_text(self, start: float, end: float) -> bool:
         return any(start < b and end > a for a, b in self.text)
+
+    def is_soft(self, start: float, end: float) -> bool:
+        return any(start < b - EPSILON and end > a + EPSILON for a, b in self.soft)
+
+    def shows_people(self, start: float, end: float) -> bool:
+        return any(start < b - EPSILON and end > a + EPSILON for a, b in self.people)
+
+    def shot(self, t: float) -> int:
+        """The index of the camera shot holding ``t`` (0 before the first cut)."""
+        return bisect_right(self._sorted_cuts, t)
+
+    def shots(self, start: float, end: float) -> tuple[int, ...]:
+        """Every shot [start, end] shows (one, unless the slice crosses a cut)."""
+        return tuple(range(self.shot(start + EPSILON), self.shot(max(start + EPSILON, end - EPSILON)) + 1))
+
+    def pan(self, start: float, end: float) -> float:
+        """The median sideways motion over [start, end], 0 when it is too slow to have a direction."""
+        found = sorted(dx for t, dx, _dy in self.motion if start <= t <= end)
+        if not found:
+            return 0.0
+        middle = found[len(found) // 2]
+        return middle if abs(middle) >= PAN else 0.0
 
 
 @dataclass(frozen=True)
@@ -158,6 +222,17 @@ class Scene:
     # "first" or "last": that slice is a held 5–6 s shot (the act's opening or closing picture).
     hold: str = ""
     inserts: tuple[Insert, ...] = field(default=())
+    # (source, class, similarity 0–10) of footage for this scene (``subject``): an OFF source's citations are dropped
+    # and its footage fills the scene only when nothing else is left. Sources not listed are NEUTRAL, 0.
+    subjects: tuple[tuple[str, int, int], ...] = ()
+    # The scene asks for a person (an interview, a portrait): presenter stretches may fill it.
+    people_ok: bool = False
+
+    def subject(self, source_id: str) -> tuple[int, int]:
+        for key, kind, similarity in self.subjects:
+            if key == source_id:
+                return kind, similarity
+        return NEUTRAL, 0
 
 
 @dataclass(frozen=True)
@@ -173,6 +248,8 @@ class Slice:
     ref: str = ""
     # Ran across a shot cut: only when no shot anywhere was long enough.
     crossed: bool = False
+    # What it needed when fresh, sharp, on-subject footage ran out (``FLAG_NOTES``).
+    flags: tuple[str, ...] = ()
 
     @property
     def duration(self) -> float:
@@ -204,7 +281,25 @@ def fit_length(remaining: float, target: float, room: float, minimum: float, max
         return None
     if length > cap + 1e-9:
         return None
+    if not _tiles(remaining - length, minimum, maximum):
+        # A fast pace with short shots: leave a rest the next slices can fill, as close to the length as allows.
+        fixed = None
+        for count in range(1, int(remaining / minimum) + 1):
+            low, high = max(minimum, remaining - count * maximum), min(cap, remaining - count * minimum)
+            if low <= high + 1e-9:
+                pick = min(max(length, low), high)
+                if fixed is None or abs(pick - length) < abs(fixed - length):
+                    fixed = pick
+        return fixed
     return length
+
+
+def _tiles(left: float, minimum: float, maximum: float) -> bool:
+    """Whether ``left`` seconds cut into slices of ``minimum`` to ``maximum`` seconds (always when the pace allows
+    a slice twice the shortest; a fast pace leaves gaps, 2.5–3.3 s at a 2.5 s pace)."""
+    if left <= 1e-9:
+        return True
+    return math.ceil(left / maximum - 1e-9) * minimum <= left + 1e-9
 
 
 class _Used:
@@ -244,6 +339,87 @@ class _Used:
         return found
 
 
+class _Flow:
+    """Which camera shots the film has shown, when, and the run of slices the last one belongs to."""
+
+    def __init__(self) -> None:
+        # (source, shot) -> film time it was last on screen until.
+        self.last: dict[tuple[str, int], float] = {}
+        self.previous: Slice | None = None
+        self.previous_shot: tuple[str, int] | None = None
+        self.previous_pan = 0.0
+        # Film time the run of continuing slices of the previous shot began.
+        self.run_start = 0.0
+
+    def break_run(self) -> None:
+        """A generated picture sits between: the next slice continues nothing."""
+        self.previous, self.previous_shot, self.previous_pan = None, None, 0.0
+
+    def add(self, source: Source, piece: Slice) -> None:
+        shots = source.shots(piece.start, piece.end)
+        continues = self._continues(source.id, shots, piece.start)
+        for shot in shots:
+            self.last[(source.id, shot)] = piece.at + piece.duration
+        if not continues:
+            self.run_start = piece.at
+        self.previous, self.previous_shot = piece, (source.id, shots[-1])
+        self.previous_pan = source.pan(piece.start, piece.end)
+
+    def same_shot(self, source_id: str, shots: tuple[int, ...]) -> bool:
+        return self.previous_shot is not None and self.previous_shot == (source_id, shots[0])
+
+    def _continues(self, source_id: str, shots: tuple[int, ...], start: float) -> bool:
+        return (self.same_shot(source_id, shots) and self.previous is not None
+                and abs(start - self.previous.end) <= JOIN)
+
+    def check(self, source_id: str, shots: tuple[int, ...], start: float, end: float, at: float, *,
+              revisit_ok: bool, strict: bool) -> tuple[bool, bool]:
+        """(allowed, a revisit) for a slice of ``shots``.
+
+        Two slices in a row from one shot must continue each other, always. With ``strict``, a shot shown before
+        comes back only with ``revisit_ok`` and ``REVISIT_GAP`` s after it was last on screen, and a run of one shot
+        stays under ``HOLD_MAX``.
+        """
+        continues = self._continues(source_id, shots, start)
+        if self.same_shot(source_id, shots) and not continues:
+            return False, False
+        if continues and strict and at + (end - start) - self.run_start > HOLD_MAX + 1e-9:
+            return False, False
+        revisit = False
+        for shot in shots[1:] if continues else shots:
+            seen = self.last.get((source_id, shot))
+            if seen is None:
+                continue
+            revisit = True
+            if strict and (not revisit_ok or at - seen < REVISIT_GAP - 1e-9):
+                return False, True
+        return True, revisit
+
+
+class _Pass(NamedTuple):
+    """What one round of the search may use; each round allows a little more than the one before."""
+    soft: bool = False
+    short: bool = False
+    revisit: bool = False
+    reuse: bool = False
+    # A shot may come back sooner than ``REVISIT_GAP`` (still never as a jump inside the shot just shown).
+    loose: bool = False
+    text: bool = False
+    off: bool = False
+    # The last resort: every source, slices across shot cuts.
+    free: bool = False
+
+    @property
+    def strict(self) -> bool:
+        return not (self.loose or self.free)
+
+
+_MORE = ("soft", "short", "revisit", "reuse", "loose", "text", "off", "free")
+# Each round allows one more thing than the one before: strict, then soft filler, short slices, revisits, repeated
+# footage, revisits sooner than REVISIT_GAP, big text, another subject or a presenter, and last a slice across a cut.
+PASSES = tuple(_Pass(**{name: True for name in _MORE[:count]}) for count in range(len(_MORE) + 1))
+
+
 def _near(scene: Scene, source_id: str, start: float) -> float:
     """Seconds from ``start`` to the closest footage this scene cites in that source (its own start when it cites none).
 
@@ -256,6 +432,24 @@ def _near(scene: Scene, source_id: str, start: float) -> float:
 
 def _overlapping(windows: Sequence[tuple[float, float]], low: float, high: float) -> list[tuple[float, float]]:
     return [(a, b) for a, b in windows if b > low + EPSILON and a < high - EPSILON]
+
+
+def _without(pieces: Iterable[tuple[float, float]], spans: Sequence[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The parts of ``pieces`` outside every span (sorted spans)."""
+    found = []
+    for low, high in pieces:
+        cursor = low
+        for a, b in spans:
+            if b <= cursor:
+                continue
+            if a >= high:
+                break
+            if a - cursor > EPSILON:
+                found.append((cursor, a))
+            cursor = max(cursor, b)
+        if high - cursor > EPSILON:
+            found.append((cursor, high))
+    return found
 
 
 def _candidates(scene: Scene, sources: dict[str, Source], *, crossed: bool) -> list[tuple[int, int, str, float, float, float, float]]:
@@ -324,16 +518,27 @@ def _segments(scene: Scene) -> list[tuple[float, float, Insert | None]]:
     return found
 
 
+def _kept_refs(scene: Scene) -> tuple[Scene, list[str]]:
+    """The scene without its citations of another subject's footage (``subject``), and those sources."""
+    dropped = sorted({ref.source_id for ref in scene.refs if scene.subject(ref.source_id)[0] == OFF})
+    if not dropped:
+        return scene, []
+    kept = tuple(ref for ref in scene.refs if ref.source_id not in dropped)
+    return Scene(scene.scene_id, scene.start, scene.end, kept, scene.max_slice, scene.terms, scene.hold, scene.inserts,
+                 scene.subjects, scene.people_ok), dropped
+
+
 def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene, list[Slice], list[str]]]:
     every = {source.id: source for source in sources}
     if not every:
         raise ValueError("no sources")
     usable = {key: source for key, source in every.items() if source.usable} or every
     used = _Used()
-    previous: Slice | None = None
+    flow = _Flow()
     counter = 0
     result: list[tuple[Scene, list[Slice], list[str]]] = []
-    for scene in scenes:
+    for original in scenes:
+        scene, dropped = _kept_refs(original)
         cache: dict[tuple[bool, bool], list] = {}
         slices: list[Slice] = []
         minimum = shortest(scene.max_slice)
@@ -341,54 +546,82 @@ def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene
             if insert is not None:
                 piece = Slice(insert.source_id, 0.0, round(seg_end - seg_start, 3), round(seg_start, 3), 0, kind=insert.kind, ref=insert.ref)
                 slices.append(piece)
-                previous = None
+                flow.break_run()
                 continue
             at, remaining = seg_start, seg_end - seg_start
             while remaining > EPSILON:
                 choice = None
                 first = not any(piece.kind == FOOTAGE for piece in slices)
                 target = _targets(scene, counter, remaining, minimum, first)
-                # Last resorts, in order: reused footage, short shots (only cuts this fast exist), footage with big
-                # text, then a slice across a cut.
-                for reuse, text_ok, crossed, pool, least in (
-                        (False, False, False, usable, minimum), (True, False, False, usable, minimum),
-                        (True, False, False, usable, RELAXED), (True, True, False, usable, RELAXED),
-                        (True, True, True, every, minimum)):
-                    key = (crossed, pool is every)
+                for rules in PASSES:
+                    pool = every if rules.free else usable
+                    least = RELAXED if rules.short and not rules.free else minimum
+                    least = min(least, minimum)
+                    key = (rules.free, pool is every)
                     if key not in cache:
-                        cache[key] = _candidates(scene, pool, crossed=crossed)
-                    choice = _choose(cache[key], pool, used, previous, min(max(target, least), scene.max_slice), remaining,
-                                     least, reuse=reuse, scene=scene, text_ok=text_ok)
+                        cache[key] = _candidates(scene, pool, crossed=rules.free)
+                    choice = _choose(cache[key], pool, used, flow, min(max(target, least), scene.max_slice), remaining,
+                                     least, at=at, scene=scene, rules=rules)
                     if choice is not None:
-                        tier, source_id, start, end = choice
                         break
                 if choice is None:
                     raise ValueError(f"no footage long enough for {scene.scene_id}")
+                tier, source_id, start, end, flags = choice
+                source = every[source_id]
                 shown = used.shown(source_id, start, end)
                 reused = shown > 0.5 or (tier == REUSED and shown > EPSILON)
-                piece = Slice(source_id, round(start, 3), round(end, 3), round(at, 3), tier, reused=reused, crossed=crossed)
+                crossed = len(source.shots(start, end)) > 1
+                if end - start < minimum - 1e-6 and end - start < remaining - 1e-6:
+                    flags = (*flags, "short")
+                piece = Slice(source_id, round(start, 3), round(end, 3), round(at, 3), tier, reused=reused, crossed=crossed,
+                              flags=tuple(flag for flag in FLAGS if flag in flags))
                 slices.append(piece)
                 used.add(source_id, piece.start, piece.end)
-                previous = piece
+                flow.add(source, piece)
                 counter += 1
                 at += end - start
                 remaining = seg_end - at
         tiers = sorted({piece.tier for piece in slices if piece.kind == FOOTAGE})
         notes = [TIER_NOTES[tier] for tier in tiers if tier in TIER_NOTES]
+        flagged = {flag for piece in slices for flag in piece.flags}
+        notes += [FLAG_NOTES[flag] for flag in FLAGS if flag in flagged]
+        if dropped:
+            notes.append(DROPPED_NOTE.format(sources=", ".join(dropped)))
         if any(piece.crossed for piece in slices):
             notes.append(CROSSED_NOTE)
-        result.append((scene, slices, notes))
+        result.append((original, slices, notes))
     return result
 
 
-def _choose(candidates, sources: dict[str, Source], used: _Used, previous: Slice | None, target: float, remaining: float,
-            minimum: float, *, reuse: bool, scene: Scene, text_ok: bool = False) -> tuple[int, str, float, float] | None:
+def _blocked(source: Source, scene: Scene, rules: _Pass, uncited: bool) -> list[tuple[float, float]]:
+    """The stretches of ``source`` this round may not use."""
+    spans: list[tuple[float, float]] = []
+    if not rules.text:
+        spans += source.text
+    # Cited footage keeps its soft stretches (ranked after the sharp ones); filler leaves them for later rounds.
+    if not rules.soft and uncited:
+        spans += source.soft
+    if not rules.off and not scene.people_ok:
+        spans += source.people
+    return sorted(spans)
+
+
+def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, target: float, remaining: float,
+            minimum: float, *, at: float, scene: Scene, rules: _Pass) -> tuple[int, str, float, float, tuple[str, ...]] | None:
     best: tuple | None = None
     cap = min(scene.max_slice, MAX_SLICE)
+    previous = flow.previous
+    blocked: dict[tuple[str, bool], list[tuple[float, float]]] = {}
     for tier, order, source_id, low, high, earliest, latest in candidates:
         source = sources[source_id]
-        pieces = [(low, high)] if reuse else used.free(source_id, low, high)
-        for free_low, free_high in pieces:
+        uncited = tier >= SAME_SOURCES
+        kind, similarity = scene.subject(source_id) if uncited else (NEUTRAL, 0)
+        if kind == OFF and not rules.off:
+            continue
+        if (source_id, uncited) not in blocked:
+            blocked[(source_id, uncited)] = _blocked(source, scene, rules, uncited)
+        pieces = [(low, high)] if rules.reuse else used.free(source_id, low, high)
+        for free_low, free_high in _without(pieces, blocked[(source_id, uncited)]):
             room = free_high - free_low
             if room < min(minimum, remaining) - 1e-9:
                 continue
@@ -407,55 +640,53 @@ def _choose(candidates, sources: dict[str, Source], used: _Used, previous: Slice
                 if start >= latest + EPSILON:
                     continue
             end = start + length
-            if not text_ok and source.shows_text(start, end):
-                # Big text in part of the shot: try the clean part after it.
-                clean = _after_text(source, start, free_high)
-                if clean is None:
+            shots = source.shots(start, end)
+            if flow.same_shot(source_id, shots) and abs(start - previous.end) > JOIN:
+                # The shot just shown: only as its continuation, never a jump inside it.
+                if not (free_low - JOIN <= previous.end < free_high - EPSILON) or previous.end >= latest + EPSILON:
                     continue
-                start = clean
+                start = max(free_low, previous.end)
                 length = fit_length(remaining, target, free_high - start, minimum, cap)
-                if length is None or start >= latest + EPSILON:
+                if length is None:
                     continue
                 end = start + length
-                if source.shows_text(start, end):
-                    continue
+                shots = source.shots(start, end)
+            allowed, revisit = flow.check(source_id, shots, start, end, at, revisit_ok=rules.revisit, strict=rules.strict)
+            if not allowed:
+                continue
+            # A slice that would leave a sliver of its shot runs on to the shot's natural cut.
+            left = free_high - end
+            rest = remaining - (end - start + left)
+            if 0 < left < TAIL and end - start + left <= cap + 1e-9 and rest >= minimum - 1e-9 and _tiles(rest, minimum, cap):
+                longer, _ = flow.check(source_id, shots, start, free_high, at, revisit_ok=rules.revisit, strict=rules.strict)
+                if longer:
+                    end, length = free_high, free_high - start
+            soft = source.is_soft(start, end)
+            person = source.shows_people(start, end) and not scene.people_ok
             same = previous is not None and previous.source_id == source_id
-            if same and (start < previous.end + SAME_SOURCE_GAP and end > previous.start - SAME_SOURCE_GAP):
-                # Too close to the slice just before it: further on in the same shot, if it lasts.
-                start = max(start, previous.end + SAME_SOURCE_GAP)
-                length = fit_length(remaining, target, free_high - start, minimum, cap) if start < free_high else None
-                if length is None or start >= latest + EPSILON:
-                    continue
-                end = start + length
-                if not text_ok and source.shows_text(start, end):
-                    continue
             # Uncited footage is uncited wherever it comes from: between the rest of a cited
-            # source and another source, the A/B interleaving decides (#450).
-            rank = REUSED if reuse else min(tier, SAME_SOURCES)
-            if source.portrait and not reuse:
+            # source and another source, what the scene is about decides, then the A/B interleaving (#450).
+            rank = REUSED if rules.reuse else min(tier, SAME_SOURCES)
+            if source.portrait and not rules.reuse:
                 rank = max(rank, SAME_SOURCES)
-            uncited = tier >= SAME_SOURCES or reuse
-            near = _near(scene, source_id, start) if uncited else 0.0
-            # Filler that talks about the scene's subject first; cited footage is already on topic.
-            relevance = keywords.score(scene.terms, source.concepts_between(start, end)) if uncited and scene.terms and source.lines else 0
+            near = _near(scene, source_id, start) if uncited or rules.reuse else 0.0
+            # Filler closest to the scene's subject first; cited footage is already on topic.
+            relevance = 0
+            if uncited or rules.reuse:
+                if scene.terms and source.lines:
+                    relevance += keywords.score(scene.terms, source.concepts_between(start, end))
+                relevance += similarity + (3 if kind == ON else 0)
             # A held shot wants a long clean shot; otherwise a length near the rhythm's.
             fit = int(abs(length - target) / 0.75)
             # The held shot of an act (target 5–6 s) wants a long clean shot more than it wants the cited range.
             held = int(length < LONG_MIN - EPSILON) if target >= LONG_MIN - EPSILON else 0
-            key = (int(source.heavy), held, rank, int(source.portrait), int(same), -relevance, fit, order, near, source_id, start)
+            pan = source.pan(start, end)
+            opposite = int(pan * flow.previous_pan < 0)
+            backwards = int(same and start < previous.start)
+            key = (int(kind == OFF), int(person), int(revisit), int(source.heavy), held, rank, int(soft),
+                   int(source.portrait), -relevance, int(same), opposite, backwards, fit, order, near, source_id, start)
             if best is None or key < best[0]:
-                best = (key, (REUSED if reuse else tier, source_id, start, end))
+                flags = tuple(name for name, on in (("soft", soft), ("revisit", revisit), ("off_subject", kind == OFF),
+                                                    ("person", person)) if on)
+                best = (key, (REUSED if rules.reuse else tier, source_id, start, end, flags))
     return best[1] if best else None
-
-
-def _after_text(source: Source, start: float, high: float) -> float | None:
-    """The first time after ``start`` (before ``high``) that no big text covers, or None."""
-    cursor = start
-    for a, b in sorted(source.text):
-        if b <= cursor:
-            continue
-        if a >= high:
-            break
-        if a <= cursor < b:
-            cursor = b
-    return cursor if cursor < high - EPSILON else None

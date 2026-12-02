@@ -21,7 +21,7 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
-from . import clean, filmqa, overlays, roughcut, sheets, shots, textcheck, visual
+from . import clean, filmqa, look, overlays, roughcut, sheets, shots, textcheck, visual
 from .project import DocuError, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
 RENDERS = "renders"
@@ -63,7 +63,8 @@ def frame_box(size: Sequence[int] | None, crop: Sequence[float]) -> list[float]:
 
 # ------------------------------------------------------------------------------------------------------- clean windows
 def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[], Any], identity: dict[str, Any],
-                 sheet: bool = False, cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+                 sheet: bool = False, cancelled: Callable[[], bool] = lambda: False,
+                 looker: visual.Looker | None = None) -> dict[str, Any]:
     source = _source(run, source_id)
     duration = _duration(run, source.id)
     cuts = shots.detect(source.video, duration, context_path(run, source.id).with_name("shots.json"), ffmpeg=ffmpeg,
@@ -71,18 +72,35 @@ def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[
     blocked = visual.load_blocks(run).get(source.id, [])
     windows, size = visual.clean_source(run, source.id, source.video, duration, list(cuts), ffmpeg=ffmpeg, scanner=scanner,
                                         identity=identity, blocked=blocked, cancelled=cancelled)
-    rows = [{"start": round(a, 2), "end": round(b, 2), "seconds": round(b - a, 2), "zoom": round(zoom, 3),
-             "crop": clean.crop_json([x, y, side])} for a, b, zoom, x, y, side in windows]
+    # How each window will look in the 1080p film (ADR-0064): soft, upscaled or blocky ones rank last.
+    scan = visual.look_source(run, source.id, source.video, duration, looker, cancelled)
+    judged = size or (scan or {}).get("analysed")
+    rows, crops = [], {}
+    for a, b, zoom, x, y, side in windows:
+        quality = look.window_quality(scan, a, b, [x, y, side], judged)
+        rows.append({"start": round(a, 2), "end": round(b, 2), "seconds": round(b - a, 2), "zoom": round(zoom, 3),
+                     "crop": clean.crop_json([x, y, side]), "soft": quality["soft"],
+                     "look": {key: quality[key] for key in ("upscale", "edge", "block", "reasons")}})
+        crops[id(rows[-1])] = [x, y, side]
+    rows.sort(key=lambda row: (row["soft"], row["start"]))
+    soft_seconds = round(sum(row["seconds"] for row in rows if row["soft"]), 1)
     result: dict[str, Any] = {"source_id": source.id, "duration": round(duration, 2), "size": size,
                               "zmax": clean.zmax_for(*(size or (None, None))), "seconds": clean.tiers(windows),
-                              "windows": rows, "blocked": blocked}
+                              "soft_seconds": soft_seconds, "windows": rows, "blocked": blocked}
+    if scan is not None:
+        result["look"] = {"baseline": scan.get("baseline"), "analysed": scan.get("analysed")}
     if sheet and windows:
         folder = run / QA / "clean_windows" / source.id
-        items = [sheets.Item((a + b) / 2, f"{a:.1f}-{b:.1f}s x{zoom:.2f}", window=frame_box(size, [x, y, side]))
-                 for a, b, zoom, x, y, side in windows[:48]]
+        items = [sheets.Item((row["start"] + row["end"]) / 2, f"{row['start']:.1f}-{row['end']:.1f}s x{row['zoom']:.2f}"
+                             + (" SOFT " + ", ".join(row["look"]["reasons"]) if row["soft"] else ""),
+                             window=frame_box(size, crops[id(row)]))
+                 for row in rows[:48]]
         result["sheets"] = sheets.build(ffmpeg, source.video, items, folder, "windows")
     if not windows:
         result["note"] = visual.no_clean_warning(source.id)
+    elif soft_seconds:
+        result["note"] = (f"{soft_seconds:.0f} s cửa sổ sạch của {source.id} sẽ mờ/phóng to/nén khối trên phim 1080p (soft): "
+                          "kế hoạch chỉ dùng chúng sau mọi cảnh nét, xếp cuối danh sách")
     return result
 
 
@@ -152,11 +170,22 @@ def _intended(run: Path) -> list[str]:
     return [word for word in words if word.strip()]
 
 
-def _skip(run: Path, film: Path, duration: float) -> list[list[float]]:
-    """Where the film shows a generated picture (map, data slide), and its end card."""
+def _render_plan(run: Path, film: Path) -> dict[str, Any]:
+    """The plan ``film`` was rendered from: a kept render's own copy, else the project's plan."""
     saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
     plan = (saved or {}).get("plan") if isinstance(saved, dict) else None
-    plan = plan if isinstance(plan, dict) else _json(run / visual.PLAN) or {}
+    return plan if isinstance(plan, dict) else _json(run / visual.PLAN) or {}
+
+
+def _cuts(run: Path, plan: dict[str, Any]) -> dict[str, list[float]]:
+    """Each planned source's shot cuts (``shots.json``)."""
+    return {source["id"]: visual._source_cuts(run, source["id"]) for source in plan.get("sources", []) if isinstance(source, dict)
+            and isinstance(source.get("id"), str)}
+
+
+def _skip(run: Path, film: Path, duration: float) -> list[list[float]]:
+    """Where the film shows a generated picture (map, data slide), and its end card."""
+    plan = _render_plan(run, film)
     spans = [[round(a, 3), round(b, 3)] for a, b in roughcut.generated_spans(plan)]
     spec = load_spec(spec_path(run))
     narration = float(plan.get("duration") or 0)
@@ -173,8 +202,11 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
         raise DocuError(f"checks chỉ gồm {', '.join(filmqa.CHECKS)}")
     duration = probe_duration_ms(ffprobe, film) / 1000
     out = run / QA / (film.stem if film.parent.name == RENDERS else "documentary")
+    plan = _render_plan(run, film)
     result = filmqa.check(film, ffmpeg=ffmpeg, duration=duration, readers=readers, out=out, skip=_skip(run, film, duration),
-                          checks=chosen, every=float(every or filmqa.READ_EVERY), intended=_intended(run), cancelled=cancelled)
+                          checks=chosen, every=float(every or filmqa.READ_EVERY), intended=_intended(run), cancelled=cancelled,
+                          plan=plan or None, cuts=_cuts(run, plan))
+    flow = result.get("continuity") or {}
     flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")]}
                for item in result.get("reads", [])]
     flagged = [item for item in flagged if item["reads"]]
@@ -182,10 +214,16 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
             "steps": result.get("steps", [])[:60],
             "text_reads": flagged[:60], "bars": result.get("bars", [])[:60],
             "text_intervals": (result.get("text") or {}).get("intervals", [])[:60], "skipped": result["skipped"],
+            "blur": (result.get("blur") or {}).get("intervals", [])[:60],
+            "soft_slices": (result.get("blur") or {}).get("slices", [])[:60],
+            "continuity": {key: flow.get(key, [])[:60] for key in ("splits", "jump_cuts", "short", "repeats")} if flow else {},
             "report": str(out / "check.json"), "sheets": result["sheets"],
             "note": ("overlay: chữ in đè (phụ đề, credit, watermark) phải bỏ; unsure: xem ảnh; physical: chữ trên vật thật "
                      "(biển hiệu, tên tàu) thường giữ được. flashes: khung chớp ở chỗ nối, phải sửa; steps: chuỗi cảnh nhảy đều nhịp "
                      "(timelapse, hyperlapse của nguồn), không tính là lỗi, chỉ xem ảnh nếu nguồn không phải timelapse. "
+                     "blur: blocky là khối nén 8 px do bản dựng (dựng lại lát đó), soft là khung/lát nhòe hơn chuẩn của "
+                     "lát/phim (đổi cảnh). continuity: splits (A/B/A một cú máy), jump_cuts (nhảy trong một cú máy), short "
+                     "(lát quá ngắn), repeats (cú máy chiếu lại) — lập lại kế hoạch hoặc thêm nguồn. "
                      "Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại")}
 
 

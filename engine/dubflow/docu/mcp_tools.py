@@ -189,7 +189,8 @@ def inspect(run: Path) -> dict[str, Any]:
             "narration_seconds": timeline.get("duration"),
             "sources": [{"source_id": item["id"], "duration": item["duration"], "framing": item.get("framing"),
                          **_credit_state(spec, item["id"])} for item in plan.get("sources", [])],
-            "plan_warnings": plan.get("warnings", []), "pacing": visual.load_pacing(run), "chapters": chapters,
+            "plan_warnings": plan.get("warnings", []), "plan_flow": plan.get("flow"), "subjects": plan.get("subjects"),
+            "pacing": visual.load_pacing(run), "chapters": chapters,
             "rough_cut": str(run / roughcut.VIDEO) if (run / roughcut.VIDEO).is_file() else None,
             "render_state": render.get("state"), "capcut": _json(work_dir(run) / "capcut.json")}
 
@@ -204,6 +205,9 @@ def _slice_state(index: int, piece: dict[str, Any]) -> dict[str, Any]:
     if piece.get("crop"):
         # Its own window of the source (ADR-0062): x, y, size of the source's 16:9 frame; never covered.
         state["crop"] = clean.crop_json(piece["crop"])
+    if piece.get("flags"):
+        # What the plan needed for it when fresh, sharp, on-subject footage ran out (ADR-0064).
+        state["flags"] = piece["flags"]
     return state
 
 

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "profile_id": "dubflow-face-yunet-v1",
+  "distribution": "download-on-opt-in",
+  "license": "MIT",
+  "license_policy": "downloaded unchanged from the pinned upstream revision, see docs/licenses/yunet-face.md",
+  "upstream": {"repository": "https://github.com/opencv/opencv_zoo", "file": "models/face_detection_yunet/face_detection_yunet_2023mar.onnx", "original": "https://github.com/ShiqiYu/libfacedetection.train"},
+  "model_path": "face/yunet-2023mar-v1/face_detection_yunet_2023mar.onnx",
+  "artifacts": [
+    {"id": "yunet-2023mar", "path": "face/yunet-2023mar-v1/face_detection_yunet_2023mar.onnx", "url": "https://media.githubusercontent.com/media/opencv/opencv_zoo/f12e12798e8314f7c074a6656816c048dcc95b7a/models/face_detection_yunet/face_detection_yunet_2023mar.onnx", "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4", "size_bytes": 232589}
+  ]
+}

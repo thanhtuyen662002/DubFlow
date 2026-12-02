@@ -61,6 +61,7 @@ def label(tool: str, args: dict[str, Any]) -> str:
         # ADR-0062: clean picture, the film check, sources and credits.
         "add_sources": lambda: f"Thêm {len(args.get('sources') or [])} nguồn vào dự án",
         "set_source_credit": lambda: f"Ghi tác giả {arg('creator', 60)} cho {arg('source_id', 10)}",
+        "set_source_subject": lambda: f"Đặt chủ thể cho {arg('source_id', 10)}",
         "find_clean_windows": lambda: f"Tìm đoạn sạch chữ của {arg('source_id', 10)}",
         "check_clean_window": lambda: f"Đọc chữ trong khung {arg('source_id', 10)} {arg('start', 10)}-{arg('end', 10)} s",
         "verify_clean_plan": lambda: "Đọc chữ mọi lát cắt" + (" và sửa kế hoạch" if args.get("fix", True) else ""),
