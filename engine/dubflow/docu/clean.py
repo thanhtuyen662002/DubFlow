@@ -29,7 +29,7 @@ OUTPUT_WIDTH = 1920
 SCAN_FPS = 2.0
 SCAN_WIDTH = 960
 SCAN_RECIPE = "clean-scan-v1"
-WINDOWS_RECIPE = "clean-windows-v1"
+WINDOWS_RECIPE = "clean-windows-v2"
 STEP = 0.01          # crop positions are searched on this grid (frame fractions)
 MARGIN = 0.012       # a crop keeps this far from any text box
 PAD = 0.5            # text this close before or after a stretch still counts against it
@@ -104,7 +104,8 @@ def persistent(samples: Sequence[tuple[float, Sequence[Box]]], presence: float =
                rows: int = 36) -> list[list[float]]:
     """Logo-like regions: grid cells covered by text in at least ``presence`` of the samples (the detector misses a
     faint watermark on some frames, so it counts as present on all of them), grouped into boxes. The centred lower
-    band (captions come and go with speech) and big middle areas (a title card) are left out."""
+    band (captions come and go with speech), regions in the middle of the frame (titles and labels that recur, not a
+    channel's mark: the frames that show them already hold their boxes) and big areas are left out."""
     import numpy as np
 
     if not samples:
@@ -137,8 +138,10 @@ def persistent(samples: Sequence[tuple[float, Sequence[Box]]], presence: float =
             ys, xs = [c[0] for c in cells], [c[1] for c in cells]
             x, y = min(xs) / cols, min(ys) / rows
             w, h = (max(xs) + 1) / cols - x, (max(ys) + 1) / rows - y
-            centre = x + w / 2
+            centre, middle = x + w / 2, y + h / 2
             if y > 0.6 and 0.3 < centre < 0.7:
+                continue
+            if 0.25 < centre < 0.75 and 0.2 < middle < 0.8:
                 continue
             if w > 0.5 or h > 0.35:
                 continue

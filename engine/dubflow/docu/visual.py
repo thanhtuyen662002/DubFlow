@@ -267,6 +267,15 @@ def clean_source(run_dir: Path, source_id: str, video: Path, duration: float, cu
     return found, [width, height] if width else None
 
 
+# Clean footage under this many times the narration means slices repeat: the plan says to add sources.
+CLEAN_SHORT = 1.5
+
+
+def clean_short_warning(seconds: float, duration: float) -> str:
+    return (f"Chỉ có {seconds:.0f} s cảnh sạch chữ cho {duration:.0f} s lời đọc: nhiều cảnh sẽ lặp lại. Tải thêm nguồn sạch "
+            "(search_sources với 空镜, 航拍 4K) rồi add_sources và lập lại kế hoạch")
+
+
 def no_clean_warning(source_id: str) -> str:
     return (f"{source_id} không có đoạn nào sạch chữ trong khung ≤ 1,3x (chữ, logo hay viền đen khắp hình): khung sạch "
             "không dùng nguồn này")
@@ -741,6 +750,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             "warnings": warnings,
         }
         if clean_mode:
+            seconds = sum(b - a for found in windows_of.values() for a, b, *_ in found)
+            if seconds < CLEAN_SHORT * float(timeline["duration"]):
+                plan["warnings"].append(clean_short_warning(seconds, float(timeline["duration"])))
             # Every footage slice lies inside one clean window: it shows that window's crop.
             for scene in plan["scenes"]:
                 for piece in scene["slices"]:

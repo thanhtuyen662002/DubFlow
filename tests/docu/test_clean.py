@@ -103,6 +103,13 @@ class WindowTests(unittest.TestCase):
         self.assertTrue(all(b <= 3.0 or a >= 6.0 for a, b, *_ in blocked))
         self.assertEqual(clean.tiers(found)[">1.3"], 0.0)
 
+    def test_recurring_middle_text_is_not_a_logo(self):
+        # A label in the middle of the frame in a fifth of the samples, a watermark in the top-right corner in all.
+        samples = [(t / 2, [[0.85, 0.03, 0.1, 0.06]] + ([[0.4, 0.45, 0.2, 0.08]] if t % 5 == 0 else [])) for t in range(100)]
+        logos = clean.persistent(samples)
+        self.assertEqual(len(logos), 1)
+        self.assertGreater(logos[0][0], 0.8)
+
     def test_window_crop_and_span_crop(self):
         windows = [[1.0, 5.0, 1.1, 0.0, 0.0, 0.9091]]
         self.assertEqual(clean.window_crop(windows, 2.0, 4.0), [0.0, 0.0, 0.9091])
