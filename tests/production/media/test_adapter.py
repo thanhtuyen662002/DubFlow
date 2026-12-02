@@ -258,7 +258,7 @@ class MediaCommandTests(unittest.TestCase):
         self.assertIn(str(self.subtitle.resolve()), render_call)
         self.assertIn(str(extracted.resolve()), render_call)
         self.assertIn("-c:v", render_call)
-        self.assertIn("h264_mf", render_call)
+        self.assertIn("libopenh264", render_call)  # The CPU chain (an injected runner never probes a GPU).
         self.assertTrue(render_call[render_call.index("-vf") + 1].endswith("scale=trunc(iw/2)*2:trunc(ih/2)*2"))
         self.assertIn("-c:a", render_call)
         self.assertNotIn("|", " ".join(render_call))
@@ -317,26 +317,52 @@ class MediaCommandTests(unittest.TestCase):
         self.assertEqual(gpu[gpu.index("-vf") + 1], cpu[cpu.index("-vf") + 1])
         self.assertEqual(list(gpu[-6:-1]), list(cpu[-6:-1]))
 
-    def test_render_retries_once_with_openh264_when_media_foundation_fails(self):
+    def test_quick_sync_renders_high_profile_nv12_and_a_failure_falls_back_to_the_cpu(self):
         trusted_root = Path(sys.executable).resolve().parent
 
-        class MediaFoundationMissing(RecordingRunner):
+        class QuickSyncGone(RecordingRunner):
             def __call__(self, argv, timeout):
-                if "h264_mf" in argv:
+                if "h264_qsv" in argv:
                     self.calls.append(argv)
-                    return subprocess.CompletedProcess(argv, 1, "", "Unknown encoder 'h264_mf'")
+                    return subprocess.CompletedProcess(argv, 1, "", "Error initializing an internal MFX session")
                 return super().__call__(argv, timeout)
 
-        runner = MediaFoundationMissing()
+        runner = QuickSyncGone()
+        adapter = FfmpegMediaAdapter(sys.executable, trusted_root=trusted_root, runner=runner,
+                                     video_encoders=("h264_qsv", "libopenh264", "h264_mf"))
+        adapter.render(self.source, self.root / "qsv.mp4", subtitle_path=self.subtitle, burn_in_subtitles=True,
+                       audio_path=self.audio, preserve_original_audio=False)
+        gpu, cpu = runner.calls[-2], runner.calls[-1]
+        self.assertNotIn("-hwaccel", gpu)  # Quick Sync encodes frames the CPU decoded and filtered.
+        self.assertEqual(gpu[gpu.index("-profile:v") + 1], "high")
+        # The last pixel format wins: nothing after the encoder's NV12 asks for yuv420p again.
+        self.assertEqual([gpu[i + 1] for i, item in enumerate(gpu) if item == "-pix_fmt"], ["nv12"])
+        self.assertEqual(cpu[cpu.index("-c:v") + 1], "libopenh264")
+        self.assertEqual([cpu[i + 1] for i, item in enumerate(cpu) if item == "-pix_fmt"], ["yuv420p"])
+
+    def test_render_retries_once_with_media_foundation_when_openh264_fails(self):
+        trusted_root = Path(sys.executable).resolve().parent
+
+        class OpenH264Missing(RecordingRunner):
+            def __call__(self, argv, timeout):
+                if "libopenh264" in argv:
+                    self.calls.append(argv)
+                    return subprocess.CompletedProcess(argv, 1, "", "Unknown encoder 'libopenh264'")
+                return super().__call__(argv, timeout)
+
+        runner = OpenH264Missing()
         adapter = FfmpegMediaAdapter(sys.executable, trusted_root=trusted_root, runner=runner)
         rendered = adapter.render(self.source, self.root / "fallback.mp4", subtitle_path=self.subtitle)
         self.assertTrue(rendered.is_file())
         first, second = runner.calls[-2], runner.calls[-1]
-        self.assertIn("h264_mf", first)
-        self.assertNotIn("h264_mf", second)
+        self.assertIn("libopenh264", first)
+        self.assertNotIn("libopenh264", second)
         encoder = second.index("-c:v")
-        self.assertEqual(second[encoder + 1], "libopenh264")
-        self.assertIn("yuv420p", second)
+        self.assertEqual(second[encoder + 1], "h264_mf")
+        self.assertEqual(first[first.index("-profile:v") + 1], "high")
+        self.assertNotIn("-profile:v", second)  # Media Foundation in software refuses a profile.
+        for call in (first, second):
+            self.assertEqual(call[call.index("-pix_fmt") + 1], "yuv420p")
         self.assertEqual(first[:encoder], second[:encoder])
         # Without a probe both encoders target 8 Mbit/s; neither falls back to a few hundred kbit/s.
         self.assertEqual(first[first.index("-b:v") + 1], "8000000")

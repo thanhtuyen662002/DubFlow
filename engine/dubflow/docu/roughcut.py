@@ -3,7 +3,9 @@
 Every slice becomes its own short H.264 file (1920×1080, 30 fps, no sound),
 frame-exact against the timeline and kept with a receipt so a cancelled or
 repeated render only redoes what changed. The files are joined without
-re-encoding and muxed with the narration.
+re-encoding and muxed with the narration, so the slice encode is the film's
+only lossy video step: it runs at YouTube-upload quality (High profile, about
+20 Mb/s, ``encoders.film_args``) on the best encoder that works here (#1075).
 """
 from __future__ import annotations
 
@@ -25,9 +27,8 @@ from .project import DocuError, Spec, replace, script_path, work_dir, write_json
 from .script import CHAPTERS, load_draft
 
 WIDTH, HEIGHT, FPS = 1920, 1080, 30
-ENCODERS = h264.CPU_ENCODERS  # The CLI puts NVENC first when the GPU really encodes (media/encoders.py).
-VIDEO_BITRATE = "8M"
-RECIPE = "docu-roughcut-v8"
+# v9 (#1075): slices encoded at the film's quality; the 8 Mb/s slices of earlier renders are made again.
+RECIPE = "docu-roughcut-v9"
 # The bundled LGPL FFmpeg has no `eq`: a gentle S-curve for contrast and +8 % saturation, the same on every source.
 LOOK = "curves=all='0/0 0.25/0.235 0.75/0.77 1/1',huesaturation=saturation=0.08"
 KEN_BURNS_SHOT = 6.0
@@ -257,14 +258,14 @@ def clean_filter(width: int, height: int, crop: Sequence[float], *, frames: int,
 def slice_argv(ffmpeg: Path, video: Path, start: float, frames: int, graph: str, encoder: str, output: Path) -> list[str]:
     return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", *h264.decode_args(encoder), "-ss", f"{start:.6f}", "-i", str(video),
             "-filter_complex", graph, "-map", "[video]", "-an", "-frames:v", str(frames),
-            *h264.rate_args(encoder, VIDEO_BITRATE), *resources.ffmpeg_thread_args(), "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "15360",
+            *h264.film_args(encoder), *resources.ffmpeg_thread_args(), "-r", str(FPS), "-video_track_timescale", "15360",
             "-movflags", "+faststart", "-f", "mp4", str(output)]
 
 
 def card_argv(ffmpeg: Path, ass: str, frames: int, encoder: str, output: Path) -> list[str]:
     return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=black:s={WIDTH}x{HEIGHT}:r={FPS}",
             "-vf", f"subtitles={ass},format=yuv420p,setsar=1", "-frames:v", str(frames), "-an",
-            *h264.rate_args(encoder, VIDEO_BITRATE), *resources.ffmpeg_thread_args(), "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "15360",
+            *h264.film_args(encoder), *resources.ffmpeg_thread_args(), "-r", str(FPS), "-video_track_timescale", "15360",
             "-f", "mp4", str(output)]
 
 
@@ -499,9 +500,15 @@ def _generated(kind: str, graphic: dict[str, Any], *, index: int, count: int, ba
 
 
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner: Callable = run_ffmpeg,
-        encoders: Sequence[str] = ENCODERS, pipe: Callable[[graphics.FrameSource], Callable] = graphics.pipe_runner,
+        encoders: Sequence[str] | None = None, pipe: Callable[[graphics.FrameSource], Callable] = graphics.pipe_runner,
         measure: Callable[[Path], dict[str, float] | None] | None = None) -> dict[str, Any]:
-    """Render documentary.mp4. ``measure`` reads a file's loudness for the auto mix (default: FFmpeg ``ebur128``)."""
+    """Render documentary.mp4. ``measure`` reads a file's loudness for the auto mix (default: FFmpeg ``ebur128``).
+
+    ``encoders`` default: the encoders that work with this FFmpeg (``encoders.h264_encoders``), the hardware ones
+    first; with an injected ``ffmpeg_runner`` (a test double) only the CPU encoders, without probing a GPU.
+    """
+    if not encoders:
+        encoders = h264.h264_encoders(ffmpeg) if ffmpeg_runner is run_ffmpeg else h264.CPU_ENCODERS
     work = work_dir(run_dir) / "render"
     work.mkdir(parents=True, exist_ok=True)
     cancel = work / "cancel"
