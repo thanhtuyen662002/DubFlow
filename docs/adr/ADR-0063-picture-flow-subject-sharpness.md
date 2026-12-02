@@ -62,10 +62,23 @@ Oscar's review of the four Mega Project films (2026-12-03) asked for three thing
      - `OFF` footage fills a scene only in the search's last passes, flagged.
    - **Filler.** Uncited footage ranks by how close the scene's words are to the words of the scenes that cite its
      source (TF-IDF cosine, 0–10), plus 3 when it is `ON`, plus the old keyword score of its source lines.
-   - **People.** Presenter and interviewee stretches (`Source.people`) are used only by a scene whose visual tags ask
-     for a person (interview, portrait, scientist…).
+   - **People (`faces.py`).** Presenter, interview and other close person stretches (`Source.people`) are used only by
+     a scene whose visual tags ask for a person (interview, portrait, scientist, engineer, worker…).
+     - They are found with OpenCV YuNet (`face_detection_yunet_2023mar.onnx`, MIT, 232 589 bytes). Its model profile is
+       `production-face-yunet-v1`. Like the OCR recogniser it is downloaded on first use from a pinned revision of
+       opencv_zoo and checked against its SHA-256 (Oscar approved this one file on 2026-12-03). It runs on onnxruntime
+       and numpy.
+     - Each source is read once a second at 640 px (about 30 ms a frame with decoding) and cached as
+       `sources/<id>/face_scan.json`.
+     - A person stretch is one face at least 15% of the frame high for 2 s or more. In the Glass Sphere sources the
+       Xinhua interview faces are 36–42% high, reporters and engineers talking 22–50%, close-ups of lab workers 30–37%.
+       Workers across a site, crowds and a face passing the camera stay out.
+     - It only finds where faces are. It never says who anyone is, and nothing leaves the computer.
+     - Without the model (offline) or when a scan fails, the plan still runs and warns that only hand marks keep people
+       out.
    - **By hand.** `set_source_subject` (new MCP tool, `.dubflow-work/subjects.json`) names a source's subject, marks it
-     as main footage, or marks its presenter stretches. These marks win over the citations.
+     as main footage, or marks its presenter stretches. These marks win over the citations, and hand-marked `people`
+     replace what the face scan found in that source (`[]`: it shows nobody).
 3. **Sharpness (`look.py`).**
    - `plan_visuals` and `find_clean_windows` sample each source once a second at its own resolution (at most 1920
      wide). The result is cached as `sources/<id>/look_scan.json` and keyed by the file's size and time.
@@ -101,23 +114,34 @@ Oscar's review of the four Mega Project films (2026-12-03) asked for three thing
 ## Results
 
 These were measured on copies in `_sandbox\clean-native-test`, re-planned with the old (`main` d9797c52) and the new
-matcher from the same script, timeline and scans. No narration or dubbing was run.
+matcher (with the face scan) from the same script, timeline and scans. No narration or dubbing was run.
 
 | | ep02 JUNO (clean framing) before | after | Tập 3 Dalian (overscan) before | after |
 |---|---|---|---|---|
-| footage slices | 203 | 217 | 185 | 202 |
+| footage slices | 203 | 224 | 185 | 202 |
 | A/B/A splits | 87 | 0 | 44 | 0 |
 | jump cuts inside a shot | 0 | 0 | 0 | 0 |
 | slices under 1.5 s | 0 | 0 | 0 | 0 |
 | shots shown again (> 30 s later) | 63 | 118, all ≥ 60 s apart | 24 | 4 |
 | a shot back at all (splits + repeats) | 150 | 118 | 68 | 4 |
 | Kansai footage in scenes not naming Kansai | – | – | 34 slices in 18 scenes | 0 |
+| a person on screen in a scene not asking for one | 22 (11%) | 0 | 1 | 0 |
+| slices in soft footage (`window_quality`) | 89 (44%) | 44 (20%) | 35 (19%) | 36 (18%) |
 
+- **Film-level blur.** The ep02 after-plan was rendered in the sandbox and checked with `check_film blur continuity`.
+  - Blocky frames: 0. Soft slices: 0. Splits: 0. Jump cuts: 0.
+  - Five 0.4 s soft dips are all the same moment: a light washing out a night-sky timelapse shot, which the short
+    pool brings back five times, each at least 60 s apart.
+  - The earlier clean test render of the same film shows that dip once.
+  - On Tập 3 as delivered (not re-rendered) the check finds the 7:28 blocks and 8 soft slices.
+- In Dalian, 23 of the 36 soft slices come from src_05, a main source that is soft in 29 of its 92 windows. 15 of the
+  36 are cited footage, kept with a `soft` flag.
 - ep02 has 233 s of text-free footage for 612 s of narration (ADR-0062 already warned), so shots must come back:
   2.6 times over on average. The new plan never brings one back within 60 s, flags each such slice `revisit`, and asks
   for more sources.
-- Presenter stretches are not found automatically. No face detector ships with DubFlow, and downloading one needs
-  Oscar's approval. Until then `set_source_subject people` marks them by hand.
+- Faces: the ep02 interview programme (src_08) is a person on screen for 729 of its 1 156 s, and the other ep02
+  sources for 0–47 s each. The Dalian sources, mostly aerial, have 16 s in all. A look at 12 detected stretches found
+  people in every one: interviews, reporters, engineers talking, lab workers, and one portrait inset in an animation.
 
 ## Consequences
 
@@ -126,5 +150,7 @@ matcher from the same script, timeline and scans. No narration or dubbing was ru
 - The first `plan_visuals` after the update scans every source once for sharpness: about a minute per 10 minutes of
   1080p footage. Later plans read the cache.
 - `check_film` with its default checks takes a few minutes longer: the blur check reads every frame.
-- The render's own blocking (7:28) is found, not fixed. The h264_mf rate control for high-detail slices is a separate
-  change.
+- The first plan after the update also reads every source once for faces, about 30 s per 10 minutes of footage,
+  and downloads the 232 KB face model once.
+- The render's own blocking (7:28) is found, not fixed. Its cause is the software `h264_mf` fallback writing H.264
+  Constrained Baseline at 8 Mb/s; the encoder path is a separate change (#1075).

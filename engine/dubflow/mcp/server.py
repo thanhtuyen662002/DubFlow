@@ -39,7 +39,7 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "Clean picture (no burned-in text, no blur covers): framing clean crops every slice to its own text-free window "
                 "(zoom up to 1.3x, 1.5x on 4K); find_clean_windows shows a source's windows, check_clean_window reads what a crop "
                 "shows at source resolution, verify_clean_plan reads every slice and re-plans around text, add_sources grows the "
-                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it. set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
+                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
                 "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
                 "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
                 "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link). "
@@ -146,8 +146,9 @@ TOOLS = [
     _tool("set_source_subject", "Say by hand what a source shows, for the next plan_visuals: names (e.g. [\"Beipanjiang\"] for "
           "a video of another bridge no scene cites; its footage then fills only scenes that name it; [] makes it footage of "
           "the film's main subject), and people: the [start, end] stretches (source seconds) showing a presenter or an "
-          "interviewee, used only by scenes that ask for a person. clear forgets the hand subject. Wins over what the "
-          "script's citations say.",
+          "interviewee, used only by scenes that ask for a person. plan_visuals finds these by itself with a face "
+          "detector; people given here replace what it found in that source ([] says it shows nobody). clear forgets "
+          "the hand marks. Wins over what the script's citations say.",
           {"project": _PROJECT, "source_id": _CUT_SOURCE,
            "names": {"type": "array", "items": {"type": "string", "maxLength": 40}, "maxItems": 12},
            "people": {"type": "array", "maxItems": 200, "items": {"type": "array", "items": {"type": "number", "minimum": 0},
@@ -446,7 +447,23 @@ class Server:
         scanner, identity = self._scanner()
         from engine.dubflow.docu import look
         return visual.run(run, spec, ffmpeg=self.install.ffmpeg, scanner=scanner, ocr_identity=identity,
-                          looker=look.looker(self.install.ffmpeg))
+                          looker=look.looker(self.install.ffmpeg), facer=self._facer())
+
+    def _facer(self) -> Any:
+        """The face scanner (ADR-0063), its model downloaded and loaded on first use; None without its profile."""
+        from engine.dubflow.docu import faces
+        from engine.dubflow.models.runtime import ensure_model_profile
+
+        profile = self.install.app_root / faces.PROFILE
+        if not profile.is_file():
+            return None
+
+        def detector() -> Any:
+            ensure_model_profile(profile, self.install.model_root)
+            from engine.dubflow import resources
+            manifest = json.loads(profile.read_text(encoding="utf-8"))
+            return faces.Detector(self.install.model_root / manifest["model_path"], threads=resources.cpu_threads(2))
+        return faces.facer(self.install.ffmpeg, detector)
 
     def call(self, name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
         install = self.install

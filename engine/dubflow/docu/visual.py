@@ -13,7 +13,7 @@ import traceback
 from typing import Any, Callable
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import clean, continuity, infographic, keywords, look, mapgen, matcher, safezone, shots, subject
+from . import clean, continuity, faces, infographic, keywords, look, mapgen, matcher, safezone, shots, subject
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
@@ -26,6 +26,9 @@ ScannerFactory = Callable[[], Any]
 # (video, duration, cache file, cancelled) -> the source's look scan (``look.scan``); None skips the sharpness check.
 Looker = Callable[[Path, float, Path, Callable[[], bool]], dict[str, Any]]
 LOOK_SCAN = "look_scan.json"
+# (video, duration, cache file, cancelled) -> the source's face scan (``faces.scan``); None leaves only hand marks.
+Facer = Callable[[Path, float, Path, Callable[[], bool]], dict[str, Any]]
+FACE_SCAN = "face_scan.json"
 SUBJECTS = "subjects.json"
 
 
@@ -190,7 +193,9 @@ def load_subjects(run_dir: Path) -> dict[str, dict[str, Any]]:
 
 def set_subject(run_dir: Path, source_id: Any, names: Any = None, people: Any = None, *, clear: bool = False) -> dict[str, Any]:
     """Name what a source shows (``names``; an empty list: the film's main subject) and the stretches showing a
-    presenter or an interviewee (``people``), by hand; ``clear`` forgets both. Used by the next plan."""
+    presenter or an interviewee (``people``), by hand; ``clear`` forgets both. Used by the next plan.
+
+    Hand-marked ``people`` replace what the face scan found in that source; an empty list says it shows nobody."""
     spec = load_spec(spec_path(run_dir))
     if source_id not in {source.id for source in spec.sources}:
         raise DocuError(f"Không có nguồn {source_id} trong dự án")
@@ -239,6 +244,20 @@ def look_source(run_dir: Path, source_id: str, video: Path, duration: float, loo
         return None
 
 
+def face_source(run_dir: Path, source_id: str, video: Path, duration: float, facer: Facer | None,
+                cancelled: Callable[[], bool]) -> dict[str, Any] | None:
+    """The source's face scan (cached next to its context), or None without a facer or when it fails."""
+    if facer is None:
+        return None
+    try:
+        return facer(video, duration, context_path(run_dir, source_id).with_name(FACE_SCAN), cancelled)
+    except Cancelled:
+        raise
+    except Exception:  # no model (offline) or a failed scan never stops the plan: only hand marks keep people out
+        traceback.print_exc()
+        return None
+
+
 def soft_spans(scan: dict[str, Any] | None, windows: list[tuple[float, float, list[float] | None]],
                size: list[int] | None) -> tuple[list[tuple[float, float]], list[dict[str, Any]]]:
     """The windows that look soft in the film (``look.window_quality``) and the quality of each soft one."""
@@ -251,6 +270,8 @@ def soft_spans(scan: dict[str, Any] | None, windows: list[tuple[float, float, li
     return spans, found
 
 
+FACES_FAILED = ("Không dò được người dẫn/phỏng vấn trong {sources} (thiếu model khuôn mặt hoặc lỗi khi quét); "
+                "đánh dấu bằng set_source_subject people nếu nguồn có người dẫn")
 POOL_LABELS = (("revisit", "cú máy chiếu lại"), ("reused", "lát dùng lại cảnh đã chiếu"),
                ("off_subject", "lát lấy nguồn khác chủ thể"), ("person", "lát có người dẫn/phỏng vấn"),
                ("soft", "lát mờ/phóng to"))
@@ -735,9 +756,25 @@ def source_lines(context: dict[str, Any]) -> tuple[tuple[float, float, frozenset
     return tuple(sorted(lines, key=lambda line: (line[0], line[1])))
 
 
-def _people(hand: dict[str, dict[str, Any]], source_id: str) -> tuple[tuple[float, float], ...]:
-    spans = hand.get(source_id, {}).get("people") or []
-    return tuple((float(a), float(b)) for a, b in spans)
+def _people(run_dir: Path, source: Any, duration: float, hand: dict[str, dict[str, Any]], facer: Facer | None,
+            cancelled: Callable[[], bool], status: Any, done: int, found: dict[str, dict[str, Any]]
+            ) -> tuple[tuple[float, float], ...]:
+    """The stretches of a source showing a presenter or an interviewee: marked by hand, else found by the face scan."""
+    entry = hand.get(source.id, {})
+    if isinstance(entry.get("people"), list):
+        spans = tuple((float(a), float(b)) for a, b in entry["people"])
+        found[source.id] = {"from": "hand", "spans": len(spans), "seconds": round(sum(b - a for a, b in spans), 1)}
+        return spans
+    if facer is None:
+        return ()
+    status.write(done=done, message=f"Đang tìm người dẫn, phỏng vấn trong {source.id}…")
+    scan = face_source(run_dir, source.id, source.video, duration, facer, cancelled)
+    if scan is None:
+        found[source.id] = {"from": "faces", "failed": True}
+        return ()
+    spans = tuple(faces.person_spans(scan))
+    found[source.id] = {"from": "faces", "spans": len(spans), "seconds": round(sum(b - a for a, b in spans), 1)}
+    return spans
 
 
 def _look(run_dir: Path, source: Any, duration: float, looker: Looker | None, cancelled: Callable[[], bool], status: Any,
@@ -760,7 +797,7 @@ def _look(run_dir: Path, source: Any, duration: float, looker: Looker | None, ca
 
 
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | None, ocr_identity: dict[str, Any] | None,
-        ffmpeg_runner: Callable = run_ffmpeg, looker: Looker | None = None) -> dict[str, Any]:
+        ffmpeg_runner: Callable = run_ffmpeg, looker: Looker | None = None, facer: Facer | None = None) -> dict[str, Any]:
     work = work_dir(run_dir) / "visual"
     work.mkdir(parents=True, exist_ok=True)
     cancel = work / "cancel"
@@ -787,6 +824,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         windows_of: dict[str, list[list[float]]] = {}
         hand = load_subjects(run_dir)
         looks: dict[str, dict[str, Any]] = {}
+        people_found: dict[str, dict[str, Any]] = {}
         for source in spec.sources:
             if cancel.exists():
                 raise Cancelled()
@@ -818,7 +856,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                 done += 1 if looker else 0
                 sources.append(matcher.Source(source.id, duration, tuple(cuts), portrait, (), source_lines(contexts[source.id]),
                                               False, bool(found), clean=tuple((float(a), float(b)) for a, b, *_ in found),
-                                              soft=soft, people=_people(hand, source.id), motion=motion))
+                                              soft=soft, motion=motion,
+                                              people=_people(run_dir, source, duration, hand, facer, cancel.exists, status, done,
+                                                             people_found)))
                 continue
             band, size, logos, texts = None, None, [], []
             if scanner is not None and ocr_identity is not None:
@@ -861,7 +901,12 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             done += 1 if looker else 0
             sources.append(matcher.Source(source.id, duration, tuple(cuts), portrait, tuple((a, b) for a, b in texts),
                                           source_lines(contexts[source.id]), marks["heavy_watermark"], marks["usable"],
-                                          soft=soft, people=_people(hand, source.id), motion=motion))
+                                          soft=soft, motion=motion,
+                                          people=_people(run_dir, source, duration, hand, facer, cancel.exists, status, done,
+                                                         people_found)))
+        if any(item.get("failed") for item in people_found.values()):
+            warnings.append(FACES_FAILED.format(sources=", ".join(sorted(key for key, item in people_found.items()
+                                                                          if item.get("failed")))))
         place = mapgen.target(script)
         if place is not None:
             # Fetched now so the render works offline; without a network the map is drawn as a vector chart.
@@ -889,7 +934,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                          "heavy_watermark": source.heavy, "usable": source.usable,
                          **({"look": looks[source.id]} if source.id in looks else {}),
                          **({"people": [list(span) for span in source.people]} if source.people else {})} for source in sources],
-            "subjects": {**subjects.to_dict(), "hand": sorted(key for key, item in hand.items() if "names" in item)},
+            "subjects": {**subjects.to_dict(), "hand": sorted(key for key, item in hand.items() if "names" in item),
+                         "people": people_found},
             "scenes": [{"scene_id": scene.scene_id, "start": scene.start, "end": scene.end, "warnings": notes,
                         "slices": [slice_json(piece) for piece in slices]}
                        for scene, slices, notes in planned],

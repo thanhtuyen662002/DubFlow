@@ -61,7 +61,8 @@ there these they this those through to too under until up upon very was we were 
 why will with within without would yet you your worse feet foot miles mile tons ton percent years year about
 """.split())
 PERSON = re.compile(r"\b(interview\w*|portrait|presenter|host|anchor|spokes\w*|scientists?|researchers?|professors?|experts?|"
-                    r"face|faces|talking|speaking|speech|narrator|reporter|journalist)\b", re.I)
+                    r"face|faces|talking|speaking|speech|narrator|reporter|journalist|engineers?|workers?|technicians?|crew)\b",
+                    re.I)
 
 
 def sentences(text: str) -> list[str]:
