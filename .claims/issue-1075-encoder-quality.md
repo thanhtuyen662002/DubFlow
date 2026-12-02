@@ -1,7 +1,7 @@
 DUBFLOW_PR_V1
 Issue: #1075
 Lease-Owner: Claude/issue-1075-encoder-quality
-Lease-Heartbeat: 2026-12-02T17:32:35Z
+Lease-Heartbeat: 2026-12-02T18:15:56Z
 Tested-Base-SHA: d9797c5255127b42a7c13e1c8cec7e11f70a40f0
 Conflict-Domains: media-encoders, media-adapter, docu-engine
 Expected-Paths:
