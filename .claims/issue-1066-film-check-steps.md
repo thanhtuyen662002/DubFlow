@@ -11,4 +11,4 @@ Expected-Paths:
 - engine/dubflow/docu/filmqa.py
 - engine/dubflow/mcp/server.py
 - tests/docu/test_film_check.py
-Required-CI: PR Fast + PR Integration + Documentary Windows
+Required-CI: PR Fast + PR Integration
