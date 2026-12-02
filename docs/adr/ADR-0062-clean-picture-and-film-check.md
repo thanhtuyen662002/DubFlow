@@ -47,7 +47,9 @@ That work also showed gaps in DubFlow itself:
      of rounds. Hand-picked slices are only reported.
 4. **The film check (`check_film`).**
    - It runs on a render and looks for four things:
-     - flash frames, as scdet cuts less than 0.45 s apart;
+     - flash frames, as scdet cuts less than 0.45 s apart. Three or more such short shots back to back are a
+       timelapse's or hyperlapse's cadence, reported as `steps` and not a fault (#1066: in the ep02 test render a tunnel
+       hyperlapse and a truss timelapse gave 43 of its 44 flashes);
      - text on any frame, with the detector run on every frame at 640 px;
      - text read at 1080p, each reading classed by the frames 0.4 s either side: `overlay` (same words, same place, the
        picture moving), `physical`, `unsure`, or `intended` (the film's own cards, labels and credits);

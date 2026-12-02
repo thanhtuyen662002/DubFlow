@@ -236,7 +236,8 @@ TOOLS = [
           "framing with fix (default), the stretches that read text are left out and the plan is made again, up to rounds "
           "times; hand-picked slices are only reported. Can take many minutes on a long film.",
           {"project": _PROJECT, "fix": {"type": "boolean"}, "rounds": {"type": "integer", "minimum": 0, "maximum": 5}}, ["project"]),
-    _tool("check_film", "Check a render frame by frame before anyone sees it: flash frames (cuts under 0.45 s apart), text on any "
+    _tool("check_film", "Check a render frame by frame before anyone sees it: flash frames (cuts under 0.45 s apart; 3 or more "
+          "such short shots back to back are a timelapse's or hyperlapse's steps, reported apart and not a fault), text on any "
           "frame (detector on every frame), text read at 1080p classed overlay (burned on: captions, credits, watermarks, "
           "semi-transparent too) / physical (signs, a ship's name) / unsure, and black bars. The map, data slides, number cards, "
           "labels and the end card are the film's own and not flagged. Writes check.json and contact sheets under qa. Takes "

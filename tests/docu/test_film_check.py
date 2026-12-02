@@ -138,6 +138,15 @@ class FilmCheckTests(unittest.TestCase):
         self.assertEqual(filmqa.flashes(cuts, skip=[[4.9, 5.1]]), [], "a map's own cuts are skipped")
         self.assertEqual(filmqa.merge([1.0, 1.1, 3.0], 0.2, 0.1), [[1.0, 1.2], [3.0, 3.1]])
 
+    def test_timelapse_steps_are_not_flash_frames(self):
+        # The ep02 test render (2026-12-02): a tunnel hyperlapse jumps every 0.2 s, so scdet finds 4 short shots back to
+        # back; a lone short shot elsewhere is still a flash, and so is a pair.
+        cuts = [29.433, 29.5, 29.633, 29.833, 30.033, 41.0, 188.433, 188.8, 200.0, 200.2, 200.4, 210.0]
+        self.assertEqual(filmqa.flashes(cuts), [[188.433, 188.8], [200.0, 200.2], [200.2, 200.4]])
+        self.assertEqual(filmqa.steps(cuts), [[29.433, 30.033, 4]])
+        self.assertEqual(filmqa.steps(cuts, skip=[[29.0, 29.6]]), [], "a run cut short by a skipped span is a pair")
+        self.assertEqual(filmqa.flashes(cuts, skip=[[29.0, 29.6]])[:2], [[29.633, 29.833], [29.833, 30.033]])
+
     def test_black_bars(self):
         frame = np.full((540, 960), 100, np.uint8)
         frame[:12] = 0
