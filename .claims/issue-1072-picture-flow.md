@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1072
 Lease-Owner: Claude/issue-1072-picture-flow
-Lease-Heartbeat: 2026-12-02T17:22:05Z
-Tested-Base-SHA: d9797c5255127b42a7c13e1c8cec7e11f70a40f0
+Lease-Heartbeat: 2026-12-02T20:18:34Z
+Tested-Base-SHA: 080ed73a9cc453eb9745f9e0cae06c893bf4238c
 Conflict-Domains: docu-engine, mcp-docu, model-manifests
 Expected-Paths:
 - .claims/issue-1072-picture-flow.md

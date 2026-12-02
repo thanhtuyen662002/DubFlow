@@ -153,4 +153,4 @@ matcher (with the face scan) from the same script, timeline and scans. No narrat
 - The first plan after the update also reads every source once for faces, about 30 s per 10 minutes of footage,
   and downloads the 232 KB face model once.
 - The render's own blocking (7:28) is found, not fixed. Its cause is the software `h264_mf` fallback writing H.264
-  Constrained Baseline at 8 Mb/s; the encoder path is a separate change (#1075).
+  Constrained Baseline at 8 Mb/s; the encoder fix is a separate change (#1075, merged in #1076).
