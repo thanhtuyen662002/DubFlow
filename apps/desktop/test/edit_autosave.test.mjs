@@ -2256,7 +2256,8 @@ for (const action of ["close", "exit"]) {
   assert.match(view, /function leave\(leaving: EditTarget\): void \{\s*if \(session\) return;\s*quietlyLeft = null;/, "leaving ends a pending reopen");
   assert.match(view, /const exit = exits;\s*if \(!\(await close\(false, true\)\)\) return;\s*if \(exits !== exit\) return;[\s\S]{0,300}displayName: next\.displayName \},\s*\(\) => exits === exit\);\s*if \(!opened && exits === exit && !session && !opening\) leave\(from\);/,
     "the template's reopen, likewise, and it does not leave a second time");
-  assert.equal((view.match(/reopenSame\(/g) ?? []).length, 4, "the three documentary reloads use it");
+  assert.equal((view.match(/reopenSame\(/g) ?? []).length, 6,
+    "the documentary reloads use it: Che, cuts, the layer split, the layered draft it builds, and one an agent installed (ADR-0063)");
   assert.doesNotMatch(view, /reload: async/, "no reload of its own");
   // a refused close from a queue selection is not asked again on every render
   assert.match(view, /if \(stayedFor !== id\) void close\(false\)\.then\(\(left\) => \{ if \(!left && session\) stayedFor = id; \}\);/);

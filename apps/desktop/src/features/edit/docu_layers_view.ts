@@ -1,7 +1,9 @@
 /**
  * "Tách lớp để chỉnh" for a documentary in Chỉnh sửa (Issue #525): the film
  * is rendered again with a clean picture, then reopened with its number
- * cards, captions and music bed as layers of the draft.
+ * cards, captions and music bed as layers of the draft. A film the auto mix
+ * made is kept whole first, rendered as picture and voice only, and reopened
+ * on the layered draft built from it (ADR-0063, Issue #1074).
  */
 import { parseOpen, type OpenDocuRun } from "../docu/model.ts";
 import { burned, burnedWords, layersFrom, type Layers, type Split } from "./docu_layers.ts";
@@ -14,6 +16,10 @@ export type DocuLayersContext = {
   confirm: (options: { title: string; message: string; confirmLabel: string; cancelLabel: string }) => Promise<boolean>;
   /** Open the rendered film again and put the layers into its draft. */
   reload: (layers: Layers) => Promise<void>;
+  /** Write every change of the open draft to disk now; false when one is still missing there. */
+  flush: () => Promise<boolean>;
+  /** Open the rendered film again on the draft now on disk (the layered draft). */
+  reopen: () => Promise<void>;
 };
 
 export type DocuLayers = {
@@ -38,7 +44,9 @@ export function mountDocuLayers(invoke: Invoke, context: DocuLayersContext): Doc
   function render(): void {
     const value = burned(open);
     section.hidden = !value && !rendering;
-    if (value) text.textContent = `Phim đang in sẵn ${burnedWords(value)} nên chưa sửa riêng được. Tách thành lớp để sửa chữ số liệu, phụ đề và nhạc nền ngay trong Chỉnh sửa.`;
+    if (value) text.textContent = value.layered
+      ? `Phim đang in sẵn ${burnedWords(value)} nên chưa sửa riêng được. Tách thành lớp để sửa từng đoạn nhạc, tiếng động, chữ số liệu, phụ đề và mốc hồi, cảnh ngay trong Chỉnh sửa.`
+      : `Phim đang in sẵn ${burnedWords(value)} nên chưa sửa riêng được. Tách thành lớp để sửa chữ số liệu, phụ đề và nhạc nền ngay trong Chỉnh sửa.`;
     button.disabled = rendering;
     button.textContent = rendering ? "Đang dựng lại phim…" : "Tách lớp để chỉnh";
     cancel.hidden = !rendering;
@@ -74,6 +82,10 @@ export function mountDocuLayers(invoke: Invoke, context: DocuLayersContext): Doc
         timer = window.setTimeout(() => void follow(), 1500);
         return;
       }
+      if (status?.state === "COMPLETED" && split?.full) {
+        await layered(split.full);
+        return;
+      }
       rendering = false;
       if (status?.state === "COMPLETED" && split) {
         state.textContent = "Đã tách lớp.";
@@ -84,9 +96,10 @@ export function mountDocuLayers(invoke: Invoke, context: DocuLayersContext): Doc
         render();
         // The film was not replaced: give it back its cards, captions and music for later renders.
         if (split) {
-          const { graphics, captions, music, music_path } = split;
+          const { graphics, captions, music, music_path, sfx, full } = split;
           split = null;
-          await invoke("docu_render_options", { dir, graphics, captions, music, musicPath: music_path ?? null }).catch(() => undefined);
+          await invoke("docu_render_options", { dir, graphics, captions, music, musicPath: music_path ?? null, sfx: full ? sfx === true : null })
+            .catch(() => undefined);
         }
       }
     } catch (error) {
@@ -96,10 +109,38 @@ export function mountDocuLayers(invoke: Invoke, context: DocuLayersContext): Doc
     }
   }
 
+  /** The clean film is rendered: build and install the layered draft from the full render kept before, then reopen. */
+  async function layered(full: string): Promise<void> {
+    const mine = ticket;
+    state.textContent = "Đang dựng bản nháp nhiều lớp…";
+    try {
+      // the layered draft replaces the draft on disk (kept in Phiên bản): every change of the open draft goes there first
+      await context.flush();
+      const made = await invoke<{ audio?: number; texts?: number; markers?: number; subtitle_lines?: number }>("docu_edit_draft", { dir, full });
+      if (mine !== ticket) return;
+      rendering = false;
+      split = null;
+      state.textContent = "Đã tách lớp.";
+      context.note(`Đã tách ${made.audio ?? 0} âm thanh, ${made.texts ?? 0} chữ, ${made.subtitle_lines ?? 0} dòng phụ đề và ${made.markers ?? 0} mốc thành lớp riêng`);
+      await context.reopen();
+    } catch (error) {
+      if (mine !== ticket) return;
+      rendering = false;
+      split = null;
+      // The film is picture and voice now; the full one stays among the project's renders.
+      state.textContent = `Không dựng được bản nháp nhiều lớp: ${String(error).slice(0, 180)}`;
+      render();
+    }
+  }
+
   button.addEventListener("click", async () => {
     const value = burned(open);
     if (!value || rendering) return;
-    const ok = await context.confirm({
+    const ok = await context.confirm(value.layered ? {
+      title: "Tách lớp để chỉnh?",
+      message: `Phim tài liệu được giữ nguyên một bản đầy đủ, dựng lại chỉ với hình và giọng, rồi ${burnedWords(value)} được đặt lại thành lớp riêng (Âm thanh, Chữ, Phụ đề, mốc) trong một bản nháp mới, đúng mức âm lượng như bản tự trộn. Thường mất vài phút; bản nháp hiện tại (cả cắt ghép) được cất trong Phiên bản.`,
+      confirmLabel: "Tách lớp", cancelLabel: "Để sau",
+    } : {
       title: "Tách lớp để chỉnh?",
       message: `Phim tài liệu sẽ được dựng lại với hình sạch, rồi ${burnedWords(value)} được đặt lại thành lớp riêng (Chữ, Phụ đề, Âm thanh) trong bản nháp để sửa. Thường mất vài phút; cắt ghép đã làm vẫn được giữ.`,
       confirmLabel: "Tách lớp", cancelLabel: "Để sau",
