@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1074
 Lease-Owner: Claude/issue-1074-layered-edit-draft
-Lease-Heartbeat: 2026-12-02T17:52:18Z
-Tested-Base-SHA: d9797c5255127b42a7c13e1c8cec7e11f70a40f0
+Lease-Heartbeat: 2026-12-02T20:16:05Z
+Tested-Base-SHA: 080ed73a9cc453eb9745f9e0cae06c893bf4238c
 Conflict-Domains: docu-engine, mcp-docu, desktop-docu, desktop-editor
 Expected-Paths:
 - .claims/issue-1074-layered-edit-draft.md
