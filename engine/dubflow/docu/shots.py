@@ -128,7 +128,10 @@ def detect(video: Path, duration: float, cache: Path, *, ffmpeg: Path, run: Runn
     # metadata=print takes a file name; a relative one avoids escaping the drive colon in a filter.
     thumbs = work / "thumbs.gray"
     thumbs.unlink(missing_ok=True)
-    run([str(ffmpeg), "-hide_banner", "-nostats", "-nostdin", "-i", str(video), "-an", "-sn", "-dn", "-filter_complex",
+    # -reinit_filter 0: a source whose colour tags change mid-stream made FFmpeg rebuild the filters there, which emptied
+    # the metadata file (only the cuts after the last change were kept) and missed the cut at the change itself.
+    run([str(ffmpeg), "-hide_banner", "-nostats", "-nostdin", "-reinit_filter", "0", "-i", str(video), "-an", "-sn", "-dn",
+         "-filter_complex",
          f"[0:v]scale={ANALYSIS_WIDTH}:-2,split=2[cut][slow];"
          f"[cut]scdet=threshold={threshold},metadata=mode=print:key=lavfi.scd.time:file={log.name}[cuts];"
          f"[slow]fps={SLOW_FPS},scale={SLOW_W}:{SLOW_H}:flags=area,format=gray[thumbs]",

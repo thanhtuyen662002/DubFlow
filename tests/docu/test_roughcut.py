@@ -88,6 +88,41 @@ class FilterTests(unittest.TestCase):
             self.assertIn("Kênh A (Bilibili) – https://www.bilibili.com/video/BV1\\NNguồn B", card)
 
 
+    def test_bt601_sources_are_converted_to_bt709_and_tagged(self):
+        clean = roughcut.clean_filter(1920, 1080, [0.0, 0.0, 1.0], frames=9, ken_burns=True)
+        converted = roughcut.clean_filter(1920, 1080, [0.0, 0.0, 1.0], frames=9, ken_burns=True, matrix="bt601")
+        self.assertNotIn("color_matrix", clean)
+        self.assertEqual(converted, clean.replace("[0:v]", f"[0:v]{roughcut.TO_BT709},", 1))
+        framing = {"zoom": 1.14, "shift": 0.06, "letterbox": 0.0, "clear": False, "band": {"top": 0.8, "bottom": 0.95},
+                   "logos": [[0.043, 0.682, 0.152, 0.118]]}
+        framed = roughcut.video_filter(1920, 1080, framing, frames=9, ken_burns=False)
+        # Converted before the logo blur, the band cover and the framing: everything after it sees BT.709.
+        self.assertEqual(roughcut.video_filter(1920, 1080, framing, frames=9, ken_burns=False, matrix="bt601"),
+                         f"[0:v]{roughcut.TO_BT709}[bt709];" + framed.replace("[0:v]", "[bt709]", 1))
+        argv = roughcut.slice_argv(Path("ffmpeg"), Path("a.mp4"), 0.0, 9, converted, "libopenh264", Path("out.mp4"))
+        self.assertEqual(argv[argv.index("-colorspace"):argv.index("-colorspace") + 6], list(roughcut.BT709_TAGS))
+        # Footage already BT.709 or untagged keeps the argv it had.
+        self.assertNotIn("-colorspace", roughcut.slice_argv(Path("ffmpeg"), Path("a.mp4"), 0.0, 9, clean, "libopenh264", Path("out.mp4")))
+
+    def test_render_converts_only_the_bt601_source(self):
+        with TemporaryDirectory() as temp:
+            run, spec, _plan = _project(Path(temp))
+            graphs = {}
+
+            def runner(argv, cwd, cancelled):
+                if "-filter_complex" in argv:
+                    graphs[Path(argv[argv.index("-i") + 1]).name] = argv
+                Path(cwd, Path(argv[-1]).name).write_bytes(b"mp4")
+            matrices = {"a.mp4": "bt601", "b.mp4": "bt709"}
+            result = roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: roughcut.Display(1920, 1080, matrices[video.name]),
+                                  ffmpeg_runner=runner)
+            self.assertEqual(result["state"], "COMPLETED", result)
+            self.assertIn(roughcut.TO_BT709, graphs["a.mp4"][graphs["a.mp4"].index("-filter_complex") + 1])
+            self.assertIn("-colorspace", graphs["a.mp4"])
+            self.assertNotIn("color_matrix", graphs["b.mp4"][graphs["b.mp4"].index("-filter_complex") + 1])
+            self.assertNotIn("-colorspace", graphs["b.mp4"])
+
+
 class MatcherInterleaveTests(unittest.TestCase):
     def test_uncited_footage_alternates_sources(self):
         sources = [matcher.Source("src_01", 100.0, tuple(float(t) for t in range(4, 100, 4))),
@@ -300,6 +335,46 @@ class RunTests(unittest.TestCase):
             self.assertEqual((video["width"], video["height"]), (1920, 1080))
             self.assertEqual(int(video["nb_read_frames"]), 180)
             self.assertTrue(any(stream["codec_type"] == "audio" for stream in probe["streams"]))
+
+
+    @unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe not available")
+    def test_real_render_of_a_bt601_source_is_bt709(self):
+        names = subprocess.run([FFMPEG, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+        encoder = next((name for name in ("libx264", "libopenh264") if f" {name} " in names), None)
+        if encoder is None:
+            self.skipTest("needs an H.264 encoder that writes colour tags (libx264 or libopenh264)")
+        with TemporaryDirectory() as temp:
+            run, spec, _plan = _project(Path(temp))
+            # The same two colour fields in both sources: a.mp4 coded and tagged BT.601 like archival SD footage,
+            # b.mp4 BT.709. The film shows a.mp4 for 0-3 s, then b.mp4.
+            for name, matrix, space in (("a.mp4", "bt601", "smpte170m"), ("b.mp4", "bt709", "bt709")):
+                graph = (f"color=c=0xC83C28:s=320x360:r=25:d=8,format=rgb24[left];color=c=0x28A0C8:s=320x360:r=25:d=8,format=rgb24[right];"
+                         f"[left][right]hstack,scale=out_color_matrix={matrix}:out_range=tv,format=yuv420p,"
+                         f"setparams=colorspace={space}:color_primaries={space}:color_trc={space}[v]")
+                subprocess.run([FFMPEG, "-v", "error", "-y", "-filter_complex", graph, "-map", "[v]", "-c:v", encoder,
+                                "-colorspace", space, "-color_primaries", space, "-color_trc", space, str(Path(temp) / name)],
+                               check=True, capture_output=True)
+            self.assertEqual(roughcut.probe_display(Path(FFPROBE), Path(temp) / "a.mp4"), (640, 360, "bt601"))
+            self.assertEqual(roughcut.probe_display(Path(FFPROBE), Path(temp) / "b.mp4").matrix, "bt709")
+            result = roughcut.run(run, spec, ffmpeg=Path(FFMPEG), probe=lambda video: roughcut.probe_display(Path(FFPROBE), video),
+                                  encoders=(encoder,))
+            self.assertEqual(result["state"], "COMPLETED", result)
+            film = run / "documentary.mp4"
+            frames = json.loads(subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries", "frame=color_space",
+                                                "-of", "json", str(film)], capture_output=True, text=True, check=True).stdout)["frames"]
+            self.assertEqual(len(frames), 180)
+            self.assertEqual({frame.get("color_space") for frame in frames}, {"bt709"})
+
+            def fields(at: float) -> list[tuple[int, ...]]:
+                """The left and right colour fields at ``at`` s, read as BT.709 like a player that reads one matrix."""
+                raw = subprocess.run([FFMPEG, "-v", "error", "-ss", f"{at}", "-i", str(film), "-frames:v", "1", "-vf",
+                                      "scale=in_color_matrix=bt709:in_range=tv,format=rgb24", "-f", "rawvideo", "-"],
+                                     capture_output=True, check=True).stdout
+                return [tuple(raw[(540 * 1920 + x) * 3:(540 * 1920 + x) * 3 + 3]) for x in (480, 1440)]
+            # Through the same look, the BT.601 source shows the colours the BT.709 one does (unconverted it was 14+ off).
+            for archival, modern in zip(fields(1.5), fields(4.5)):
+                for a, b in zip(archival, modern):
+                    self.assertLessEqual(abs(a - b), 6, (fields(1.5), fields(4.5)))
 
 
 if __name__ == "__main__":
