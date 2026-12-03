@@ -16,7 +16,7 @@ import math
 from pathlib import Path
 import subprocess
 import traceback
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, NamedTuple, Sequence
 
 from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
@@ -50,11 +50,28 @@ UPSCALE_SHARPEN = "unsharp=5:5:0.5:5:5:0.0"
 # A scale factor above this counts as an upscale (rounding of even crop sizes stays below it).
 UPSCALE = 1.005
 END_CARD = 6.0
+# Colour matrix: the film is BT.709. A source tagged BT.601 (SD and archival footage: smpte170m, bt470bg) used to keep
+# its own matrix and tags, so the film changed matrix at its slices; players and YouTube read one matrix for the whole
+# film and showed those shots colour-shifted (Tập 3 at 4:26 and 7:23, 12 cuts of Tập 4). Its slices are converted to
+# BT.709 first and tagged so, in the frames and by the encoder. Untagged footage is left as it is: read as BT.709, as
+# players read HD video.
+BT601 = frozenset({"smpte170m", "bt470bg"})
+TO_BT709 = "scale=in_color_matrix=bt601:out_color_matrix=bt709,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+BT709_TAGS = ("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709")
 VIDEO = "documentary.mp4"
 CHAPTER_TITLES = {"HOOK": "The Hook", "PROBLEM": "The Problem", "ENGINEERING_SOLUTION": "The Engineering",
                   "CRITICAL_EVALUATION": "The Verdict"}
 
-Probe = Callable[[Path], tuple[int, int]]
+
+class Display(NamedTuple):
+    """A source's picture as FFmpeg's filters see it, and its colour matrix: "bt601" or "bt709"."""
+    width: int
+    height: int
+    matrix: str = "bt709"
+
+
+# (width, height) or a Display: a probe that gives no matrix reads the source as BT.709.
+Probe = Callable[[Path], tuple[int, int] | Display]
 
 
 @dataclass(frozen=True)
@@ -66,10 +83,11 @@ class Piece:
     long_shot: bool
 
 
-def probe_display(ffprobe: Path, video: Path) -> tuple[int, int]:
-    """The picture's size as FFmpeg's filters see it: phone videos tagged as rotated come out turned."""
+def probe_display(ffprobe: Path, video: Path) -> Display:
+    """The picture's size as FFmpeg's filters see it (phone videos tagged as rotated come out turned) and its colour
+    matrix: "bt601" when the stream is tagged smpte170m or bt470bg, else "bt709"."""
     result = subprocess.run([str(ffprobe), "-v", "error", "-select_streams", "v:0", "-show_entries",
-                             "stream=width,height:stream_side_data=rotation:stream_tags=rotate", "-of", "json", str(video)],
+                             "stream=width,height,color_space:stream_side_data=rotation:stream_tags=rotate", "-of", "json", str(video)],
                             stdin=subprocess.DEVNULL, capture_output=True, timeout=120, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         stream = json.loads(result.stdout)["streams"][0]
@@ -80,7 +98,7 @@ def probe_display(ffprobe: Path, video: Path) -> tuple[int, int]:
             width, height = height, width
         if result.returncode or width <= 0 or height <= 0:
             raise ValueError("probe failed")
-        return width, height
+        return Display(width, height, "bt601" if stream.get("color_space") in BT601 else "bt709")
     except (ValueError, KeyError, IndexError, TypeError) as error:
         raise DocuError(f"Không đọc được kích thước video {video.name}") from error
 
@@ -134,13 +152,19 @@ def _visible_box(framed: "safezone.Framing", logo: Sequence[float]) -> tuple[tup
 
 
 def video_filter(width: int, height: int, framing: dict[str, Any], *, frames: int, ken_burns: bool,
-                 zoom_push: float = KEN_BURNS_ZOOM, labels: str | None = None, reused: int = 0) -> str:
-    """``reused``: 0 for fresh footage; 1 or -1 for a repeat, framed with ``_alt_crop`` to that side."""
-    """One slice's picture: cover the caption band if framing cannot clear it, frame, fill 1080p, look, motion, bars."""
+                 zoom_push: float = KEN_BURNS_ZOOM, labels: str | None = None, reused: int = 0, matrix: str = "bt709") -> str:
+    """One slice's picture: cover the caption band if framing cannot clear it, frame, fill 1080p, look, motion, bars.
+
+    ``reused``: 0 for fresh footage; 1 or -1 for a repeat, framed with ``_alt_crop`` to that side. ``matrix``: the
+    source's colour matrix; a "bt601" source is converted to BT.709 before anything else (``TO_BT709``).
+    """
     steps: list[str] = []
     graph: list[str] = []
     band = framing.get("band")
     label = "0:v"
+    if matrix == "bt601":
+        graph.append(f"[0:v]{TO_BT709}[bt709]")
+        label = "bt709"
     # Another channel's logo or watermark: blurred where it sits (the bundled LGPL FFmpeg has no delogo). The blur
     # grows with the box, so bold white text like "太空记" cannot be read through it, and it fades out over a margin
     # round the box instead of ending on a hard edge (#556).
@@ -238,14 +262,16 @@ def video_filter(width: int, height: int, framing: dict[str, Any], *, frames: in
 
 
 def clean_filter(width: int, height: int, crop: Sequence[float], *, frames: int, ken_burns: bool,
-                 zoom_push: float = KEN_BURNS_ZOOM, labels: str | None = None) -> str:
+                 zoom_push: float = KEN_BURNS_ZOOM, labels: str | None = None, matrix: str = "bt709") -> str:
     """One slice in the clean framing (ADR-0062): its own crop window of the source filling 1080p, never a cover,
-    a blur or a bar. ``crop`` is ``[x, y, size]`` of the source's 16:9 frame (``clean.crop_pixels``)."""
+    a blur or a bar. ``crop`` is ``[x, y, size]`` of the source's 16:9 frame (``clean.crop_pixels``); a "bt601"
+    ``matrix`` is converted to BT.709 first (``TO_BT709``)."""
     crop_w, crop_h, x, y = clean.crop_pixels(width, height, crop)
     sharpen = f",{UPSCALE_SHARPEN}" if max(WIDTH / crop_w, HEIGHT / crop_h) > UPSCALE else ""
-    steps = [f"crop={crop_w}:{crop_h}:{x}:{y}",
-             f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:{SCALE_FLAGS},crop={WIDTH}:{HEIGHT}{sharpen},setsar=1",
-             LOOK]
+    steps = [TO_BT709] if matrix == "bt601" else []
+    steps += [f"crop={crop_w}:{crop_h}:{x}:{y}",
+              f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:{SCALE_FLAGS},crop={WIDTH}:{HEIGHT}{sharpen},setsar=1",
+              LOOK]
     if ken_burns and zoom_push > 0:
         steps.append(f"fps={FPS},scale={WIDTH * 2}:{HEIGHT * 2},zoompan=z='1+{zoom_push:g}*on/{max(1, frames - 1)}':d=1"
                      f":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':s={WIDTH}x{HEIGHT}:fps={FPS}")
@@ -256,9 +282,11 @@ def clean_filter(width: int, height: int, crop: Sequence[float], *, frames: int,
 
 
 def slice_argv(ffmpeg: Path, video: Path, start: float, frames: int, graph: str, encoder: str, output: Path) -> list[str]:
+    """One slice's encode. A graph that converts to BT.709 (``TO_BT709``) has the encoder tag the stream BT.709 too."""
+    tags = BT709_TAGS if TO_BT709 in graph else ()
     return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", *h264.decode_args(encoder), "-ss", f"{start:.6f}", "-i", str(video),
             "-filter_complex", graph, "-map", "[video]", "-an", "-frames:v", str(frames),
-            *h264.film_args(encoder), *resources.ffmpeg_thread_args(), "-r", str(FPS), "-video_track_timescale", "15360",
+            *h264.film_args(encoder), *tags, *resources.ffmpeg_thread_args(), "-r", str(FPS), "-video_track_timescale", "15360",
             "-movflags", "+faststart", "-f", "mp4", str(output)]
 
 
@@ -602,6 +630,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 raise DocuError(f"Không tìm thấy video của {source_id}")
             if source_id not in sizes:
                 sizes[source_id] = probe(video)
+            width, height, *rest = sizes[source_id]
+            matrix = rest[0] if rest else "bt709"
             start = float(piece["start"])
             shot_start = max(cut for cut in cuts[source_id] if cut <= start + 1e-3)
             later = [cut for cut in cuts[source_id] if cut > start + 1e-3]
@@ -621,12 +651,12 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 # The clean framing never covers: a slice without its own window shows the whole 16:9 frame.
                 crop = [0.0, 0.0, 1.0]
             if crop is not None:
-                graph = clean_filter(*sizes[source_id], crop, frames=count, ken_burns=moving, zoom_push=push, labels=ass)
+                graph = clean_filter(width, height, crop, frames=count, ken_burns=moving, zoom_push=push, labels=ass, matrix=matrix)
             else:
                 # A cut with its own cover (#630) is framed with it; the others with their source's.
                 framing = cover_framing(framings.get(source_id, {}), piece.get("cover"), preset)
-                graph = video_filter(*sizes[source_id], framing, frames=count, ken_burns=moving, zoom_push=push, labels=ass,
-                                     reused=(1 if index % 2 else -1) if piece.get("reused") else 0)
+                graph = video_filter(width, height, framing, frames=count, ken_burns=moving, zoom_push=push, labels=ass,
+                                     reused=(1 if index % 2 else -1) if piece.get("reused") else 0, matrix=matrix)
             # Seeking on the film's frame grid (ADR-0062): every source frame of a joint shows once.
             start = seek_time(start, float(piece["at"]))
             stat = video.stat()

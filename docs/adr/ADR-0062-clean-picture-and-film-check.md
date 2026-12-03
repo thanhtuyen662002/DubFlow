@@ -55,6 +55,9 @@ That work also showed gaps in DubFlow itself:
        picture moving), `physical`, `unsure`, or `intended` (the film's own cards, labels and credits);
      - black bars.
    - The map and data slides are skipped, and so is the end card.
+   - The cuts come from FFmpeg's log, with one filter chain over a change of colour tags (`-reinit_filter 0`, #1084). Up to
+     1.2.13 they came from a `metadata` file, which FFmpeg emptied whenever it rebuilt the filters at such a change: on
+     Tập 3, whose BT.601 slices changed the tags, the check saw 26 of 130 cuts.
    - Results and contact sheets go to `<run>/qa/<film>/` (`check.json`).
 5. **Smaller fixes found on the way.**
    - Slices seek on the 30 fps frame grid (`roughcut.seek_time`), so a joint never repeats or drops a frame. The roughcut

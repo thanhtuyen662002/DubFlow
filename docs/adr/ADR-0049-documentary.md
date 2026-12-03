@@ -161,6 +161,10 @@ the bundled ffprobe.
 - **Shots.** `shots.py` cuts each source into shots with the bundled FFmpeg's `scdet` filter (threshold 10, frames scaled to 320 px wide, about 30× real time), so OpenCV is not needed.
   - Cuts closer than 0.4 s are one transition.
   - Results are cached in `sources/<id>/shots.json`, keyed by the file's size, modification time and the threshold.
+  - Since #1084 the scan keeps one filter chain over a change of colour tags (`-reinit_filter 0`). FFmpeg rebuilt the filters at
+    such a change, which emptied the cut file: only the cuts after the last change were kept, and the cut at the change was
+    missed. The recipe is unchanged, so cached `shots.json` files stay (YouTube and Bilibili re-encode an upload with one set
+    of tags); delete a source's `shots.json` to scan it again.
 - **Safe zone.** `safezone.py` reuses the dubbing pipeline's PP-OCRv4 caption scan, with the source's speech times. Only captions count: fixed text such as logos and channel names is never targeted.
   - Captions on screen for at least 25 % of the speech give the source a caption band.
   - The framing is the smallest zoom (at most 114 %) and upward shift that clears that band, on top of the project's uniform `cinematic_framing_preset` (letterbox 2.35:1 or 108 % overscan).
@@ -193,6 +197,16 @@ The rough cut is rendered by the engine, like "Tổng hợp" and "Bán hàng", s
     5. on slices from shots of 6 s or more, a 4 % Ken Burns push with `zoompan` on a 2× upscale;
     6. the letterbox bars.
   - **Rotation:** sizes come from a probe that honours rotation tags.
+  - **Colour matrix (#1084):** the film is BT.709.
+    - A source tagged BT.601 (`smpte170m`, `bt470bg`: SD and archival footage) is converted to BT.709 before anything else
+      (`scale` from bt601 to bt709) and tagged BT.709, in the frames (`setparams`) and by the encoder.
+    - Up to 1.2.13 such slices kept their own matrix, so the film changed matrix at them. Players and YouTube read one
+      matrix for the whole film and showed them colour-shifted, about 14 levels on a saturated red (Tập 3 at 4:26 and 7:23,
+      12 cuts of Tập 4).
+    - Untagged footage is left as it is and read as BT.709, as players read HD video. Only the slices of BT.601 sources
+      render again (their filter graph changed); the others keep their receipts.
+    - Not changed: the generated pictures (map, data slides) are drawn in RGB and still converted with FFmpeg's default
+      BT.601 matrix, untagged.
   - **Encoding:** H.264 on the best encoder that works on the machine, the CPU encoders as fallback (`media/README.md`).
     - Since #1075 (1.2.13) every slice is encoded at the film's quality (`encoders.film_args`): High profile, about 20 Mb/s (Quick Sync ICQ 16, NVENC CQ 18, 20 Mb/s on the others).
     - The slice encode is the film's only lossy video step: the join, the mux and the upload package's `00_video.mp4` copy the picture.
