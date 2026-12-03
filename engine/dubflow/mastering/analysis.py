@@ -123,7 +123,7 @@ def probe(ffprobe: Path, video: Path) -> StreamInfo:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         result = subprocess.run([str(ffprobe), "-v", "error", "-show_entries",
-                                 "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,duration"
+                                 "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration"
                                  ":stream_tags=DURATION:stream_side_data=rotation:stream_disposition=attached_pic",
                                  "-of", "json", str(video)], capture_output=True, timeout=60, creationflags=flags)
     except subprocess.TimeoutExpired as error:
@@ -150,9 +150,7 @@ def probe(ffprobe: Path, video: Path) -> StreamInfo:
     try:
         duration_ms = round(float(value["format"]["duration"]) * 1000)
         width, height = int(picture["width"]), int(picture["height"])
-        # a variable-rate source reports an unreduced average (rc7 real set: 10294000/343133 ≈ 30): keep it a frame rate
-        rate = Fraction(picture.get("avg_frame_rate") or "0/1").limit_denominator(1001)
-    except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+    except (KeyError, TypeError, ValueError) as error:
         raise AnalysisError(f"{video.name} không ghi thời lượng: file có thể bị hỏng hoặc chưa tải xong") from error
     rotation = next((int(side.get("rotation", 0)) for side in picture.get("side_data_list", []) if "rotation" in side), 0)
     if rotation % 180:
@@ -161,7 +159,29 @@ def probe(ffprobe: Path, video: Path) -> StreamInfo:
         raise AnalysisError(f"{video.name} không ghi thời lượng: file có thể bị hỏng hoặc chưa tải xong")
     picture_ms = _stream_ms(picture)
     _check_tail(ffprobe, video, duration_ms, flags)
-    return StreamInfo(duration_ms, width, height, rate, has_audio, picture_ms)
+    return StreamInfo(duration_ms, width, height, _frame_rate(picture), has_audio, picture_ms)
+
+
+MAX_BASE_RATE = 240  # a stream's base rate above this is its time base (90000 in a joined .ts), not a frame rate
+
+
+def _frame_rate(picture: dict[str, Any]) -> Fraction:
+    """The picture's average frame rate; when ffprobe could not measure it, its base rate if that is a frame rate; else 0
+    (unknown: compilation then plans at 30 fps).
+
+    A variable-rate source reports an unreduced average (rc7 real set: 10294000/343133 ≈ 30): it is kept a frame rate.
+    An average ffprobe could not measure is ``0/0`` (a ``.ts`` joined from two halves, #1092); it raised and the source
+    was refused as having no duration."""
+    def read(key: str) -> Fraction:
+        try:
+            return Fraction(str(picture.get(key) or "0/1")).limit_denominator(1001)
+        except (ValueError, ZeroDivisionError):
+            return Fraction(0)
+    average = read("avg_frame_rate")
+    if average > 0:
+        return average
+    base = read("r_frame_rate")
+    return base if 0 < base <= MAX_BASE_RATE else Fraction(0)
 
 
 TAIL_MS = 1500  # how far before its end a source must still hold a frame
