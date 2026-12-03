@@ -1,6 +1,7 @@
 """Scene analysis (ADR-0052 §6): shots, motion and silences in one FFmpeg pass, cached."""
 from __future__ import annotations
 
+from fractions import Fraction
 import json
 from pathlib import Path
 import shutil
@@ -10,6 +11,7 @@ import unittest
 
 from engine.dubflow.docu import shots as docu_shots
 from engine.dubflow.mastering import analysis as a
+from engine.dubflow.product.job import run_ffmpeg
 
 import os
 
@@ -19,10 +21,17 @@ FFPROBE = os.environ.get("DUBFLOW_TEST_FFPROBE") or shutil.which("ffprobe")
 
 
 def runner(calls: list):
+    """Records each call and runs it with the workflow's runner, which leaves FFmpeg's log in the folder."""
     def run(argv: list[str], cwd: Path, cancelled) -> None:
         calls.append(argv)
-        subprocess.run(argv, cwd=cwd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        run_ffmpeg(argv, cwd, cancelled)
     return run
+
+
+def tagging_h264(ffmpeg: str) -> str | None:
+    """An H.264 encoder that writes the colour tags into the stream (so they can change mid-stream), if FFmpeg has one."""
+    names = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    return next((name for name in ("libx264", "libopenh264") if f" {name} " in names), None)
 
 
 def thumbs(levels: list[int]) -> bytes:
@@ -64,11 +73,20 @@ class PureTests(unittest.TestCase):
                 a.Analysis.from_dict(broken)
 
     def test_the_pass_reads_audio_only_when_there_is_audio(self):
-        names = dict(cut_log="c.txt", thumbs="t.gray", silence_log="s.txt")
+        names = dict(cut_log="c.txt", thumbs="t.gray")
         self.assertNotIn("0:a:0", a.argv(Path("ffmpeg"), Path("v.mp4"), has_audio=False, **names))
         with_audio = a.argv(Path("ffmpeg"), Path("v.mp4"), has_audio=True, **names)
         self.assertIn("0:a:0", with_audio)
         self.assertEqual(with_audio.count("-i"), 1)  # one decode for all three
+
+    def test_only_the_video_filters_are_kept_over_a_mid_stream_change(self):
+        command = a.argv(Path("ffmpeg"), Path("v.mp4"), has_audio=True, cut_log="c.txt", thumbs="t.gray")
+        at = command.index("-i")
+        self.assertEqual(command[at - 2:at], ["-reinit_filter:v", "0"])  # audio: rebuilt, or the pass fails
+        self.assertNotIn("-reinit_filter", command)
+        self.assertIn("file=c.txt", command[command.index("-filter_complex") + 1])
+        audio = command[command.index("-af") + 1]
+        self.assertTrue(audio.endswith("ametadata=mode=print"), audio)  # to the log: a rebuilt ametadata empties its file
 
 
 @unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe not available")
@@ -125,6 +143,40 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(result.silences_ms, ())
             self.assertEqual(result.shots[0].start_ms, 0)
             self.assertEqual(result.shots[-1].end_ms, info.duration_ms)
+
+    def test_cuts_and_silences_survive_a_mid_stream_change_of_colour_tags_and_audio_format(self):
+        # #1088: three 1 s shots tagged BT.709 over 48 kHz stereo, then three tagged BT.601 over 44.1 kHz mono, joined
+        # without re-encoding. FFmpeg rebuilt the filters at 3 s, which emptied both files: cuts [4, 5], one silence.
+        encoder = tagging_h264(FFMPEG)
+        if not encoder:
+            self.skipTest("needs an H.264 encoder that writes colour tags (libx264 or libopenh264)")
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            halves = (("a.ts", "bt709", 48000, "stereo", ("testsrc2", "mandelbrot", "color=c=red")),
+                      ("b.ts", "smpte170m", 44100, "mono", ("color=c=blue", "testsrc", "color=c=green")))
+            for name, space, rate, layout, pictures in halves:
+                inputs = [arg for picture in pictures for arg in ("-f", "lavfi", "-i", f"{picture}:s=320x180:r=30" if "=" in picture
+                                                                  else f"{picture}=s=320x180:r=30")]
+                graph = ";".join(f"[{i}:v]trim=duration=1,setpts=PTS-STARTPTS[v{i}]" for i in range(3))
+                graph += (f";[v0][v1][v2]concat=n=3:v=1:a=0,format=yuv420p,setparams=colorspace={space}:color_primaries={space}"
+                          f":color_trc={space}[v];sine=f=440:r={rate}:d=1.2,aformat=channel_layouts={layout}[t1];"
+                          f"anullsrc=r={rate}:cl={layout}:d=1[q];sine=f=440:r={rate}:d=0.8,aformat=channel_layouts={layout}[t2];"
+                          f"[t1][q][t2]concat=n=3:v=0:a=1[au]")
+                subprocess.run([FFMPEG, "-v", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[v]", "-map", "[au]",
+                                "-c:v", encoder, "-colorspace", space, "-color_primaries", space, "-color_trc", space,
+                                "-c:a", "aac", "-f", "mpegts", str(root / name)], check=True, timeout=120)
+            (root / "halves.txt").write_text("file 'a.ts'\nfile 'b.ts'\n", encoding="utf-8")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "halves.txt", "-c", "copy",
+                            "-f", "mpegts", "film.ts"], cwd=root, check=True, timeout=120)
+            video = root / "film.ts"
+            info = a.StreamInfo(6000, 320, 180, Fraction(30), True)
+            result = a.analyse(video, info, root / "a" / "film.json", ffmpeg=Path(FFMPEG), run=runner([]))
+            for cut in (1000, 2000, 3000, 4000, 5000):
+                self.assertTrue(any(abs(found - cut) < 100 for found in result.cuts_ms), f"no cut at {cut} ms in {result.cuts_ms}")
+            for silence in ((1200, 2200), (4200, 5200)):
+                self.assertTrue(any(abs(start - silence[0]) < 150 and abs(end - silence[1]) < 150 for start, end in result.silences_ms),
+                                f"no silence at {silence} in {result.silences_ms}")
+            self.assertEqual(sorted(p.name for p in (root / "a").iterdir()), ["film.json"])  # the log is removed too
 
     def test_a_clip_with_no_cut_at_all_is_one_shot(self):
         # scdet with sc_pass=1 passed no frame on and FFmpeg 9 failed the pass ("Could not open encoder before EOF"),
