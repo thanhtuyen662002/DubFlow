@@ -32,7 +32,7 @@ class ContinuityTests(unittest.TestCase):
         report = continuity.analyse(_plan(("src_a", 0.5, 4.0), ("src_b", 1.0, 4.0), ("src_a", 11.0, 14.0),
                                           ("src_a", 14.0, 17.0), ("src_b", 6.0, 9.0)), CUTS)
         self.assertEqual(report["summary"], {"slices": 5, "splits": 0, "jump_cuts": 0, "short": 0, "repeats": 0, "reused": 0,
-                                             "smooth": True})
+                                             "crossed": 0, "smooth": True})
 
     def test_a_shot_left_and_shown_again_is_a_split(self):
         # Oscar, 2026-12-03: one shot of a source cut apart by another shot breaks the flow.

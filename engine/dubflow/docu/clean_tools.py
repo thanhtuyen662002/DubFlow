@@ -17,10 +17,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import traceback
 from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
-from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
+from engine.dubflow.product.job import Cancelled, probe_duration_ms, run_ffmpeg
 from . import clean, filmqa, look, overlays, roughcut, sheets, shots, textcheck, visual
 from .project import DocuError, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
@@ -69,6 +70,8 @@ def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[
     duration = _duration(run, source.id)
     cuts = shots.detect(source.video, duration, context_path(run, source.id).with_name("shots.json"), ffmpeg=ffmpeg,
                         run=run_ffmpeg, cancelled=cancelled)
+    # The same cuts as plan_visuals: scdet's plus the one-take scan's, when a plan has scanned the source (issue #1083).
+    cuts = visual.with_takes(cuts, visual.load_take_scan(run, source.id), duration)
     blocked = visual.load_blocks(run).get(source.id, [])
     windows, size = visual.clean_source(run, source.id, source.video, duration, list(cuts), ffmpeg=ffmpeg, scanner=scanner,
                                         identity=identity, blocked=blocked, cancelled=cancelled)
@@ -183,6 +186,17 @@ def _cuts(run: Path, plan: dict[str, Any]) -> dict[str, list[float]]:
             and isinstance(source.get("id"), str)}
 
 
+def _takes(run: Path, plan: dict[str, Any], taker: visual.Taker | None, cancelled: Callable[[], bool]):
+    """Each planned source's cuts with the one-take scan's, its picture changes and the shots showing one view."""
+    try:
+        return visual.source_takes(run, plan, taker, cancelled)
+    except Cancelled:
+        raise
+    except Exception:  # a broken scan never stops the film check: continuity falls back to scdet's cuts
+        traceback.print_exc()
+        return _cuts(run, plan), {}, {}
+
+
 def _skip(run: Path, film: Path, duration: float) -> list[list[float]]:
     """Where the film shows a generated picture (map, data slide), and its end card."""
     plan = _render_plan(run, film)
@@ -195,7 +209,8 @@ def _skip(run: Path, film: Path, duration: float) -> list[list[float]]:
 
 
 def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any = None, ffmpeg: Path, ffprobe: Path,
-               readers: textcheck.Readers, cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+               readers: textcheck.Readers, cancelled: Callable[[], bool] = lambda: False,
+               taker: visual.Taker | None = None) -> dict[str, Any]:
     film = _film(run, render)
     chosen = tuple(checks) if checks else filmqa.CHECKS
     if any(item not in filmqa.CHECKS for item in chosen):
@@ -203,9 +218,13 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
     duration = probe_duration_ms(ffprobe, film) / 1000
     out = run / QA / (film.stem if film.parent.name == RENDERS else "documentary")
     plan = _render_plan(run, film)
+    if "continuity" in chosen and plan:
+        cuts, breaks, views = _takes(run, plan, taker, cancelled)
+    else:
+        cuts, breaks, views = _cuts(run, plan), {}, {}
     result = filmqa.check(film, ffmpeg=ffmpeg, duration=duration, readers=readers, out=out, skip=_skip(run, film, duration),
                           checks=chosen, every=float(every or filmqa.READ_EVERY), intended=_intended(run), cancelled=cancelled,
-                          plan=plan or None, cuts=_cuts(run, plan))
+                          plan=plan or None, cuts=cuts, breaks=breaks, views=views)
     flow = result.get("continuity") or {}
     flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")]}
                for item in result.get("reads", [])]
@@ -216,14 +235,16 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
             "text_intervals": (result.get("text") or {}).get("intervals", [])[:60], "skipped": result["skipped"],
             "blur": (result.get("blur") or {}).get("intervals", [])[:60],
             "soft_slices": (result.get("blur") or {}).get("slices", [])[:60],
-            "continuity": {key: flow.get(key, [])[:60] for key in ("splits", "jump_cuts", "short", "repeats")} if flow else {},
+            "continuity": {key: flow.get(key, [])[:60] for key in ("splits", "jump_cuts", "short", "repeats", "crossed")}
+                          if flow else {},
             "report": str(out / "check.json"), "sheets": result["sheets"],
             "note": ("overlay: chữ in đè (phụ đề, credit, watermark) phải bỏ; unsure: xem ảnh; physical: chữ trên vật thật "
                      "(biển hiệu, tên tàu) thường giữ được. flashes: khung chớp ở chỗ nối, phải sửa; steps: chuỗi cảnh nhảy đều nhịp "
                      "(timelapse, hyperlapse của nguồn), không tính là lỗi, chỉ xem ảnh nếu nguồn không phải timelapse. "
                      "blur: blocky là khối nén 8 px do bản dựng (dựng lại lát đó), soft là khung/lát nhòe hơn chuẩn của "
-                     "lát/phim (đổi cảnh). continuity: splits (A/B/A một cú máy), jump_cuts (nhảy trong một cú máy), short "
-                     "(lát quá ngắn), repeats (cú máy chiếu lại) — lập lại kế hoạch hoặc thêm nguồn. "
+                     "lát/phim (đổi cảnh). continuity: splits (A/B/A một cú máy, hoặc hai cú máy cùng một góc nhìn), "
+                     "jump_cuts (nhảy trong một cú máy), short (lát quá ngắn), repeats (cú máy chiếu lại), crossed (lát có "
+                     "điểm cắt, chuyển cảnh mờ dần, tối/trắng dần bên trong) — lập lại kế hoạch hoặc thêm nguồn. "
                      "Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại")}
 
 

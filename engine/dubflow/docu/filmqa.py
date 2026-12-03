@@ -21,8 +21,9 @@ Six checks, each returning time intervals of the film (seconds) and a contact sh
   2.0 against 1.0–1.6 elsewhere), ``soft`` when it lost most of its slice's detail and sharpness (an encoder starving,
   a focus pull), and a whole slice is ``soft`` when it is much less sharp than the film's own norm (an upscaled or
   out-of-focus source). Each slice of the plan is one judged stretch; without a plan the film is;
-* **continuity** (ADR-0064): from the plan the film was rendered from, A/B/A splits of one source shot, jump cuts
-  inside one shot, slices too short to read and shots shown again (``continuity``).
+* **continuity** (ADR-0064, ADR-0065): from the plan the film was rendered from, A/B/A splits of one source shot (or
+  of two shots showing the same view), jump cuts inside one shot, slices too short to read, shots shown again, and
+  slices that show a cut, a dissolve, a fade or flat frames inside them (``continuity``, ``takes``).
 
 Spans where the film shows a generated picture (the satellite map, data slides) and, on a render with graphics on,
 the number cards and lower thirds, are skipped: their text is meant to be there.
@@ -441,10 +442,13 @@ def blur(ffmpeg: Path, film: Path, spans: Sequence[Sequence[float]] = (), skip: 
 def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None, out: Path,
           skip: Sequence[Sequence[float]] = (), checks: Sequence[str] = CHECKS, every: float = READ_EVERY,
           intended: Sequence[str] = (), cancelled: Callable[[], bool] = lambda: False,
-          plan: dict[str, Any] | None = None, cuts: dict[str, Sequence[float]] | None = None) -> dict[str, Any]:
+          plan: dict[str, Any] | None = None, cuts: dict[str, Sequence[float]] | None = None,
+          breaks: dict[str, Sequence[Sequence[Any]]] | None = None,
+          views: dict[tuple[str, int], Sequence[tuple[str, int]]] | None = None) -> dict[str, Any]:
     """Run the chosen checks on ``film``; writes ``out/check.json`` and the contact sheets into ``out``. ``intended``:
     the film's own words (cards, lower thirds, labels, credits), read but not flagged. ``plan`` (the plan the film was
-    rendered from) and ``cuts`` (each source's shot cuts) feed the blur check's slices and the continuity check."""
+    rendered from), ``cuts`` (each source's shot cuts), ``breaks`` (each source's one-take spans) and ``views`` (shots
+    showing the same view) feed the blur check's slices and the continuity check."""
     intended = [plain for plain in (_plain(text) for text in intended) if len(plain) >= 2]
     out.mkdir(parents=True, exist_ok=True)
     result: dict[str, Any] = {"film": str(film), "duration": round(duration, 3), "skipped": [list(span) for span in skip]}
@@ -495,7 +499,7 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
                           f"{item['sharpness']:.3f} < film {item['film_sharpness']:.3f}") for item in found["slices"])],
             out, "blur")
     if "continuity" in checks and plan is not None:
-        report = continuity.analyse(plan, cuts or {})
+        report = continuity.analyse(plan, cuts or {}, breaks=breaks, views=views)
         result["continuity"] = report
         made["continuity"] = sheets.build(ffmpeg, film, [sheets.Item(t + 0.2, f"{t:.2f}s {label}")
                                                          for t, label in continuity.problem_times(report)], out, "continuity")
@@ -510,11 +514,11 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
                          "soft": sum(1 for item in (result.get("blur") or {}).get("intervals", []) if item["kind"] == "soft"),
                          "soft_slices": len((result.get("blur") or {}).get("slices", [])),
                          **{key: (result.get("continuity") or {}).get("summary", {}).get(key, 0)
-                            for key in ("splits", "jump_cuts", "short", "repeats")}}
+                            for key in ("splits", "jump_cuts", "short", "repeats", "crossed")}}
     summary = result["summary"]
     summary["clean"] = not (result.get("flashes") or overlay or unsure or result.get("bars") or summary["blocky"]
                             or summary["soft"] or summary["soft_slices"] or summary["splits"] or summary["jump_cuts"]
-                            or summary["short"] or summary["repeats"])
+                            or summary["short"] or summary["repeats"] or summary["crossed"])
     result["sheets"] = made
     (out / "check.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     return result

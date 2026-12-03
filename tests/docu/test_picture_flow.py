@@ -189,7 +189,8 @@ class PlanWiringTests(unittest.TestCase):
             by_id = {source["id"]: source for source in plan["sources"]}
             self.assertEqual(by_id["src_02"]["people"], [[0.0, 3.0]])
             self.assertGreater(by_id["src_01"]["look"]["soft_windows"], 0, by_id["src_01"]["look"])
-            self.assertEqual(set(plan["flow"]), {"slices", "splits", "jump_cuts", "short", "repeats", "reused", "smooth"})
+            self.assertEqual(set(plan["flow"]), {"slices", "splits", "jump_cuts", "short", "repeats", "reused", "crossed",
+                                                 "smooth"})
             self.assertTrue(plan["rules"]["one_use_per_shot"])
             cleared = visual.set_subject(run, "src_02", clear=True)
             self.assertEqual(cleared["subject"], {})
@@ -208,6 +209,49 @@ class PlanWiringTests(unittest.TestCase):
             done = visual.run(run, spec, ffmpeg=Path("ffmpeg"), scanner=None, ocr_identity=None, ffmpeg_runner=runner,
                               looker=broken)
             self.assertEqual(done["state"], "COMPLETED", done)
+
+    def test_the_one_take_scan_reaches_the_plan(self):
+        # Issue #1083: a dissolve the take scan found inside scdet's shot is a cut, and no slice shows it.
+        with TemporaryDirectory() as temp:
+            run, _checked = self._project(Path(temp))
+            calls = []
+
+            def taker(video, duration, cache, cancelled):
+                calls.append(cache.name)
+                return {"spans": [[6.0, 6.6, "dissolve"]], "frames": int(duration * 30)}
+
+            def runner(argv, cwd, cancelled):
+                (cwd / "scdet.txt").write_text("lavfi.scd.time=13\n", encoding="utf-8")
+            spec = load_spec(spec_path(run))
+            done = visual.run(run, spec, ffmpeg=Path("ffmpeg"), scanner=None, ocr_identity=None, ffmpeg_runner=runner,
+                              taker=taker)
+            self.assertEqual(done["state"], "COMPLETED", done)
+            self.assertEqual(calls, [visual.TAKE_SCAN, visual.TAKE_SCAN])
+            plan = json.loads((run / visual.PLAN).read_text(encoding="utf-8"))
+            self.assertTrue(plan["rules"]["one_take"])
+            by_id = {source["id"]: source for source in plan["sources"]}
+            self.assertEqual(by_id["src_01"]["takes"], {"spans": 1, "seconds": 0.6, "dissolve": 1})
+            for scene in plan["scenes"]:
+                for piece in scene["slices"]:
+                    if not piece.get("kind"):
+                        self.assertFalse(piece["start"] < 6.6 and piece["end"] > 6.0, piece)
+            self.assertEqual(plan["flow"]["crossed"], 0)
+
+    def test_a_failed_take_scan_never_stops_the_plan(self):
+        with TemporaryDirectory() as temp:
+            run, _checked = self._project(Path(temp))
+
+            def broken(video, duration, cache, cancelled):
+                raise OSError("no ffmpeg")
+
+            def runner(argv, cwd, cancelled):
+                (cwd / "scdet.txt").write_text("lavfi.scd.time=4\n", encoding="utf-8")
+            spec = load_spec(spec_path(run))
+            done = visual.run(run, spec, ffmpeg=Path("ffmpeg"), scanner=None, ocr_identity=None, ffmpeg_runner=runner,
+                              taker=broken)
+            self.assertEqual(done["state"], "COMPLETED", done)
+            plan = json.loads((run / visual.PLAN).read_text(encoding="utf-8"))
+            self.assertNotIn("takes", plan["sources"][0])
 
     def test_the_pool_warning_counts_what_ran_short(self):
         tiny = [matcher.Source("src_01", 300.0, ()), matcher.Source("src_02", 300.0, ())]

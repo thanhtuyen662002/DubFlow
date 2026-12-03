@@ -39,7 +39,7 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "Clean picture (no burned-in text, no blur covers): framing clean crops every slice to its own text-free window "
                 "(zoom up to 1.3x, 1.5x on 4K); find_clean_windows shows a source's windows, check_clean_window reads what a crop "
                 "shows at source resolution, verify_clean_plan reads every slice and re-plans around text, add_sources grows the "
-                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
+                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots, slices showing a cut, dissolve or fade inside them) before anyone sees it. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
                 "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
                 "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
                 "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link). "
@@ -136,7 +136,8 @@ TOOLS = [
     _tool("plan_visuals", "Cut the sources into B-roll slices for every scene (shots, burned-in captions, logos), like the page's "
           "Lập kế hoạch hình ảnh: each slice inside one camera shot (1.8-6.5 s), logos cropped away where possible, heavily "
           "watermarked sources last, plus a satellite fly-in at the script's coordinates and up to 4 data slides. Smooth and "
-          "subject-true: every camera shot is shown once (never A/B/A, never a jump inside one shot), footage of another "
+          "subject-true: every camera shot is shown once (never A/B/A, never a jump inside one shot; a dissolve, a fade, a "
+          "flat frame or a faint cut inside a source shot is a cut too, and two shots of one view count as one shot), footage of another "
           "named subject only in the scenes that name it (a scene citing it without naming it loses that citation), presenter "
           "stretches only where a scene asks for a person, soft/upscaled/blocky stretches after sharp ones (measured from the "
           "pixels, cached; a minute or two per source the first time). Each slice says what it needed (flags: soft, short, "
@@ -276,8 +277,9 @@ TOOLS = [
           "frame (detector on every frame), text read at 1080p classed overlay (burned on: captions, credits, watermarks, "
           "semi-transparent too) / physical (signs, a ship's name) / unsure, black bars, blur (every frame: 8-px compression "
           "blocks, frames much softer than their slice, slices much softer than the film) and continuity (from the plan the "
-          "film was rendered from: A/B/A splits of one source shot, jump cuts inside a shot, slices too short to read, shots "
-          "shown again). The map, data slides, number cards, "
+          "film was rendered from: A/B/A splits of one source shot or of two shots of one view, jump cuts inside a shot, "
+          "slices too short to read, shots shown again, slices that show a cut, a dissolve, a fade or a flat frame inside "
+          "them). The map, data slides, number cards, "
           "labels and the end card are the film's own and not flagged. Writes check.json and contact sheets under qa. Takes "
           "several minutes.",
           {"project": _PROJECT, "render": {"type": "string", "description": "A name from list_renders; default documentary.mp4"},
@@ -445,9 +447,9 @@ class Server:
     def _replan(self, run: Path) -> dict[str, Any]:
         spec = load_spec(spec_path(run))
         scanner, identity = self._scanner()
-        from engine.dubflow.docu import look
+        from engine.dubflow.docu import look, takes
         return visual.run(run, spec, ffmpeg=self.install.ffmpeg, scanner=scanner, ocr_identity=identity,
-                          looker=look.looker(self.install.ffmpeg), facer=self._facer())
+                          looker=look.looker(self.install.ffmpeg), facer=self._facer(), taker=takes.taker(self.install.ffmpeg))
 
     def _facer(self) -> Any:
         """The face scanner (ADR-0064), its model downloaded and loaded on first use; None without its profile."""
@@ -610,8 +612,10 @@ class Server:
             return _text(clean_tools.verify(run, ffmpeg=install.ffmpeg, readers=self._readers(), probe=self._probe, replan=self._replan,
                                             fix=bool(args.get("fix", True)), rounds=int(args.get("rounds", 3))))
         if name == "check_film":
+            from engine.dubflow.docu import takes
             return _text(clean_tools.check_film(run, render=args.get("render"), checks=args.get("checks"), every=args.get("every"),
-                                                ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, readers=self._readers()))
+                                                ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, readers=self._readers(),
+                                                taker=takes.taker(install.ffmpeg)))
         if name == "export_upload_package":
             return _text(clean_tools.upload_package(run, args))
         if name == "sync_to_capcut_draft":

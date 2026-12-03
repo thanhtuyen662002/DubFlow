@@ -6,7 +6,9 @@ slices cut from the footage its script cites. Rules, in order:
 * one shot, one slice (Tier-3): every slice lies inside one continuous shot
   of ``shots.json``, kept 0.12 s away from each ``scdet`` cut so a dissolve
   frame of the source never shows, so a slice never jumps to another camera
-  angle part-way;
+  angle part-way. The one-take scan (``takes``, issue #1083) adds what scdet
+  misses: a dissolve, a fade or flat frames, a faint hard cut inside a shot
+  (``Source.breaks``) is a cut too, and no slice shows it;
 * slices are 1.8–6.5 s long, following the clean shots and the act's rhythm
   instead of an even ~3.8 s: a 2.2 s shot gives a ~2 s slice, a long aerial
   shot opening the hook or the engineering act, or closing the verdict, is
@@ -18,7 +20,9 @@ slices cut from the footage its script cites. Rules, in order:
   from one shot always continue each other (no jump cut inside a shot), for
   at most ``HOLD_MAX`` s together. Two slices in a row from one source go
   forward in it, and a pan is not followed by a pan the other way when
-  anything else fits;
+  anything else fits. A shot showing the same view as one already shown
+  (another take of the scene, one timelapse in two uploads: ``views``) counts
+  as that shot, so moving off a repeat never lands on the same view;
 * footage the scene cites first, then a few seconds around it, then uncited
   footage (the rest of the cited sources or any other source), the closest to
   what the scene is about first; the scene says when it had to look further;
@@ -54,7 +58,7 @@ from bisect import bisect_left, bisect_right
 import math
 from dataclasses import dataclass, field
 from functools import cached_property
-from typing import Iterable, NamedTuple, Sequence
+from typing import Iterable, Mapping, NamedTuple, Sequence
 
 from . import keywords
 
@@ -130,6 +134,9 @@ class Source:
     people: tuple[tuple[float, float], ...] = ()
     # (time, dx, dy): how the picture moves, frame widths per second (``look``).
     motion: tuple[tuple[float, float, float], ...] = ()
+    # Picture changes inside a shot that scdet does not cut (``takes``, issue #1083): a dissolve, a fade or flat frames,
+    # a faint hard cut. No slice shows one; ``cuts`` holds both ends of each, so the views on either side are two shots.
+    breaks: tuple[tuple[float, float], ...] = ()
 
     @cached_property
     def _line_starts(self) -> tuple[list[float], float]:
@@ -138,16 +145,20 @@ class Source:
     @cached_property
     def windows(self) -> tuple[tuple[float, float], ...]:
         """The clean part of every shot: its bounds moved ``SHOT_MARGIN`` in from each scdet cut (in the clean
-        framing, the text-free windows)."""
+        framing, the text-free windows), without any ``breaks`` (and ``SHOT_MARGIN`` around them)."""
         if self.clean is not None:
-            return tuple(self.clean)
-        bounds = [0.0, *(cut for cut in self.cuts if 0.0 < cut < self.duration), self.duration]
-        found = []
-        for a, b in zip(bounds, bounds[1:]):
-            low = a + (SHOT_MARGIN if a > 0 else 0.0)
-            high = b - (SHOT_MARGIN if b < self.duration else 0.0)
-            if high - low > EPSILON:
-                found.append((round(low, 3), round(high, 3)))
+            found = list(self.clean)
+        else:
+            bounds = [0.0, *(cut for cut in self.cuts if 0.0 < cut < self.duration), self.duration]
+            found = []
+            for a, b in zip(bounds, bounds[1:]):
+                low = a + (SHOT_MARGIN if a > 0 else 0.0)
+                high = b - (SHOT_MARGIN if b < self.duration else 0.0)
+                if high - low > EPSILON:
+                    found.append((round(low, 3), round(high, 3)))
+        if self.breaks:
+            spans = sorted((a - SHOT_MARGIN, b + SHOT_MARGIN) for a, b in self.breaks)
+            found = [(round(a, 3), round(b, 3)) for a, b in _without(found, spans) if b - a > EPSILON]
         return tuple(found)
 
     @cached_property
@@ -340,11 +351,14 @@ class _Used:
 
 
 class _Flow:
-    """Which camera shots the film has shown, when, and the run of slices the last one belongs to."""
+    """Which camera shots the film has shown, when, and the run of slices the last one belongs to. A shot that shows
+    the same view as one on screen (``views``: another take of the scene, the same footage in another upload) counts
+    as shown with it."""
 
-    def __init__(self) -> None:
+    def __init__(self, views: Mapping[tuple[str, int], Iterable[tuple[str, int]]] | None = None) -> None:
         # (source, shot) -> film time it was last on screen until.
         self.last: dict[tuple[str, int], float] = {}
+        self.views = {key: frozenset(value) for key, value in (views or {}).items()}
         self.previous: Slice | None = None
         self.previous_shot: tuple[str, int] | None = None
         self.previous_pan = 0.0
@@ -358,8 +372,11 @@ class _Flow:
     def add(self, source: Source, piece: Slice) -> None:
         shots = source.shots(piece.start, piece.end)
         continues = self._continues(source.id, shots, piece.start)
+        until = piece.at + piece.duration
         for shot in shots:
-            self.last[(source.id, shot)] = piece.at + piece.duration
+            self.last[(source.id, shot)] = until
+            for other in self.views.get((source.id, shot), ()):
+                self.last[other] = max(self.last.get(other, until), until)
         if not continues:
             self.run_start = piece.at
         self.previous, self.previous_shot = piece, (source.id, shots[-1])
@@ -367,6 +384,13 @@ class _Flow:
 
     def same_shot(self, source_id: str, shots: tuple[int, ...]) -> bool:
         return self.previous_shot is not None and self.previous_shot == (source_id, shots[0])
+
+    def same_view(self, source_id: str, shots: tuple[int, ...]) -> bool:
+        """Another shot showing the view just on screen: cutting to it would look like a jump inside one shot."""
+        if self.previous_shot is None:
+            return False
+        near = self.views.get(self.previous_shot, frozenset())
+        return any((source_id, shot) in near for shot in shots)
 
     def _continues(self, source_id: str, shots: tuple[int, ...], start: float) -> bool:
         return (self.same_shot(source_id, shots) and self.previous is not None
@@ -383,6 +407,8 @@ class _Flow:
         continues = self._continues(source_id, shots, start)
         if self.same_shot(source_id, shots) and not continues:
             return False, False
+        if not continues and self.same_view(source_id, shots):
+            return False, True
         if continues and strict and at + (end - start) - self.run_start > HOLD_MAX + 1e-9:
             return False, False
         revisit = False
@@ -528,13 +554,15 @@ def _kept_refs(scene: Scene) -> tuple[Scene, list[str]]:
                  scene.subjects, scene.people_ok), dropped
 
 
-def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene, list[Slice], list[str]]]:
+def plan(scenes: Sequence[Scene], sources: Iterable[Source],
+         views: Mapping[tuple[str, int], Iterable[tuple[str, int]]] | None = None) -> list[tuple[Scene, list[Slice], list[str]]]:
+    """``views``: for a (source, shot), the other shots showing the same view (``takes.same_views``)."""
     every = {source.id: source for source in sources}
     if not every:
         raise ValueError("no sources")
     usable = {key: source for key, source in every.items() if source.usable} or every
     used = _Used()
-    flow = _Flow()
+    flow = _Flow(views)
     counter = 0
     result: list[tuple[Scene, list[Slice], list[str]]] = []
     for original in scenes:
