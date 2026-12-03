@@ -56,8 +56,9 @@ END_CARD = 6.0
 # BT.709 first and tagged so, in the frames and by the encoder. Untagged footage is left as it is: read as BT.709, as
 # players read HD video.
 BT601 = frozenset({"smpte170m", "bt470bg"})
-TO_BT709 = "scale=in_color_matrix=bt601:out_color_matrix=bt709,setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
-BT709_TAGS = ("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709")
+SET_BT709 = graphics.SET_BT709
+TO_BT709 = f"scale=in_color_matrix=bt601:out_color_matrix=bt709,{SET_BT709}"
+BT709_TAGS = graphics.BT709_TAGS
 VIDEO = "documentary.mp4"
 CHAPTER_TITLES = {"HOOK": "The Hook", "PROBLEM": "The Problem", "ENGINEERING_SOLUTION": "The Engineering",
                   "CRITICAL_EVALUATION": "The Verdict"}
@@ -291,9 +292,11 @@ def slice_argv(ffmpeg: Path, video: Path, start: float, frames: int, graph: str,
 
 
 def card_argv(ffmpeg: Path, ass: str, frames: int, encoder: str, output: Path) -> list[str]:
+    """The end card: white and grey text on black. Greys are the same in BT.601 and BT.709, so only its tags change
+    (BT.709, like the rest of the film, #1089)."""
     return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=black:s={WIDTH}x{HEIGHT}:r={FPS}",
-            "-vf", f"subtitles={ass},format=yuv420p,setsar=1", "-frames:v", str(frames), "-an",
-            *h264.film_args(encoder), *resources.ffmpeg_thread_args(), "-r", str(FPS), "-video_track_timescale", "15360",
+            "-vf", f"subtitles={ass},format=yuv420p,{SET_BT709},setsar=1", "-frames:v", str(frames), "-an",
+            *h264.film_args(encoder), *BT709_TAGS, *resources.ffmpeg_thread_args(), "-r", str(FPS), "-video_track_timescale", "15360",
             "-f", "mp4", str(output)]
 
 
@@ -602,7 +605,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                     overlay_ass = f"slice-{index:04d}.ass"
                     (work / overlay_ass).write_text(labels_ass([], count / FPS, overlay, bar), encoding="utf-8")
                 output, receipt = work / name, work / f"slice-{index:04d}.json"
-                key = {"recipe": RECIPE, "kind": kind, "graphic": graphic, "frames": count, "bar": bar, "overlay": overlay}
+                # Coded BT.709 since #1089: a slice whose receipt has no matrix is an older BT.601 one, drawn again once.
+                key = {"recipe": RECIPE, "kind": kind, "graphic": graphic, "frames": count, "bar": bar, "overlay": overlay, "matrix": "bt709"}
                 if kind == "map":
                     key["tiles"] = mapgen.fetch_tiles(float(graphic["lat"]), float(graphic["lon"]), mapgen.tile_folder(work),
                                                       cancelled=cancel.exists)["tiles"]

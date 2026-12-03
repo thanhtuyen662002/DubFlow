@@ -25,6 +25,12 @@ from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError
 
 WIDTH, HEIGHT, FPS = 1920, 1080, 30
+# The film is HD, which players and YouTube read as BT.709. FFmpeg turns untagged RGB into YUV with the BT.601 matrix,
+# so the drawn pictures came out shifted (RGB (200, 60, 40) read back as (212, 72, 36), #1089): they are converted
+# with the BT.709 matrix and tagged BT.709, in the frames and by the encoder, like the footage (#1084).
+SET_BT709 = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+RGB_TO_BT709 = f"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,{SET_BT709}"
+BT709_TAGS = ("-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709")
 
 FrameSource = Callable[[], Iterator["np.ndarray"]]
 
@@ -114,12 +120,13 @@ def letterbox(frame_bar: int) -> str:
 
 def encode_argv(ffmpeg: Path, frames: int, encoder: str, output: Path, *, ass: Sequence[str] = (), bar: int = 0,
                 size: tuple[int, int] = (WIDTH, HEIGHT)) -> list[str]:
-    """Raw RGB frames of ``size`` on stdin to one 1080p slice: scaled up, the ASS files drawn in order, the letterbox bars."""
+    """Raw RGB frames of ``size`` on stdin to one 1080p slice: scaled up, the ASS files drawn in order, the letterbox bars,
+    then coded BT.709."""
     scale = "null" if size == (WIDTH, HEIGHT) else f"scale={WIDTH}:{HEIGHT}:flags=lanczos"
     chain = "".join(f",subtitles={name}" for name in ass) + letterbox(bar)
     return [str(ffmpeg), "-hide_banner", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
-            "-s", f"{size[0]}x{size[1]}", "-r", str(FPS), "-i", "-", "-vf", f"{scale},format=rgb24{chain},fps={FPS},format=yuv420p,setsar=1",
-            "-frames:v", str(frames), "-an", *h264.film_args(encoder), *resources.ffmpeg_thread_args(),
+            "-s", f"{size[0]}x{size[1]}", "-r", str(FPS), "-i", "-", "-vf", f"{scale},format=rgb24{chain},fps={FPS},{RGB_TO_BT709},setsar=1",
+            "-frames:v", str(frames), "-an", *h264.film_args(encoder), *BT709_TAGS, *resources.ffmpeg_thread_args(),
             "-r", str(FPS), "-video_track_timescale", "15360", "-movflags", "+faststart", "-f", "mp4", str(output)]
 
 

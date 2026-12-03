@@ -330,6 +330,20 @@ class RenderTests(unittest.TestCase):
             self.assertEqual(roughcut.run(run, spec, ffmpeg=Path(FFMPEG), probe=lambda video: roughcut.probe_display(Path(FFPROBE), video),
                                           encoders=("libopenh264", "h264_mf", "libx264", "mpeg4"))["state"], "COMPLETED")
             self.assertEqual((run / ".dubflow-work/render/slice-0003.mp4").stat().st_mtime_ns, before)
+            # #1089: the map and the slide are coded BT.709. A receipt without the matrix (a slice of an older version,
+            # coded BT.601) draws that slice again, once.
+            render = run / ".dubflow-work/render"
+            for name in ("slice-0002", "slice-0003"):
+                self.assertEqual(json.loads((render / f"{name}.json").read_text(encoding="utf-8"))["key"]["matrix"], "bt709")
+            receipt = json.loads((render / "slice-0003.json").read_text(encoding="utf-8"))
+            del receipt["key"]["matrix"]
+            write_json(render / "slice-0003.json", receipt)
+            kept = (render / "slice-0002.mp4").stat().st_mtime_ns
+            self.assertEqual(roughcut.run(run, spec, ffmpeg=Path(FFMPEG), probe=lambda video: roughcut.probe_display(Path(FFPROBE), video),
+                                          encoders=("libopenh264", "h264_mf", "libx264", "mpeg4"))["state"], "COMPLETED")
+            self.assertNotEqual((render / "slice-0003.mp4").stat().st_mtime_ns, before)
+            self.assertEqual((render / "slice-0002.mp4").stat().st_mtime_ns, kept)
+            self.assertEqual(json.loads((render / "slice-0003.json").read_text(encoding="utf-8"))["key"]["matrix"], "bt709")
 
 
 if __name__ == "__main__":
