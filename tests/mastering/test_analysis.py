@@ -169,7 +169,11 @@ class MediaTests(unittest.TestCase):
             subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "halves.txt", "-c", "copy",
                             "-f", "mpegts", "film.ts"], cwd=root, check=True, timeout=120)
             video = root / "film.ts"
-            info = a.StreamInfo(6000, 320, 180, Fraction(30), True)
+            # The bundled ffprobe reads this joined .ts with avg_frame_rate=0/0 (OpenH264 halves); it is still a source (#1092).
+            info = a.probe(Path(FFPROBE), video)
+            self.assertTrue(info.has_audio)
+            self.assertLess(abs(info.duration_ms - 6000), 100)
+            self.assertIn(info.fps, (Fraction(0), Fraction(30)))
             result = a.analyse(video, info, root / "a" / "film.json", ffmpeg=Path(FFMPEG), run=runner([]))
             for cut in (1000, 2000, 3000, 4000, 5000):
                 self.assertTrue(any(abs(found - cut) < 100 for found in result.cuts_ms), f"no cut at {cut} ms in {result.cuts_ms}")
@@ -216,6 +220,25 @@ class StreamLengthTests(unittest.TestCase):
             ntsc = out.replace(b"10294000/343133", b"30000/1001")
             with mock.patch.object(a.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, ntsc, b""), tail]):
                 self.assertEqual(a.probe(Path("ffprobe"), video).fps, Fraction(30000, 1001))  # NTSC stays exact
+
+    def test_an_unmeasured_frame_rate_is_read_from_the_base_rate_or_left_unknown(self):
+        # #1092: ffprobe reports 0/0 for an average it could not measure (a .ts joined from two halves); Fraction("0/0")
+        # raised and the source was refused as having no duration.
+        from unittest import mock
+        tail = subprocess.CompletedProcess([], 0, b"5.9\n6.0\n", b"")  # the last packets, read for a cut (#894)
+        with TemporaryDirectory() as tmp:
+            video = Path(tmp) / "joined.ts"
+            video.write_bytes(b"G" * 16)
+            for average, base, rate in (("0/0", "25/1", Fraction(25)), ("0/0", "90000/1", Fraction(0)), ("N/A", None, Fraction(0)),
+                                        ("0/1", "30000/1001", Fraction(30000, 1001)), ("24/1", "90000/1", Fraction(24))):
+                stream = {"codec_type": "video", "codec_name": "h264", "width": 320, "height": 180, "avg_frame_rate": average}
+                if base is not None:
+                    stream["r_frame_rate"] = base
+                out = json.dumps({"format": {"duration": "6.011"}, "streams": [stream, {"codec_type": "audio"}]}).encode()
+                probed = [subprocess.CompletedProcess([], 0, out, b""), tail]
+                with self.subTest(average=average, base=base), mock.patch.object(a.subprocess, "run", side_effect=probed):
+                    info = a.probe(Path("ffprobe"), video)
+                    self.assertEqual((info.duration_ms, info.fps, info.has_audio), (6011, rate, True))
 
     def test_the_picture_length_is_read_from_mp4_and_matroska_fields(self):
         # rc4 D1: the picture ended 87 ms before the container; a moment placed there rendered without picture
