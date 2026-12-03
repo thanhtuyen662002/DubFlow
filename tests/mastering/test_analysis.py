@@ -1,6 +1,7 @@
 """Scene analysis (ADR-0052 §6): shots, motion and silences in one FFmpeg pass, cached."""
 from __future__ import annotations
 
+from fractions import Fraction
 import json
 from pathlib import Path
 import shutil
@@ -10,6 +11,7 @@ import unittest
 
 from engine.dubflow.docu import shots as docu_shots
 from engine.dubflow.mastering import analysis as a
+from engine.dubflow.product.job import run_ffmpeg
 
 import os
 
@@ -19,10 +21,17 @@ FFPROBE = os.environ.get("DUBFLOW_TEST_FFPROBE") or shutil.which("ffprobe")
 
 
 def runner(calls: list):
+    """Records each call and runs it with the workflow's runner, which leaves FFmpeg's log in the folder."""
     def run(argv: list[str], cwd: Path, cancelled) -> None:
         calls.append(argv)
-        subprocess.run(argv, cwd=cwd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        run_ffmpeg(argv, cwd, cancelled)
     return run
+
+
+def tagging_h264(ffmpeg: str) -> str | None:
+    """An H.264 encoder that writes the colour tags into the stream (so they can change mid-stream), if FFmpeg has one."""
+    names = subprocess.run([ffmpeg, "-hide_banner", "-encoders"], capture_output=True, text=True).stdout
+    return next((name for name in ("libx264", "libopenh264") if f" {name} " in names), None)
 
 
 def thumbs(levels: list[int]) -> bytes:
@@ -64,11 +73,20 @@ class PureTests(unittest.TestCase):
                 a.Analysis.from_dict(broken)
 
     def test_the_pass_reads_audio_only_when_there_is_audio(self):
-        names = dict(cut_log="c.txt", thumbs="t.gray", silence_log="s.txt")
+        names = dict(cut_log="c.txt", thumbs="t.gray")
         self.assertNotIn("0:a:0", a.argv(Path("ffmpeg"), Path("v.mp4"), has_audio=False, **names))
         with_audio = a.argv(Path("ffmpeg"), Path("v.mp4"), has_audio=True, **names)
         self.assertIn("0:a:0", with_audio)
         self.assertEqual(with_audio.count("-i"), 1)  # one decode for all three
+
+    def test_only_the_video_filters_are_kept_over_a_mid_stream_change(self):
+        command = a.argv(Path("ffmpeg"), Path("v.mp4"), has_audio=True, cut_log="c.txt", thumbs="t.gray")
+        at = command.index("-i")
+        self.assertEqual(command[at - 2:at], ["-reinit_filter:v", "0"])  # audio: rebuilt, or the pass fails
+        self.assertNotIn("-reinit_filter", command)
+        self.assertIn("file=c.txt", command[command.index("-filter_complex") + 1])
+        audio = command[command.index("-af") + 1]
+        self.assertTrue(audio.endswith("ametadata=mode=print"), audio)  # to the log: a rebuilt ametadata empties its file
 
 
 @unittest.skipUnless(FFMPEG and FFPROBE, "ffmpeg/ffprobe not available")
@@ -126,6 +144,44 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(result.shots[0].start_ms, 0)
             self.assertEqual(result.shots[-1].end_ms, info.duration_ms)
 
+    def test_cuts_and_silences_survive_a_mid_stream_change_of_colour_tags_and_audio_format(self):
+        # #1088: three 1 s shots tagged BT.709 over 48 kHz stereo, then three tagged BT.601 over 44.1 kHz mono, joined
+        # without re-encoding. FFmpeg rebuilt the filters at 3 s, which emptied both files: cuts [4, 5], one silence.
+        encoder = tagging_h264(FFMPEG)
+        if not encoder:
+            self.skipTest("needs an H.264 encoder that writes colour tags (libx264 or libopenh264)")
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            halves = (("a.ts", "bt709", 48000, "stereo", ("testsrc2", "mandelbrot", "color=c=red")),
+                      ("b.ts", "smpte170m", 44100, "mono", ("color=c=blue", "testsrc", "color=c=green")))
+            for name, space, rate, layout, pictures in halves:
+                inputs = [arg for picture in pictures for arg in ("-f", "lavfi", "-i", f"{picture}:s=320x180:r=30" if "=" in picture
+                                                                  else f"{picture}=s=320x180:r=30")]
+                graph = ";".join(f"[{i}:v]trim=duration=1,setpts=PTS-STARTPTS[v{i}]" for i in range(3))
+                graph += (f";[v0][v1][v2]concat=n=3:v=1:a=0,format=yuv420p,setparams=colorspace={space}:color_primaries={space}"
+                          f":color_trc={space}[v];sine=f=440:r={rate}:d=1.2,aformat=channel_layouts={layout}[t1];"
+                          f"anullsrc=r={rate}:cl={layout}:d=1[q];sine=f=440:r={rate}:d=0.8,aformat=channel_layouts={layout}[t2];"
+                          f"[t1][q][t2]concat=n=3:v=0:a=1[au]")
+                subprocess.run([FFMPEG, "-v", "error", "-y", *inputs, "-filter_complex", graph, "-map", "[v]", "-map", "[au]",
+                                "-c:v", encoder, "-colorspace", space, "-color_primaries", space, "-color_trc", space,
+                                "-c:a", "aac", "-f", "mpegts", str(root / name)], check=True, timeout=120)
+            (root / "halves.txt").write_text("file 'a.ts'\nfile 'b.ts'\n", encoding="utf-8")
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", "halves.txt", "-c", "copy",
+                            "-f", "mpegts", "film.ts"], cwd=root, check=True, timeout=120)
+            video = root / "film.ts"
+            # The bundled ffprobe reads this joined .ts with avg_frame_rate=0/0 (OpenH264 halves); it is still a source (#1092).
+            info = a.probe(Path(FFPROBE), video)
+            self.assertTrue(info.has_audio)
+            self.assertLess(abs(info.duration_ms - 6000), 100)
+            self.assertIn(info.fps, (Fraction(0), Fraction(30)))
+            result = a.analyse(video, info, root / "a" / "film.json", ffmpeg=Path(FFMPEG), run=runner([]))
+            for cut in (1000, 2000, 3000, 4000, 5000):
+                self.assertTrue(any(abs(found - cut) < 100 for found in result.cuts_ms), f"no cut at {cut} ms in {result.cuts_ms}")
+            for silence in ((1200, 2200), (4200, 5200)):
+                self.assertTrue(any(abs(start - silence[0]) < 150 and abs(end - silence[1]) < 150 for start, end in result.silences_ms),
+                                f"no silence at {silence} in {result.silences_ms}")
+            self.assertEqual(sorted(p.name for p in (root / "a").iterdir()), ["film.json"])  # the log is removed too
+
     def test_a_clip_with_no_cut_at_all_is_one_shot(self):
         # scdet with sc_pass=1 passed no frame on and FFmpeg 9 failed the pass ("Could not open encoder before EOF"),
         # so every single-take clip fell back (found in Phase 2). Every frame now passes; only cuts are printed.
@@ -164,6 +220,25 @@ class StreamLengthTests(unittest.TestCase):
             ntsc = out.replace(b"10294000/343133", b"30000/1001")
             with mock.patch.object(a.subprocess, "run", side_effect=[subprocess.CompletedProcess([], 0, ntsc, b""), tail]):
                 self.assertEqual(a.probe(Path("ffprobe"), video).fps, Fraction(30000, 1001))  # NTSC stays exact
+
+    def test_an_unmeasured_frame_rate_is_read_from_the_base_rate_or_left_unknown(self):
+        # #1092: ffprobe reports 0/0 for an average it could not measure (a .ts joined from two halves); Fraction("0/0")
+        # raised and the source was refused as having no duration.
+        from unittest import mock
+        tail = subprocess.CompletedProcess([], 0, b"5.9\n6.0\n", b"")  # the last packets, read for a cut (#894)
+        with TemporaryDirectory() as tmp:
+            video = Path(tmp) / "joined.ts"
+            video.write_bytes(b"G" * 16)
+            for average, base, rate in (("0/0", "25/1", Fraction(25)), ("0/0", "90000/1", Fraction(0)), ("N/A", None, Fraction(0)),
+                                        ("0/1", "30000/1001", Fraction(30000, 1001)), ("24/1", "90000/1", Fraction(24))):
+                stream = {"codec_type": "video", "codec_name": "h264", "width": 320, "height": 180, "avg_frame_rate": average}
+                if base is not None:
+                    stream["r_frame_rate"] = base
+                out = json.dumps({"format": {"duration": "6.011"}, "streams": [stream, {"codec_type": "audio"}]}).encode()
+                probed = [subprocess.CompletedProcess([], 0, out, b""), tail]
+                with self.subTest(average=average, base=base), mock.patch.object(a.subprocess, "run", side_effect=probed):
+                    info = a.probe(Path("ffprobe"), video)
+                    self.assertEqual((info.duration_ms, info.fps, info.has_audio), (6011, rate, True))
 
     def test_the_picture_length_is_read_from_mp4_and_matroska_fields(self):
         # rc4 D1: the picture ended 87 ms before the container; a moment placed there rendered without picture

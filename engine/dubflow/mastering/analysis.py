@@ -7,6 +7,11 @@ thumbnails long enough to measure how much each shot moves, and runs
 ``silencedetect`` on the first audio stream. All three filters ship in the
 bundled LGPL FFmpeg; nothing needs a GPU or a model.
 
+A source whose frames change mid-stream (colour tags of joined shots, the audio
+format of a TV capture) makes FFmpeg rebuild the filters there, which empties a
+filter's output file (#1088). The video filters are kept over such a change;
+the audio ones cannot be, so the silences are read from FFmpeg's log.
+
 The result is in integer milliseconds and cached beside the run, keyed by the
 file's size, mtime and this recipe, so planning the same footage again (or
 loading a saved plan) does not decode it again.
@@ -32,6 +37,9 @@ SILENCE_MIN_MS = 350
 # Thumbnail differences this close to a cut belong to the cut, not to the shot's motion.
 CUT_GUARD_MS = 300
 RECIPE = f"mastering-analysis-v2+{docu_shots.RECIPE}+silence{SILENCE_DB}dB{SILENCE_MIN_MS}ms"
+# Where the workflow's runner (``product.job.run_ffmpeg``) leaves FFmpeg's log, in the folder it runs in. The silences
+# are read from it; a runner that keeps no log there reads as a failed pass.
+FFMPEG_LOG = "ffmpeg-error.log"
 Runner = Callable[[list[str], Path, Callable[[], bool]], None]
 
 _SILENCE_START = re.compile(r"lavfi\.silence_start=(-?[0-9]+(?:\.[0-9]+)?)")
@@ -115,7 +123,7 @@ def probe(ffprobe: Path, video: Path) -> StreamInfo:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         result = subprocess.run([str(ffprobe), "-v", "error", "-show_entries",
-                                 "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,duration"
+                                 "format=duration:stream=codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,duration"
                                  ":stream_tags=DURATION:stream_side_data=rotation:stream_disposition=attached_pic",
                                  "-of", "json", str(video)], capture_output=True, timeout=60, creationflags=flags)
     except subprocess.TimeoutExpired as error:
@@ -142,9 +150,7 @@ def probe(ffprobe: Path, video: Path) -> StreamInfo:
     try:
         duration_ms = round(float(value["format"]["duration"]) * 1000)
         width, height = int(picture["width"]), int(picture["height"])
-        # a variable-rate source reports an unreduced average (rc7 real set: 10294000/343133 ≈ 30): keep it a frame rate
-        rate = Fraction(picture.get("avg_frame_rate") or "0/1").limit_denominator(1001)
-    except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:
+    except (KeyError, TypeError, ValueError) as error:
         raise AnalysisError(f"{video.name} không ghi thời lượng: file có thể bị hỏng hoặc chưa tải xong") from error
     rotation = next((int(side.get("rotation", 0)) for side in picture.get("side_data_list", []) if "rotation" in side), 0)
     if rotation % 180:
@@ -153,7 +159,29 @@ def probe(ffprobe: Path, video: Path) -> StreamInfo:
         raise AnalysisError(f"{video.name} không ghi thời lượng: file có thể bị hỏng hoặc chưa tải xong")
     picture_ms = _stream_ms(picture)
     _check_tail(ffprobe, video, duration_ms, flags)
-    return StreamInfo(duration_ms, width, height, rate, has_audio, picture_ms)
+    return StreamInfo(duration_ms, width, height, _frame_rate(picture), has_audio, picture_ms)
+
+
+MAX_BASE_RATE = 240  # a stream's base rate above this is its time base (90000 in a joined .ts), not a frame rate
+
+
+def _frame_rate(picture: dict[str, Any]) -> Fraction:
+    """The picture's average frame rate; when ffprobe could not measure it, its base rate if that is a frame rate; else 0
+    (unknown: compilation then plans at 30 fps).
+
+    A variable-rate source reports an unreduced average (rc7 real set: 10294000/343133 ≈ 30): it is kept a frame rate.
+    An average ffprobe could not measure is ``0/0`` (a ``.ts`` joined from two halves, #1092); it raised and the source
+    was refused as having no duration."""
+    def read(key: str) -> Fraction:
+        try:
+            return Fraction(str(picture.get(key) or "0/1")).limit_denominator(1001)
+        except (ValueError, ZeroDivisionError):
+            return Fraction(0)
+    average = read("avg_frame_rate")
+    if average > 0:
+        return average
+    base = read("r_frame_rate")
+    return base if 0 < base <= MAX_BASE_RATE else Fraction(0)
 
 
 TAIL_MS = 1500  # how far before its end a source must still hold a frame
@@ -295,15 +323,20 @@ def analyse_text(cut_log: str, thumbs: bytes, silence_log: str | None, duration_
     return Analysis(duration_ms, tuple(cuts), found, quiet, silence_log is not None, identity)
 
 
-def argv(ffmpeg: Path, video: Path, *, has_audio: bool, cut_log: str, thumbs: str, silence_log: str) -> list[str]:
-    command = [str(ffmpeg), "-hide_banner", "-nostats", "-nostdin", "-i", str(video), "-filter_complex",
+def argv(ffmpeg: Path, video: Path, *, has_audio: bool, cut_log: str, thumbs: str) -> list[str]:
+    """The one pass. ``-reinit_filter:v 0`` keeps one video filter chain over a change of colour tags, so ``cut_log``
+    keeps every cut and scdet still sees the cut at the change (#1088). The audio filters must be rebuilt when the
+    audio format changes (``-reinit_filter:a 0`` fails the pass), and a rebuilt ``ametadata`` would empty its file, so
+    the silences go to FFmpeg's log (``-v info``)."""
+    command = [str(ffmpeg), "-hide_banner", "-nostats", "-nostdin", "-v", "info", "-reinit_filter:v", "0", "-i", str(video),
+               "-filter_complex",
                f"[0:v]scale={docu_shots.ANALYSIS_WIDTH}:-2,split=2[cut][slow];"
                f"[cut]scdet=threshold={docu_shots.THRESHOLD},metadata=mode=print:key=lavfi.scd.time:file={cut_log}[cuts];"
                f"[slow]fps={docu_shots.SLOW_FPS},scale={docu_shots.SLOW_W}:{docu_shots.SLOW_H}:flags=area,format=gray[thumbs]",
                "-map", "[cuts]", "-f", "null", "-", "-map", "[thumbs]", "-f", "rawvideo", thumbs]
     if has_audio:
         command += ["-map", "0:a:0", "-vn", "-af",
-                    f"silencedetect=n={SILENCE_DB}dB:d={SILENCE_MIN_MS / 1000:g},ametadata=mode=print:file={silence_log}",
+                    f"silencedetect=n={SILENCE_DB}dB:d={SILENCE_MIN_MS / 1000:g},ametadata=mode=print",
                     "-f", "null", "-"]
     return command
 
@@ -330,19 +363,21 @@ def analyse(video: Path, info: StreamInfo, cache: Path, *, ffmpeg: Path, run: Ru
     work = cache.parent
     work.mkdir(parents=True, exist_ok=True)
     stem = cache.stem
-    names = {"cut_log": f"{stem}.scdet.txt", "thumbs": f"{stem}.thumbs.gray", "silence_log": f"{stem}.silence.txt"}
-    for name in names.values():
-        (work / name).unlink(missing_ok=True)
+    names = {"cut_log": f"{stem}.scdet.txt", "thumbs": f"{stem}.thumbs.gray"}
+    log = work / FFMPEG_LOG
+    for path in (*(work / name for name in names.values()), log):
+        path.unlink(missing_ok=True)
     try:
         run(argv(ffmpeg, video, has_audio=info.has_audio, **names), work, cancelled)
         cut_log = (work / names["cut_log"]).read_text(encoding="utf-8", errors="replace")
         thumbs = (work / names["thumbs"]).read_bytes()
-        silence_log = (work / names["silence_log"]).read_text(encoding="utf-8", errors="replace") if info.has_audio else None
+        silence_log = log.read_text(encoding="utf-8", errors="replace") if info.has_audio else None
     except OSError as error:
         raise AnalysisError(f"Không phân tích được cảnh của {video.name}") from error
     finally:
         for name in names.values():
             (work / name).unlink(missing_ok=True)
+    log.unlink(missing_ok=True)
     result = analyse_text(cut_log, thumbs, silence_log, info.duration_ms, identity)
     partial = cache.with_name(cache.name + ".partial")
     partial.write_text(json.dumps(result.to_dict()), encoding="utf-8")

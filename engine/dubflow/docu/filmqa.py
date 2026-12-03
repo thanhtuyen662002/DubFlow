@@ -35,7 +35,6 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-import tempfile
 from typing import Any, Callable, Iterator, Sequence
 
 from . import clean, continuity, sheets
@@ -86,17 +85,23 @@ def merge(times: Sequence[float], gap: float, step: float) -> list[list[float]]:
 
 # ---------------------------------------------------------------------------------------------------------- flashes
 def parse_scdet(text: str) -> list[float]:
-    return sorted(float(t) for _score, t in re.findall(r"lavfi\.scd\.score=([\d.]+)\s+lavfi\.scd\.time=([\d.]+)", text))
+    """Cut times from ``metadata=print`` output (one ``lavfi.scd.time=`` per cut), in order, each once."""
+    return sorted({float(t) for t in re.findall(r"lavfi\.scd\.time=([\d.]+)", text)})
 
 
 def scene_cuts(ffmpeg: Path, film: Path, threshold: float = CUT_THRESHOLD) -> list[float]:
-    with tempfile.TemporaryDirectory() as tmp:
-        # The metadata file is named relative to the working folder: a path with a drive letter breaks the filter.
-        subprocess.run([str(ffmpeg), "-nostdin", "-v", "error", "-i", str(film), "-an", "-vf",
-                        f"scale=480:-2,scdet=threshold={threshold:g}:sc_pass=1,metadata=print:file=sc.txt", "-f", "null", "-"],
-                       cwd=tmp, check=True, capture_output=True, creationflags=_flags())
-        path = Path(tmp) / "sc.txt"
-        return parse_scdet(path.read_text(encoding="utf-8", errors="replace")) if path.is_file() else []
+    """The film's picture cuts (s), read from FFmpeg's log.
+
+    Not from a ``metadata`` file: when the film's colour tags change mid-stream (a BT.601 slice among BT.709 ones),
+    FFmpeg rebuilds the filters, which empties that file, so only the cuts after the last change were found (Tập 3,
+    2026-12-03: 26 of 130). ``-reinit_filter 0`` keeps one filter chain over such a change, so the cut at the change
+    itself is found too: a rebuilt ``scdet`` has no frame before it to compare with.
+    """
+    result = subprocess.run([str(ffmpeg), "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-reinit_filter", "0",
+                             "-i", str(film), "-an", "-vf",
+                             f"scale=480:-2,scdet=threshold={threshold:g}:sc_pass=1,metadata=print", "-f", "null", "-"],
+                            check=True, capture_output=True, creationflags=_flags())
+    return parse_scdet(result.stderr.decode("utf-8", errors="replace"))
 
 
 def short_runs(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP) -> list[list[list[float]]]:

@@ -55,6 +55,16 @@ edited and rendered again without analysing the media again, and no place where
    thumbnails, `silencedetect`) and caches the result next to the run, keyed by
    file size, mtime and recipe. A saved plan records the digests of its inputs;
    loading it with unchanged inputs renders again without analysis.
+   A source whose frames change mid-stream (joined shots with other colour
+   tags, a TV capture whose audio format changes) made FFmpeg rebuild the
+   filters there, which emptied the cut and silence files: only what came after
+   the last change was kept, and the cut at the change was missed (#1088). The
+   video filters now run with `-reinit_filter:v 0`, so one chain carries over the
+   change. The audio filters must still be rebuilt (without that, the pass
+   fails), so the silences are read from FFmpeg's log, which the workflow runner
+   keeps in `ffmpeg-error.log`. A silence that spans an audio format change
+   starts again after it. The recipe is unchanged, so saved plans stay valid;
+   delete a source's `analysis-*.json` to analyse it again.
 7. **Low confidence is data.** A segment the planner is unsure of carries a low
    `confidence_milli` and `needs_review`; workflows fall back to their legacy
    choice when analysis fails.
