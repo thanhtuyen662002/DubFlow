@@ -274,6 +274,13 @@ The owner chose to write drafts straight into CapCut's draft folder. CapCut stay
     - Hand cuts are kept in `.dubflow-work/overrides.json` across a new plan while each scene's narration span stands.
     - `inspect_timeline_state` shows each scene's cut span (`cut_from`, `cut_to`), and for each slice whether it was
       hand picked, which graphic is drawn there and its own cover.
+- **Where projects live** (Issue #1096). `create_project` makes `<base>\DubFlow Output\Phim tai lieu - <title>\run-<id>`,
+  as the page's Tạo dự án does. The base is the `output_root` argument, else the active profile's `output_folder`
+  (Thư mục kết quả), else `%USERPROFILE%\Videos`. A chosen folder that is relative, missing, not a folder or inside the
+  `source-media` store is refused; it never falls back to Videos. The project tools open runs under
+  `<output_folder>\DubFlow Output` and `Videos\DubFlow Output` without `root` (the profile is read on every call), and a
+  folder given to `list_projects` as `root` for the rest of the session. `create_compilation` and `create_product_video`
+  take the same `output_folder` as their default `output_root`.
 - **Connecting.** The page shows the `claude mcp add` command and the Claude Desktop configuration for this install. Both point at the version's bundled Python with `PYTHONPATH` set to the app folder, so they are added again after an update.
 
 ## Tier-2 upgrade: from listicle to engineering mystery (Issue #548)

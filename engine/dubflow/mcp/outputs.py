@@ -112,13 +112,15 @@ TOOLS = [
                                               "lead": {"type": "string", "maxLength": 400, "description": "Spoken before the part"},
                                               "score": {"type": "integer", "minimum": 0, "maximum": 10}, "pros": _POINTS, "cons": _POINTS,
                                               "start_ms": {"type": "integer", "minimum": 0}, "end_ms": {"type": "integer", "minimum": 1}}}},
-           "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output'; default the first video's"},
+           "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output'; default the active profile's "
+                           "output_folder (Thư mục kết quả), else the first video's"},
            "cpu_only": _CPU},
           ["title", "layout", "voice_id", "items"]),
     _tool("get_compilation", "Progress of a Ghép video run (RUNNING, COMPLETED, FAILED, CANCELLED), done/total, the message, and "
           "compilation.mp4, chapters and description when done.", {"run": _RUN}, ["run"], read_only=True),
     _tool("list_compilations", "Ghép video runs, newest first, with their state.",
-          {"root": {"type": "string", "description": "A 'DubFlow Output' folder; default the user's"}}, [], read_only=True),
+          {"root": {"type": "string", "description": "A 'DubFlow Output' folder; default the one in the active profile's "
+                    "output_folder and the user's Videos one"}}, [], read_only=True),
 ]
 
 

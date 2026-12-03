@@ -418,6 +418,21 @@ def _save(folder: Path, profile_id: str, change: Callable[[dict[str, str]], dict
     raise DocuError("Hồ sơ đang được thay đổi liên tục; thử lại sau giây lát")
 
 
+def output_folder(data_root: Path) -> Path | None:
+    """The active profile's Thư mục kết quả (``output_folder``), the base the app's pages give a new result.
+
+    None when no profile is stored or the setting is unset, as the app then uses its own default. The path is returned
+    as written; whether it is a folder that can be used is the caller's check.
+    """
+    index, found = _state(profiles_dir(data_root))
+    profile = next((item for item in found if item["id"] == index["active"]), None)
+    if profile is None:
+        return None
+    value = decode(BY_NAME["output_folder"], profile["settings"].get(BY_NAME["output_folder"].key))
+    text = value.strip() if isinstance(value, str) else ""
+    return Path(text) if text else None
+
+
 def _decoded(profile: dict[str, Any]) -> dict[str, Any]:
     settings = profile["settings"]
     return {setting.name: decode(setting, settings.get(setting.key)) for setting in SETTINGS}

@@ -3,8 +3,8 @@
 Every tool names a project by its run folder and touches nothing outside
 documentary run folders, CapCut's draft folder (``sync_to_capcut_draft``) and
 the bundled FFmpeg. A run folder counts only directly under a DubFlow Output
-root the server was given (the default one, or one passed to
-``list_projects``), and only while no symlink or junction inside it leads
+root the server was given (the default ones, in Videos and in the
+user's chosen results folder, or one passed to ``list_projects``), and only while no symlink or junction inside it leads
 elsewhere. Tools return plain data; the server turns it into MCP results.
 """
 from __future__ import annotations
@@ -158,9 +158,12 @@ def list_projects(roots: list[Path]) -> list[dict[str, Any]]:
     return sorted(found, key=lambda item: -item["modified"])
 
 
-def default_roots() -> list[Path]:
+def default_roots(results: Path | None = None) -> list[Path]:
+    """The DubFlow Output folders the tools open without a ``root``: the one in the user's chosen results folder
+    (``results``, the active profile's output_folder) first, then the default one in Videos."""
     home = Path(os.environ.get("USERPROFILE") or Path.home())
-    return [home / "Videos" / "DubFlow Output"]
+    chosen = [results / "DubFlow Output"] if results is not None else []
+    return chosen + [home / "Videos" / "DubFlow Output"]
 
 
 def inspect(run: Path) -> dict[str, Any]:
