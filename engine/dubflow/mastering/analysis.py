@@ -7,6 +7,11 @@ thumbnails long enough to measure how much each shot moves, and runs
 ``silencedetect`` on the first audio stream. All three filters ship in the
 bundled LGPL FFmpeg; nothing needs a GPU or a model.
 
+A source whose frames change mid-stream (colour tags of joined shots, the audio
+format of a TV capture) makes FFmpeg rebuild the filters there, which empties a
+filter's output file (#1088). The video filters are kept over such a change;
+the audio ones cannot be, so the silences are read from FFmpeg's log.
+
 The result is in integer milliseconds and cached beside the run, keyed by the
 file's size, mtime and this recipe, so planning the same footage again (or
 loading a saved plan) does not decode it again.
@@ -32,6 +37,9 @@ SILENCE_MIN_MS = 350
 # Thumbnail differences this close to a cut belong to the cut, not to the shot's motion.
 CUT_GUARD_MS = 300
 RECIPE = f"mastering-analysis-v2+{docu_shots.RECIPE}+silence{SILENCE_DB}dB{SILENCE_MIN_MS}ms"
+# Where the workflow's runner (``product.job.run_ffmpeg``) leaves FFmpeg's log, in the folder it runs in. The silences
+# are read from it; a runner that keeps no log there reads as a failed pass.
+FFMPEG_LOG = "ffmpeg-error.log"
 Runner = Callable[[list[str], Path, Callable[[], bool]], None]
 
 _SILENCE_START = re.compile(r"lavfi\.silence_start=(-?[0-9]+(?:\.[0-9]+)?)")
@@ -295,15 +303,20 @@ def analyse_text(cut_log: str, thumbs: bytes, silence_log: str | None, duration_
     return Analysis(duration_ms, tuple(cuts), found, quiet, silence_log is not None, identity)
 
 
-def argv(ffmpeg: Path, video: Path, *, has_audio: bool, cut_log: str, thumbs: str, silence_log: str) -> list[str]:
-    command = [str(ffmpeg), "-hide_banner", "-nostats", "-nostdin", "-i", str(video), "-filter_complex",
+def argv(ffmpeg: Path, video: Path, *, has_audio: bool, cut_log: str, thumbs: str) -> list[str]:
+    """The one pass. ``-reinit_filter:v 0`` keeps one video filter chain over a change of colour tags, so ``cut_log``
+    keeps every cut and scdet still sees the cut at the change (#1088). The audio filters must be rebuilt when the
+    audio format changes (``-reinit_filter:a 0`` fails the pass), and a rebuilt ``ametadata`` would empty its file, so
+    the silences go to FFmpeg's log (``-v info``)."""
+    command = [str(ffmpeg), "-hide_banner", "-nostats", "-nostdin", "-v", "info", "-reinit_filter:v", "0", "-i", str(video),
+               "-filter_complex",
                f"[0:v]scale={docu_shots.ANALYSIS_WIDTH}:-2,split=2[cut][slow];"
                f"[cut]scdet=threshold={docu_shots.THRESHOLD},metadata=mode=print:key=lavfi.scd.time:file={cut_log}[cuts];"
                f"[slow]fps={docu_shots.SLOW_FPS},scale={docu_shots.SLOW_W}:{docu_shots.SLOW_H}:flags=area,format=gray[thumbs]",
                "-map", "[cuts]", "-f", "null", "-", "-map", "[thumbs]", "-f", "rawvideo", thumbs]
     if has_audio:
         command += ["-map", "0:a:0", "-vn", "-af",
-                    f"silencedetect=n={SILENCE_DB}dB:d={SILENCE_MIN_MS / 1000:g},ametadata=mode=print:file={silence_log}",
+                    f"silencedetect=n={SILENCE_DB}dB:d={SILENCE_MIN_MS / 1000:g},ametadata=mode=print",
                     "-f", "null", "-"]
     return command
 
@@ -330,19 +343,21 @@ def analyse(video: Path, info: StreamInfo, cache: Path, *, ffmpeg: Path, run: Ru
     work = cache.parent
     work.mkdir(parents=True, exist_ok=True)
     stem = cache.stem
-    names = {"cut_log": f"{stem}.scdet.txt", "thumbs": f"{stem}.thumbs.gray", "silence_log": f"{stem}.silence.txt"}
-    for name in names.values():
-        (work / name).unlink(missing_ok=True)
+    names = {"cut_log": f"{stem}.scdet.txt", "thumbs": f"{stem}.thumbs.gray"}
+    log = work / FFMPEG_LOG
+    for path in (*(work / name for name in names.values()), log):
+        path.unlink(missing_ok=True)
     try:
         run(argv(ffmpeg, video, has_audio=info.has_audio, **names), work, cancelled)
         cut_log = (work / names["cut_log"]).read_text(encoding="utf-8", errors="replace")
         thumbs = (work / names["thumbs"]).read_bytes()
-        silence_log = (work / names["silence_log"]).read_text(encoding="utf-8", errors="replace") if info.has_audio else None
+        silence_log = log.read_text(encoding="utf-8", errors="replace") if info.has_audio else None
     except OSError as error:
         raise AnalysisError(f"Không phân tích được cảnh của {video.name}") from error
     finally:
         for name in names.values():
             (work / name).unlink(missing_ok=True)
+    log.unlink(missing_ok=True)
     result = analyse_text(cut_log, thumbs, silence_log, info.duration_ms, identity)
     partial = cache.with_name(cache.name + ".partial")
     partial.write_text(json.dumps(result.to_dict()), encoding="utf-8")
