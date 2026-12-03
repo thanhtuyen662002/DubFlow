@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1034
 Lease-Owner: claude/issue-1034-freesound-preview-egress-r2
-Lease-Heartbeat: 2026-12-02T22:39:37Z
-Tested-Base-SHA: 2cda4811b0763e3beb12909f43acf2177634057b
+Lease-Heartbeat: 2026-12-03T08:52:25Z
+Tested-Base-SHA: 70b890a593cb0e8376007dd42034146dfe12aca6
 Conflict-Domains: freesound-preview-egress
 Expected-Paths:
 - .claims/issue-freesound-preview-egress.md
@@ -45,3 +45,10 @@ TESTED=NOT_RUN
 INTEGRATED=NO
 ACCEPTED=NO
 BLOCKED_EXTERNAL=No known issue-specific blocker; if the authorized Claude route cannot access this branch, report the exact runtime error without opening another task/PR.
+
+## Phase ledger — Claude, 2026-12-03
+STARTED=YES (branch synchronized by merging main 70b890a5; no force-push or reset)
+CODED=YES (scripts/build_docu_audio_library.py: per-hop URL validation, manual bounded redirects with loop detection, resolve-once public-answer check, pinned connect with connected-peer check, proxy fail-closed, credential-free preview requests, no-redirect/no-cookie search opener)
+TESTED=LOCAL_PASS (tests/docu offline; injected resolver/connector/proxy lookups record every attempted peer)
+INTEGRATED=NO
+ACCEPTED=NO

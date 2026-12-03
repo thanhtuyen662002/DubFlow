@@ -6,7 +6,12 @@
 
 ``--fetch-freesound`` searches Freesound (API key in ``FREESOUND_API_KEY``) for Creative Commons 0 sounds only, in each
 group's duration range, best rated and most downloaded first, never a sound tagged voice, speech, singing or vocal, and
-downloads its HQ preview (no OAuth2). ``--ingest-local`` takes your own files: a file named after a sound effect
+downloads its HQ preview (no OAuth2). The preview download (#1034) goes only to ``freesound.org`` or ``cdn.freesound.org``
+over HTTPS on port 443, checks every redirect the same way (at most ``MAX_REDIRECTS``), connects only to an address the
+host name resolved to that is public (no loopback, private, link-local, multicast, reserved or mapped private address)
+and checks that the connected peer is that address, so a DNS answer that changes in between cannot point it elsewhere.
+It refuses to go through a proxy, which would hide the peer, and never sends the API key or a cookie; the search itself
+never follows a redirect. ``--ingest-local`` takes your own files: a file named after a sound effect
 (``rain.wav``, ``act_sub_drop.mp3``…) goes to that effect, a file in a folder named after a music folder or mood
 (``01_hook_tension``, ``dark_suspense``…) goes to that folder. Every file becomes 48 kHz stereo 16-bit WAV; an ambient
 bed becomes a seamless 30-60 s loop (silence trimmed, 1.5 s end-to-start crossfade). ``--analyze-only`` measures what is
@@ -24,12 +29,16 @@ DubFlow data folder's ``assets`` (for example ``D:\\Tools\\DubFlow\\assets``): u
 from __future__ import annotations
 
 import argparse
+import http.client
+import ipaddress
 import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -52,6 +61,12 @@ CC0 = 'license:"Creative Commons 0"'
 FIELDS = "id,name,username,license,duration,num_downloads,avg_rating,tags,previews,url"
 BANNED_TAGS = ("voice", "speech", "singing", "vocal", "vocals", "singer", "spoken", "talking")
 PREVIEW_HOSTS = ("freesound.org", "cdn.freesound.org")
+PREVIEW_PORT = 443
+MAX_REDIRECTS = 5
+REDIRECTS = (301, 302, 303, 307, 308)
+PREVIEW_TIMEOUT = 60.0
+# All a preview request carries: no Authorization, no Cookie.
+PREVIEW_HEADERS = {"User-Agent": "DubFlow audio library builder", "Accept": "audio/*", "Accept-Encoding": "identity"}
 MAX_DOWNLOAD = 60 * 1024 * 1024
 LOOP_MIN, LOOP_MAX, LOOP_FADE = 30.0, 60.0, 1.5
 # Freesound allows 60 requests a minute; a search every 1.1 s stays under it.
@@ -68,10 +83,25 @@ class LibraryError(Exception):
 
 # -- Freesound -------------------------------------------------------------------------------------------------------------
 
-def search(query: str, duration: tuple[float, float], key: str, *, opener: Callable[..., Any] = urllib.request.urlopen,
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The search request carries the API key, so it never follows a redirect: the key never leaves the search API."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+# No cookie jar, no redirects: a redirected search fails as an HTTP error.
+SEARCH_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def search_open(request: urllib.request.Request, timeout: float = 60) -> Any:
+    return SEARCH_OPENER.open(request, timeout=timeout)
+
+
+def search(query: str, duration: tuple[float, float], key: str, *, opener: Callable[..., Any] = search_open,
            page_size: int = 30) -> list[dict[str, Any]]:
     """One Freesound text search, CC0 only, within ``duration`` seconds, most relevant first. The key goes in a header,
-    never the URL."""
+    never the URL, and the search follows no redirect."""
     params = {"query": query, "filter": f"{CC0} duration:[{duration[0]:g} TO {duration[1]:g}]", "fields": FIELDS,
               "sort": "score", "page_size": str(page_size)}
     request = urllib.request.Request(API + "?" + urllib.parse.urlencode(params),
@@ -97,8 +127,11 @@ def preview_url(item: dict[str, Any]) -> str | None:
     previews = item.get("previews") if isinstance(item.get("previews"), dict) else {}
     for name in ("preview-hq-mp3", "preview-hq-ogg"):
         url = previews.get(name)
-        if isinstance(url, str) and url.startswith("https://") and urllib.parse.urlsplit(url).hostname in PREVIEW_HOSTS:
-            return url
+        try:
+            preview_target(url)
+        except LibraryError:
+            continue
+        return url
     return None
 
 
@@ -117,15 +150,188 @@ def rank(results: Iterable[dict[str, Any]], used: set[int] = frozenset(), avoid:
     return sorted(kept[:RELEVANT], key=lambda item: (rating(item) >= 4.0, int(item.get("num_downloads") or 0), rating(item)), reverse=True)
 
 
-def download(url: str, *, opener: Callable[..., Any] = urllib.request.urlopen) -> bytes:
-    if not url.startswith("https://") or urllib.parse.urlsplit(url).hostname not in PREVIEW_HOSTS:
+# -- the preview download (#1034) ------------------------------------------------------------------------------------------------
+
+def preview_target(url: Any) -> tuple[str, str]:
+    """(host, request target) of a Freesound preview URL: HTTPS, exactly one of ``PREVIEW_HOSTS`` (no IP address, no
+    other spelling), port 443, no user info. Anything else raises ``LibraryError``."""
+    if not isinstance(url, str) or not url or len(url) > 2048 or re.search(r"[\x00-\x20\x7f\\]", url):
+        raise LibraryError("refusing a malformed preview URL")
+    try:
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port
+    except ValueError as error:
+        raise LibraryError("refusing a malformed preview URL") from error
+    if parts.scheme != "https":
+        raise LibraryError("refusing a preview that is not HTTPS")
+    if "@" in parts.netloc or parts.username is not None or parts.password is not None:
+        raise LibraryError("refusing a preview URL with user info")
+    if port not in (None, PREVIEW_PORT):
+        raise LibraryError("refusing a preview on a port other than 443")
+    host = parts.hostname or ""
+    if _ip_literal(host) or host not in PREVIEW_HOSTS or parts.netloc.casefold() not in (host, f"{host}:{PREVIEW_PORT}"):
         raise LibraryError("refusing a download that is not a Freesound preview")
-    request = urllib.request.Request(url, headers={"User-Agent": "DubFlow audio library builder"})
-    with opener(request, timeout=120) as response:
-        data = response.read(MAX_DOWNLOAD + 1)
-    if len(data) > MAX_DOWNLOAD or len(data) < 1024:
-        raise LibraryError("the preview is empty or too large")
-    return data
+    if not parts.path.startswith("/"):
+        raise LibraryError("refusing a malformed preview URL")
+    return host, parts.path + (f"?{parts.query}" if parts.query else "")
+
+
+def _ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return False
+    return True
+
+
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def public_address(text: Any) -> bool:
+    """Whether ``text`` is a public unicast address: not loopback, private, shared, link-local, multicast, unspecified or
+    reserved, and not an IPv6 address that carries such an IPv4 address (mapped, NAT64, 6to4, Teredo)."""
+    try:
+        address = ipaddress.ip_address(str(text))
+    except ValueError:
+        return False
+    inside: list[Any] = [address]
+    if address.version == 6:
+        if address.ipv4_mapped is not None:
+            inside.append(address.ipv4_mapped)
+        if address.sixtofour is not None:
+            inside.append(address.sixtofour)
+        if address.teredo is not None:
+            inside.extend(address.teredo)
+        if address in _NAT64:
+            inside.append(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
+    return all(item.is_global and not (item.is_private or item.is_loopback or item.is_link_local or item.is_multicast
+                                        or item.is_unspecified or item.is_reserved) for item in inside)
+
+
+def _same_address(one: Any, other: Any) -> bool:
+    try:
+        return ipaddress.ip_address(str(one).split("%", 1)[0]) == ipaddress.ip_address(str(other).split("%", 1)[0])
+    except ValueError:
+        return False
+
+
+def resolve(host: str, port: int = PREVIEW_PORT) -> list[str]:
+    """Every IPv4 and IPv6 address ``host`` resolves to, in the resolver's order."""
+    found: list[str] = []
+    for family, _kind, _proto, _name, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP):
+        if family in (socket.AF_INET, socket.AF_INET6) and address[0] not in found:
+            found.append(address[0])
+    return found
+
+
+class PinnedHTTPS(http.client.HTTPSConnection):
+    """HTTPS to ``host`` (its name for SNI, the certificate check and the Host header) over a TCP connection to exactly
+    ``address``: nothing resolves the name again, and the connected peer must be that address."""
+
+    def __init__(self, address: str, host: str, timeout: float = PREVIEW_TIMEOUT, context: Any = None) -> None:
+        self.tls = context or ssl.create_default_context()
+        super().__init__(host, PREVIEW_PORT, timeout=timeout, context=self.tls)
+        self.address = address
+        self.peer: str | None = None
+
+    def connect(self) -> None:
+        raw = socket.create_connection((self.address, PREVIEW_PORT), self.timeout)
+        try:
+            peer = raw.getpeername()[0]
+            if not _same_address(peer, self.address) or not public_address(peer):
+                raise LibraryError("refusing a preview connection to an unexpected peer")
+            self.sock = self.tls.wrap_socket(raw, server_hostname=self.host)
+        except BaseException:
+            raw.close()
+            raise
+        self.peer = peer
+
+
+def connect(address: str, host: str, timeout: float) -> Any:
+    """An open HTTPS connection to ``host`` at exactly ``address``; its ``peer`` is the address it reached."""
+    connection = PinnedHTTPS(address, host, timeout)
+    connection.connect()
+    return connection
+
+
+def _direct(host: str, proxies: Callable[[], dict[str, str]], bypass: Callable[[str], Any]) -> None:
+    """Fail closed behind a proxy: through one, the connected peer is the proxy and the preview host's address cannot be
+    checked."""
+    configured = {str(name).casefold(): value for name, value in (proxies() or {}).items()}
+    if (configured.get("https") or configured.get("all")) and not bypass(host):
+        raise LibraryError("an HTTPS proxy is set (HTTPS_PROXY or the system settings); a Freesound preview needs a direct "
+                           "connection so its address can be checked: add freesound.org to NO_PROXY or unset the proxy")
+
+
+def _addresses(host: str, resolver: Callable[[str, int], Iterable[str]]) -> list[str]:
+    """The host's addresses, resolved once; every one of them must be public."""
+    try:
+        answers = [str(item) for item in resolver(host, PREVIEW_PORT)]
+    except (OSError, UnicodeError) as error:
+        raise LibraryError(f"could not resolve {host}") from error
+    if not answers:
+        raise LibraryError(f"could not resolve {host}")
+    if not all(public_address(answer) for answer in answers):
+        raise LibraryError(f"refusing {host}: it resolves to an address that is not public")
+    return answers
+
+
+def _open(addresses: list[str], host: str, connector: Callable[[str, str, float], Any], timeout: float) -> Any:
+    failure: Exception | None = None
+    for address in addresses:
+        try:
+            connection = connector(address, host, timeout)
+        except OSError as error:   # refused, unreachable, TLS: try the next checked address
+            failure = error
+            continue
+        peer = getattr(connection, "peer", None)
+        if peer is None or not _same_address(peer, address) or not public_address(peer):
+            connection.close()
+            raise LibraryError("refusing a preview connection to an unexpected peer")
+        return connection
+    raise LibraryError(f"could not connect to {host}: {type(failure).__name__ if failure else 'no address'}")
+
+
+def download(url: str, *, resolver: Callable[[str, int], Iterable[str]] = resolve, connector: Callable[[str, str, float], Any] = connect,
+             proxies: Callable[[], dict[str, str]] = urllib.request.getproxies, bypass: Callable[[str], Any] = urllib.request.proxy_bypass,
+             timeout: float = PREVIEW_TIMEOUT) -> bytes:
+    """A Freesound preview's bytes (1 KiB to ``MAX_DOWNLOAD``). Every hop is checked before anything connects to it:
+    the URL (``preview_target``), no proxy, every address its host resolves to (resolved once and public), then a
+    connection to exactly one of those addresses; redirects at most ``MAX_REDIRECTS``, never back to a URL already
+    asked. The request carries ``PREVIEW_HEADERS`` only."""
+    seen: set[str] = set()
+    current = url
+    for _hop in range(MAX_REDIRECTS + 1):
+        host, target = preview_target(current)
+        if current in seen:
+            raise LibraryError("refusing a preview redirect loop")
+        seen.add(current)
+        _direct(host, proxies, bypass)
+        connection = _open(_addresses(host, resolver), host, connector, timeout)
+        try:
+            connection.request("GET", target, headers=dict(PREVIEW_HEADERS))
+            response = connection.getresponse()
+            status = int(response.status)
+            if status in REDIRECTS:
+                location = response.getheader("Location")
+                if not location:
+                    raise LibraryError("refusing a preview redirect without a target")
+                current = urllib.parse.urljoin(current, location.strip())
+                continue
+            if status != 200:
+                raise LibraryError(f"Freesound answered {status} for the preview")
+            length = response.getheader("Content-Length")
+            if length is not None and (not length.strip().isdigit() or int(length) > MAX_DOWNLOAD):
+                raise LibraryError("the preview is empty or too large")
+            data = response.read(MAX_DOWNLOAD + 1)
+        except (OSError, http.client.HTTPException) as error:
+            raise LibraryError(f"the preview download failed: {type(error).__name__}") from error
+        finally:
+            connection.close()
+        if len(data) > MAX_DOWNLOAD or len(data) < 1024:
+            raise LibraryError("the preview is empty or too large")
+        return data
+    raise LibraryError(f"refusing more than {MAX_REDIRECTS} preview redirects")
 
 
 def source_of(item: dict[str, Any]) -> dict[str, Any]:
@@ -306,10 +512,12 @@ def pick(slot: dict[str, Any], key: str, used: set[int], *, opener: Callable[...
 
 
 def fetch(root: Path, key: str, ffmpeg: str, *, only: Iterable[str] = GROUPS, dry_run: bool = False, force: bool = False,
-          limit: int | None = None, opener: Callable[..., Any] = urllib.request.urlopen, log: Callable[[str], None] = print,
+          limit: int | None = None, opener: Callable[..., Any] = search_open, downloader: Callable[[str], bytes] = download,
+          log: Callable[[str], None] = print,
           convert_file: Callable[..., None] = convert, analyzer: Callable[..., dict[str, Any]] = analyze,
           pause: float = SEARCH_PAUSE, sleep: Callable[[float], None] = time.sleep) -> dict[str, int]:
-    """Fill every empty slot from Freesound (CC0). Returns counts: done, skipped (already there), missing (nothing fit)."""
+    """Fill every empty slot from Freesound (CC0). Returns counts: done, skipped (already there), missing (nothing fit).
+    ``opener`` runs the searches (with the API key), ``downloader`` the previews (without it)."""
     if not key:
         raise LibraryError(f"set {KEY_ENV} to your Freesound API key (https://freesound.org/apiv2/apply)")
     counts = {"done": 0, "skipped": 0, "missing": 0}
@@ -338,7 +546,7 @@ def fetch(root: Path, key: str, ffmpeg: str, *, only: Iterable[str] = GROUPS, dr
         with tempfile.TemporaryDirectory() as temp:
             url = preview_url(choice) or ""
             preview = Path(temp) / ("preview" + Path(urllib.parse.urlsplit(url).path).suffix)
-            preview.write_bytes(download(url, opener=opener))
+            preview.write_bytes(downloader(url))
             finish(ffmpeg, preview, root, {**slot, "trim": trim}, source_of(choice), convert_file=convert_file, analyzer=analyzer)
         counts["done"] += 1
     return counts
