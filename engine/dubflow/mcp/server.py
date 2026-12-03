@@ -55,7 +55,8 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "it current with update_profile_note (append a lesson, or replace it).")
 
 _PROJECT = {"type": "string", "description": "The project's run folder (…\\Phim tai lieu - <title>\\run-<id>), from list_projects; "
-            "it must be in the default DubFlow Output folder or one passed to list_projects as root"}
+            "it must be in a default DubFlow Output folder (the active profile's output_folder or Videos) or one passed to "
+            "list_projects as root"}
 
 
 def _tool(name: str, description: str, properties: dict[str, Any], required: list[str], *, read_only: bool = False) -> dict[str, Any]:
@@ -120,7 +121,9 @@ TOOLS = [
                        "description": "clean: every slice cropped to its own text-free window, nothing covered (best for "
                                       "footage with captions, credits or watermarks); letterbox_235 hides low captions"},
            "burn_end_credits": {"type": "boolean"}, "source_language": {"type": "string", "enum": ["zh", "en"]},
-           "sources": {"type": "array", "minItems": 2, "maxItems": 15, "items": _SOURCE}},
+           "sources": {"type": "array", "minItems": 2, "maxItems": 15, "items": _SOURCE},
+           "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output' (absolute, existing). Default: the "
+                           "active profile's output_folder (Thư mục kết quả), else the user's Videos"}},
           ["title", "target_minutes", "sources"]),
     _tool("get_script_brief", "What to write the script from: the rules, each chapter's purpose and word budget, the timed source lines "
           "and the quantity facts with US conversions. A source with speech false has no lines; plan_visuals still uses its "
@@ -156,7 +159,8 @@ TOOLS = [
            "clear": {"type": "boolean"}}, ["project", "source_id"]),
     _tool("list_projects", "List DubFlow documentary projects, newest first, with what each has (script, narration, plan, rough cut).",
           {"root": {"type": "string", "description": "A 'DubFlow Output' folder to search (absolute path); its projects "
-                            "can then be used in this session. Default: the user's Videos\\DubFlow Output"}}, [],
+                            "can then be used in this session. Default: the DubFlow Output in the active profile's "
+                            "output_folder (Thư mục kết quả) and the user's Videos\\DubFlow Output"}}, [],
           read_only=True),
     _tool("inspect_timeline_state", "The project's timeline: chapters, scenes with narration and times, the B-roll slices of each scene, "
           "labels, plan warnings (e.g. burned-in captions), review flags, pacing and the rough cut / CapCut state.",
@@ -356,13 +360,51 @@ def _text(value: Any) -> list[dict[str, Any]]:
 
 
 class Server:
-    def __init__(self, install: mcp_tools.Install, *, roots: Callable[[], list[Path]] = mcp_tools.default_roots,
+    def __init__(self, install: mcp_tools.Install, *, roots: Callable[[], list[Path]] | None = None,
                  activity: Path | None | bool = True) -> None:
         self.install = install
         # What the desktop app shows while a client works; False/None turns it off (tests).
         self.activity = Activity(default_path(install.model_root) if activity is True else (activity or None))
-        self.roots = roots
-        self.chosen: list[Path] = []  # roots passed to list_projects, canonical
+        # Read on every call, so a results folder changed in the app counts at once.
+        self.roots = roots or self.default_roots
+        self.chosen: list[Path] = []  # roots passed to list_projects or made by create_project, canonical
+
+    def default_roots(self) -> list[Path]:
+        """Videos\\DubFlow Output and, when the active profile sets one, <its output_folder>\\DubFlow Output."""
+        return mcp_tools.default_roots(profiles.output_folder(self.install.model_root.parent))
+
+    def results_base(self, given: Any = None) -> Path | None:
+        """Where a new result goes (it gets ``DubFlow Output``), as the app's pages choose it: ``output_root`` when given,
+        else the active profile's output_folder (Thư mục kết quả); None when neither is set, for the tool's own default.
+
+        A folder that is set but cannot be used is refused, never swapped for Videos on the system drive the user
+        moved away from, and never a folder in DubFlow's source-media store.
+        """
+        data_root = self.install.model_root.parent
+        store = data_root / "source-media"
+        if given:
+            return intake.results_base(given, store=store, what="output_root")
+        folder = profiles.output_folder(data_root)
+        if folder is None:
+            return None
+        try:
+            return intake.results_base(folder, store=store, what="Thư mục kết quả (output_folder) của hồ sơ đang dùng")
+        except DocuError as error:
+            raise DocuError(f"{error.message}. Sửa output_folder bằng update_profile_settings, hoặc truyền output_root") from None
+
+    def _with_results_base(self, args: dict[str, Any]) -> dict[str, Any]:
+        """A create call's arguments with output_root defaulting to the user's chosen results folder, as the app's
+        Tổng hợp and Bán hàng pages pass it; without one the tool keeps its own default (beside its first input)."""
+        if args.get("output_root"):
+            return args
+        base = self.results_base()
+        return {**args, "output_root": str(base)} if base is not None else args
+
+    def _remember(self, run: Path) -> None:
+        """Lets this session open a run just made, whichever DubFlow Output it is in."""
+        root = mcp_tools.output_root(str(run.parent.parent))
+        if root not in self.allowed_roots():
+            self.chosen.append(root)
 
     def _outputs(self, name: str, args: dict[str, Any]) -> Any:
         install = self.install
@@ -385,7 +427,8 @@ class Server:
         if name == "suggest_post":
             return outputs.suggest(args)
         if name == "create_compilation":
-            return outputs.create_compilation(args, install, record_run=studio.record_run(install.model_root.parent))
+            return outputs.create_compilation(self._with_results_base(args), install,
+                                              record_run=studio.record_run(install.model_root.parent))
         if name == "get_compilation":
             return outputs.compilation(args.get("run"))
         return outputs.list_compilations(roots())
@@ -474,7 +517,8 @@ class Server:
         if name == "list_vietnamese_voices":
             return _text(studio.voices(install.app_root))
         if name == "create_product_video":
-            return _text(studio.create_product_video(args, install, record_run=studio.record_run(install.model_root.parent),
+            return _text(studio.create_product_video(self._with_results_base(args), install,
+                                                     record_run=studio.record_run(install.model_root.parent),
                                                      base_default=intake.default_base()))
         if name == "get_product_video":
             return _text(studio.product_video(args.get("run")))
@@ -514,12 +558,16 @@ class Server:
         if name == "list_voices":
             return _text(intake.voices(install.app_root))
         if name == "create_project":
+            # As the page's Tạo dự án: <chosen results folder or Videos>\DubFlow Output\Phim tai lieu - <title>\run-<id>.
             created = intake.create_project(title=str(args.get("title") or ""), topic=str(args.get("topic") or ""),
                                             target_minutes=args.get("target_minutes"), framing=args.get("framing") or "letterbox_235",
                                             burn_end_credits=bool(args.get("burn_end_credits", True)), sources=args.get("sources"),
                                             app_root=install.app_root, model_root=install.model_root, ffmpeg=install.ffmpeg,
-                                            ffprobe=install.ffprobe, language=args.get("source_language") or "zh")
-            intake.record_run(install.model_root.parent, Path(created["project"]))
+                                            ffprobe=install.ffprobe, base=self.results_base(args.get("output_root")),
+                                            language=args.get("source_language") or "zh")
+            run = Path(created["project"])
+            intake.record_run(install.model_root.parent, run)
+            self._remember(run)
             return _text({**created, "next": "get_script_brief, then save_script"})
         if name == "list_projects":
             if args.get("root"):

@@ -57,12 +57,14 @@ TOOLS = [
            "music": {"type": "string", "description": "Absolute path of a music file (MP3, M4A, AAC, WAV, OGG, FLAC)"},
            "music_volume": {"type": "number", "minimum": 0, "maximum": 1, "description": "Default 0.15"},
            "background": {"type": "string", "description": "Absolute path of a background image (chi-chu)"},
-           "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output'; default next to the first visual, or Videos"}},
+           "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output'; default the active profile's "
+                           "output_folder (Thư mục kết quả), else next to the first visual, or Videos"}},
           ["name", "scripts", "voice_id"]),
     _tool("get_product_video", "Progress and results of a product video run: state (RUNNING, COMPLETED, FAILED, CANCELLED), how many "
           "videos are done, the message, and the finished MP4 files.", {"run": _RUN_ARG}, ["run"], read_only=True),
     _tool("list_product_videos", "Product video runs (Bán hàng), newest first, with their state.",
-          {"root": {"type": "string", "description": "A 'DubFlow Output' folder; default the user's Videos\\DubFlow Output"}}, [],
+          {"root": {"type": "string", "description": "A 'DubFlow Output' folder; default the one in the active profile's "
+                    "output_folder and the user's Videos\\DubFlow Output"}}, [],
           read_only=True),
 ]
 

@@ -87,6 +87,30 @@ def default_base() -> Path:
     return Path(os.environ.get("USERPROFILE") or Path.home()) / "Videos"
 
 
+def results_base(value: Any, *, store: Path, what: str) -> Path:
+    """A results folder the user chose (it gets ``DubFlow Output``), canonical, as the app's ``docu_create`` takes one.
+
+    It must be an absolute path to an existing folder outside DubFlow's ``source-media`` store (``store``), so a new
+    run never lands in the store, through a link or otherwise. ``what`` names where the folder came from in the error.
+    """
+    text = str(value or "").strip()
+    if not text or any(ord(ch) < 32 for ch in text) or not Path(text).is_absolute():
+        raise DocuError(f"{what}: cần đường dẫn thư mục đầy đủ (vd. D:\\Kenh A\\Ket qua), không phải “{text[:200]}”")
+    try:
+        real = Path(text).resolve(strict=True)
+    except OSError:
+        raise DocuError(f"{what}: không tìm thấy thư mục {text[:200]}; tạo thư mục đó hoặc chọn thư mục khác") from None
+    if not real.is_dir():
+        raise DocuError(f"{what}: {text[:200]} không phải là thư mục")
+    try:
+        reserved = store.resolve()
+    except OSError:
+        reserved = store
+    if real == reserved or reserved in real.parents or any(part.name.casefold() == "source-media" for part in (real, *real.parents)):
+        raise DocuError(f"{what}: {text[:200]} nằm trong kho source-media của DubFlow; chọn thư mục khác")
+    return real
+
+
 def downloaded_info(video: Path) -> dict[str, Any]:
     """What ``download`` recorded next to a video (``info.json``: page url, provider, title, creator), or nothing."""
     try:
