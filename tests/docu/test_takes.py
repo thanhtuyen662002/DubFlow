@@ -2,15 +2,19 @@
 a pan alone, and tells two shots of one view apart from two views."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import shutil
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
 
-from engine.dubflow.docu import continuity, matcher, takes
+from engine.dubflow.docu import continuity, matcher, shots, takes
 
 H, W = takes.HEIGHT, takes.WIDTH
+FFMPEG = os.environ.get("DUBFLOW_TEST_FFMPEG") or shutil.which("ffmpeg")
 
 
 def _texture(seed: int, height: int = H, width: int = W) -> np.ndarray:
@@ -85,6 +89,11 @@ class OneTakeScanTests(unittest.TestCase):
         with TemporaryDirectory() as folder:
             found = takes.spans(_scan(_hold(dim, 120, 6), Path(folder)))
         self.assertEqual(found, [])
+        # A city at night: near black and flat, but nothing around it is brighter: no fade either.
+        night = _texture(16) / 200 * 6 + 6
+        with TemporaryDirectory() as folder:
+            found = takes.spans(_scan(_hold(night, 120, 16), Path(folder)))
+        self.assertEqual(found, [])
 
     def test_a_faint_hard_cut_is_found(self):
         # Two different pictures of the same brightness back to back: scdet can score it under its threshold.
@@ -119,6 +128,48 @@ class OneTakeScanTests(unittest.TestCase):
         value = {"spans": [[1.0, 1.5, "dissolve"], [4.0, 4.1, "cut"]]}
         self.assertEqual(takes.cut_times(value), [1.0, 1.5, 4.0, 4.1])
         self.assertEqual(takes.summary(value), {"spans": 2, "seconds": 0.6, "dissolve": 1, "cut": 1})
+
+
+class CrashZoomTests(unittest.TestCase):
+    def test_a_crash_zoom_between_two_steady_views_is_cut(self):
+        # A crash zoom is one picture scaled 3.5 times in 0.4 s. The shot scan's gradual-change rule (shots.slow_cuts,
+        # the whip-pan rule: a big change between two steady sides) cuts it on both sides, so the one-take scan does not
+        # look for it again.
+        big = _texture(21, shots.SLOW_H * 8, shots.SLOW_W * 8)
+
+        def zoomed(factor: float) -> np.ndarray:
+            rows, cols = int(big.shape[0] / factor), int(big.shape[1] / factor)
+            top, left = (big.shape[0] - rows) // 2, (big.shape[1] - cols) // 2
+            ys = top + (np.arange(shots.SLOW_H) * rows / shots.SLOW_H).astype(int)
+            xs = left + (np.arange(shots.SLOW_W) * cols / shots.SLOW_W).astype(int)
+            return big[np.ix_(ys, xs)]
+        rng = np.random.default_rng(21)
+        samples = [zoomed(1.0)] * 10 + [zoomed(1.6), zoomed(2.6)] + [zoomed(3.5)] * 10   # 5 a second
+        raw = np.clip(np.rint(np.stack([s + rng.normal(0, 1, s.shape) for s in samples])), 0, 255).astype(np.uint8)
+        cuts = shots.slow_cuts(raw.tobytes(), len(samples) / shots.SLOW_FPS)
+        self.assertEqual(len(cuts), 2, cuts)
+        self.assertLess(cuts[0], 2.0)
+        self.assertGreater(cuts[1], 2.4)
+
+
+@unittest.skipUnless(FFMPEG, "needs FFmpeg")
+class RealVideoTests(unittest.TestCase):
+    def test_a_dissolve_and_a_fade_out_decoded_by_ffmpeg(self):
+        # 2 s of a test card, a 0.6 s cross-dissolve into a slow Mandelbrot zoom, then a 0.4 s fade to black at 4.2 s.
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            video = folder / "clip.mkv"
+            graph = "[0:v][1:v]xfade=transition=fade:duration=0.6:offset=2,fade=t=out:st=4.2:d=0.4,format=yuv420p[v]"
+            subprocess.run([FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=320x180:rate=30:duration=3",
+                            "-f", "lavfi", "-i", "mandelbrot=size=320x180:rate=30,trim=duration=3,setpts=PTS-STARTPTS",
+                            "-filter_complex", graph, "-map", "[v]", "-c:v", "ffv1", str(video)], check=True, capture_output=True)
+            value = takes.scan(video, ffmpeg=Path(FFMPEG), cache=folder / "take_scan.json", identity=takes.identity_of(video),
+                               duration=5.0)
+        found = takes.spans(value)
+        self.assertTrue(_inside(found, 2.0, 2.6, "dissolve"), found)
+        self.assertTrue(_inside(found, 4.2, 5.0, "fade"), found)
+        self.assertFalse(_inside(found, 0.3, 1.7), found)
+        self.assertEqual(value["frames"], 150)
 
 
 class SameViewTests(unittest.TestCase):

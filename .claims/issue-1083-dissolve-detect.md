@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1083
 Lease-Owner: Claude/issue-1083-dissolve-detect
-Lease-Heartbeat: 2026-12-03T07:45:00Z
-Tested-Base-SHA: 54a73633ccfc6a37a1cd6add429e45738f7a737f
+Lease-Heartbeat: 2026-12-03T08:20:49Z
+Tested-Base-SHA: 70b890a593cb0e8376007dd42034146dfe12aca6
 Conflict-Domains: docu-engine
 Expected-Paths:
 - .claims/issue-1083-dissolve-detect.md

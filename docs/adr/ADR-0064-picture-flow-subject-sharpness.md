@@ -154,3 +154,5 @@ matcher (with the face scan) from the same script, timeline and scans. No narrat
   and downloads the 232 KB face model once.
 - The render's own blocking (7:28) is found, not fixed. Its cause is the software `h264_mf` fallback writing H.264
   Constrained Baseline at 8 Mb/s; the encoder fix is a separate change (#1075, merged in #1076).
+- A shot of `shots.json` can still hold a dissolve, a fade or a faint hard cut that `scdet` scores too low, and a
+  repeat can move to another shot of the same view. ADR-0065 (#1083) adds a one-take scan for both.

@@ -14,7 +14,8 @@ grey frames at ``FPS`` frames a second and finds, as spans of source seconds:
   closer to the blend than to either neighbour moved by the best block shift (``MOTION_FIT``). A dissolve is two
   images overlaid; a pan is one image moving;
 * ``fade``: a run of flat frames (spread under ``FLAT_STD``, near black or near white: ``FLAT_LEVEL``) with the
-  brightness ramp that leads into it or out of it. A dark, low-contrast scene (a starfield, a night sky) is not flat;
+  brightness ramp that leads into it or out of it, when the picture on either side is ``FLAT_CONTRAST`` brighter or
+  darker. A dark, low-contrast scene (a starfield, a city at night) is not a fade;
 * ``cut``: a frame change much bigger than the frames around it (``CUT_RATIO``) and alone among them (``CUT_ALONE``:
   a timelapse or a strobe changes every few frames) that no block shift explains (``CUT_OTHER``): two views back to
   back that scdet scored under its threshold. Its span is the two frames themselves.
@@ -49,6 +50,7 @@ SEARCH = 3                  # block shift searched around the global (phase corr
 # Fades and flat frames.
 FLAT_STD = 6.0
 FLAT_LEVEL = 20.0           # a flat frame is near black (mean under this) or near white (over 255 minus this)
+FLAT_CONTRAST = 10.0        # grey levels between the flat frames and the picture on one side at least
 RAMP_STEP = 0.4             # grey levels per frame that still count as ramping into or out of a flat run
 RAMP_MAX = 45               # frames
 # Hard cuts scdet missed.
@@ -319,13 +321,16 @@ def judge(mean: Any, spread: Any, blends: Sequence[Sequence[Any]], cuts: Sequenc
                 low = j
             else:
                 high = j
+        edges = [abs(float(mean[j]) - level) for j in (low - 1, low, high, high + 1) if 0 <= j < n]
+        if max(edges) < FLAT_CONTRAST:
+            continue
         found.append(((low - PAD) / FPS, (high + PAD) / FPS, "fade"))
     for t, _change, other in cuts:
         if other >= CUT_OTHER:
             found.append(((int(t) - 1) / FPS, int(t) / FPS, "cut"))
     merged: list[list[Any]] = []
     for a, b, kind in sorted(found):
-        a = max(0.0, a)
+        a, b = max(0.0, a), min(b, n / FPS) if n else b
         if merged and a <= merged[-1][1]:
             if b - a > merged[-1][3]:
                 merged[-1][2], merged[-1][3] = kind, b - a
