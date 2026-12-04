@@ -33,6 +33,23 @@ def _folder(video: Any) -> str:
 _CANDIDATE_STATUS = {"new": "Mới", "shortlisted": "Đã chọn", "rejected": "Loại", "project_created": "Đã tạo dự án"}
 
 
+def _candidate_marks(args: dict[str, Any]) -> str:
+    """"Đánh dấu 1 ứng viên là “Đã chọn”", or for ``updates`` "Đánh dấu 5 ứng viên: 1 “Đã tạo dự án”, 4 “Loại”"."""
+    def name(status: Any) -> str:
+        return _CANDIDATE_STATUS.get(str(status), str(status)[:20])
+
+    updates = args.get("updates")
+    if not isinstance(updates, list):
+        return f"Đánh dấu 1 ứng viên là “{name(args.get('status'))}”"
+    counts: dict[str, int] = {}
+    for update in updates:
+        status = name(update.get("status") if isinstance(update, dict) else None)
+        counts[status] = counts.get(status, 0) + 1
+    if len(counts) == 1:
+        return f"Đánh dấu {len(updates)} ứng viên là “{next(iter(counts))}”"
+    return f"Đánh dấu {len(updates)} ứng viên: " + ", ".join(f"{count} “{status}”" for status, count in counts.items())
+
+
 def _folder_name(value: Any) -> str:
     """A SKU project by its folder: <name> [<sku>] of …/Ban hang - <name> [<sku>] (ADR-0065)."""
     name = Path(str(value or "").replace("\\", "/")).name
@@ -101,11 +118,10 @@ def label(tool: str, args: dict[str, Any]) -> str:
                                           + ", ".join(sorted(args.get("changes") or {}) if isinstance(args.get("changes"), dict) else [])[:80],
         "verify_product_match": lambda: f"Kiểm định khớp mẫu dự án sản phẩm {_folder_name(args.get('project_dir'))}",
         "export_product_post_package": lambda: f"Xuất gói đăng bài của dự án sản phẩm {_folder_name(args.get('project_dir'))}",
-        # #1133: Kho ứng viên.
+        # #1133 / #1137: Kho ứng viên.
         "list_affiliate_candidates": lambda: "Xem kho ứng viên sản phẩm"
                                              + (f" (từ khóa “{arg('keyword', 40)}”)" if args.get("keyword") else ""),
-        "mark_affiliate_candidate": lambda: f"Đánh dấu {len(args.get('keys') or []) if isinstance(args.get('keys'), list) else 0} ứng viên "
-                                            f"là “{_CANDIDATE_STATUS.get(str(args.get('status')), str(args.get('status'))[:20])}”",
+        "mark_affiliate_candidate": lambda: _candidate_marks(args),
         # #998: lồng tiếng through the app's queue.
         "queue_dubbing_job": lambda: f"Gửi video vào Hàng đợi lồng tiếng: {Path(str(args.get('video') or '')).name[:100]}",
         "get_dubbing_job": lambda: f"Xem tiến độ lồng tiếng {arg('id', 40)}",

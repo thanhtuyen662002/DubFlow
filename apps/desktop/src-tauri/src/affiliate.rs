@@ -214,7 +214,8 @@ pub const READ_SCRIPT: &str = r##"(() => {
   };
   const meta = (name) => flat((document.querySelector(`meta[property='${name}'], meta[name='${name}']`) || {}).content, 4000);
   const SHORT = /^https:\/\/(s\.shopee\.vn|shope\.ee|shp\.ee|vn\.shp\.ee|vt\.tiktok\.com|vm\.tiktok\.com)\/[^\s"'<>]+$/i;
-  const result = { url: location.href, canonical: "", name: "", price: "", description: "", shop: "", commission: "", images: [], links: [] };
+  const result = { url: location.href, canonical: "", name: "", price: "", description: "", shop: "", commission: "", rating: "", sold: "",
+    estCommission: "", images: [], links: [] };
   try {
     let product = null;
     for (const script of document.querySelectorAll("script[type='application/ld+json']")) {
@@ -281,8 +282,42 @@ pub const READ_SCRIPT: &str = r##"(() => {
     }
 
     const text = String(document.body ? document.body.innerText : "").slice(0, 300000);
-    const commission = text.match(/(?:hoa\s*hồng|commission)[^\n%]{0,40}?(\d{1,2}(?:[.,]\d{1,2})?\s?%)/i);
-    result.commission = commission ? commission[1].replace(/\s/g, "") : "";
+    const lines = text.split("\n").map((line) => flat(line, 200)).filter(Boolean).slice(0, 20000);
+    // Shopee Affiliate's "Chi tiết Hoa hồng Sản phẩm": the rate of the "Mạng xã hội" channel (where a video earns), on
+    // its line or one of the three after it; else the first rate after a commission label.
+    for (let i = 0; i < lines.length && !result.commission; i++) {
+      if (!/mạng xã hội|social media/i.test(lines[i])) continue;
+      for (let j = i; j < lines.length && j <= i + 3 && !result.commission; j++) {
+        const found = /(\d{1,2}(?:[.,]\d{1,2})?)\s?%/.exec(lines[j]);
+        if (found) result.commission = found[1] + "%";
+      }
+    }
+    if (!result.commission) {
+      const commission = text.match(/(?:hoa\s*hồng|commission)[^\n%]{0,40}?(\d{1,2}(?:[.,]\d{1,2})?\s?%)/i);
+      result.commission = commission ? commission[1].replace(/\s/g, "") : "";
+    }
+    // "Hoa hồng ước tính": the amount on its line (after the label) or on one of the two after it.
+    const MONEY = /₫\s?\d[\d.,]*|\d[\d.,]*\s?(?:₫|đ(?![\p{L}])|vnđ|vnd)/iu;
+    for (let i = 0; i < lines.length && !result.estCommission; i++) {
+      const label = /hoa\s*hồng\s*ước\s*tính|estimated\s*commission/i.exec(lines[i]);
+      if (!label) continue;
+      for (let j = i; j < lines.length && j <= i + 2 && !result.estCommission; j++) {
+        const found = MONEY.exec(j === i ? lines[j].slice(label.index + label[0].length) : lines[j]);
+        if (found) result.estCommission = found[0];
+      }
+    }
+    // The rating: "4.9" beside stars or "/5", or on a line of its own with a count of ratings in the three after it.
+    for (let i = 0; i < lines.length && !result.rating; i++) {
+      const beside = /(?:★|⭐)\s?([1-5][.,]\d)(?![\d.,])|(?:^|\s)([1-5][.,]\d)\s?(?:★|⭐|\/\s?5)(?![\d])/.exec(lines[i]);
+      if (beside) result.rating = beside[1] || beside[2];
+      else if (/^[1-5][.,]\d$/.test(lines[i]) && lines.slice(i + 1, i + 4).some((line) => /đánh giá|ratings?|reviews?/i.test(line))) result.rating = lines[i];
+    }
+    // How many were sold: "Đã bán 10k+", "10k+ lượt bán", or a number on the line before "Đã bán".
+    for (let i = 0; i < lines.length && !result.sold; i++) {
+      const found = /(?:đã bán|sold)\s*:?\s*\d[\d.,]*\s?[kKmM]?\+?|\d[\d.,]*\s?[kKmM]?\+?\s*(?:đã bán|lượt bán|sold)/i.exec(lines[i]);
+      if (found) result.sold = found[0];
+      else if (/^(đã bán|sold|lượt bán)$/i.test(lines[i]) && i > 0 && /^\d[\d.,]*\s?[kKmM]?\+?$/.test(lines[i - 1])) result.sold = lines[i - 1] + " " + lines[i];
+    }
 
     const addImage = (value) => { const url = abs(value); if (url.startsWith("https://") && !result.images.includes(url) && result.images.length < 60) result.images.push(url); };
     for (const value of [].concat(product.image || [])) addImage(typeof value === "string" ? value : value && (value.url || value.contentUrl));
@@ -313,7 +348,8 @@ pub const READ_SCRIPT: &str = r##"(() => {
 /// Reads the product cards a list page shows (a search, a category, Shopee Affiliate's or TikTok's offer list), run
 /// only when the user presses "Quét danh sách trên trang". Read only: no click, scroll, network request or form; the
 /// page shows what the user scrolled to, and that is what is read. A card is the largest element (up to 8 levels
-/// above a product link) that holds one product only; it gives its link, text lines, first photo and shop name. The
+/// above a product link) that holds one product only; it gives its link, text lines, first photo, shop name and the
+/// short texts of its pictures and labels (a Mall / Yêu thích+ / Xtra badge drawn as a picture). The
 /// host replaces `__START__` and `__BATCH__` to read the cards `START..START+BATCH` of the page's `total`, so a page
 /// with any number of cards is read in several runs. Everything returned is checked by
 /// `affiliate_candidates::parse_batch`.
@@ -327,12 +363,15 @@ pub const LIST_SCRIPT: &str = r##"(() => {
     if (url.protocol !== "https:") return "";
     const host = url.hostname.toLowerCase(), path = url.pathname;
     if (/(^|\.)shopee\.vn$|^shopee\.com\.vn$/.test(host)) {
-      const found = /-i\.\d+\.(\d+)/.exec(path) || /^\/product\/\d+\/(\d+)/.exec(path) || /^\/offer\/product_offer\/(\d+)/.exec(path);
-      return found ? "shopee:" + found[1] : "";
+      const offer = /^\/offer\/product_offer\/(\d+)(?:\/(\d+))?/.exec(path);
+      const found = /-i\.\d+\.(\d+)/.exec(path) || /^\/product\/\d+\/(\d+)/.exec(path);
+      return found ? "shopee:" + found[1] : offer ? "shopee:" + (offer[2] || offer[1]) : "";
     }
     if (/(^|\.)tiktok\.com$/.test(host)) {
       const found = /\/(?:product|pdp)\/(?:[^?#]*\/)?(\d{6,})/.exec(path) || /^(\d{6,})$/.exec(url.searchParams.get("product_id") || "");
-      return found ? "tiktok_shop:" + found[1] : "";
+      if (found) return "tiktok_shop:" + found[1];
+      // A product page without a readable id is one product by its link (never by its title).
+      return /\/(?:product|pdp)\/[^/]/.test(path) ? "tiktok_shop:url:" + host + path : "";
     }
     return "";
   };
@@ -392,7 +431,16 @@ pub const LIST_SCRIPT: &str = r##"(() => {
         }
       }
       const named = card.querySelector("[class*='shop-name' i], [class*='shopname' i], [class*='seller-name' i], [class*='store-name' i], [data-e2e*='shop-name' i]");
-      result.cards.push({ href, title, lines, image, shop: flat(named && (named.innerText || named.textContent), 200) });
+      // A shop's badge (Mall, Yêu thích+) or HOA HỒNG XTRA drawn as a picture: the short texts of its pictures and labels.
+      const badges = [];
+      for (const el of card.querySelectorAll("img[alt], [aria-label], [title]")) {
+        for (const value of [el.getAttribute("alt"), el.getAttribute("aria-label"), el.getAttribute("title")]) {
+          const label = flat(value, 60);
+          if (label && label.length <= 40 && !badges.includes(label) && badges.length < 12) badges.push(label);
+        }
+        if (badges.length >= 12) break;
+      }
+      result.cards.push({ href, title, lines, image, shop: flat(named && (named.innerText || named.textContent), 200), badges });
     }
   } catch (error) {
     return JSON.stringify({ error: String(error).slice(0, 200) });
@@ -410,7 +458,7 @@ const MAX_LIST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LIST_RUNS: usize = 2000;
 
 #[derive(Deserialize, Default)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 struct RawRead {
     url: String,
     canonical: String,
@@ -419,6 +467,9 @@ struct RawRead {
     description: String,
     shop: String,
     commission: String,
+    rating: String,
+    sold: String,
+    est_commission: String,
     images: Vec<String>,
     links: Vec<String>,
     error: Option<String>,
@@ -435,6 +486,12 @@ pub struct ProductRead {
     pub description: String,
     pub shop_name: String,
     pub commission: String,
+    /// The star rating the page shows ("4.9"), else "".
+    pub rating: String,
+    /// How many were sold ("Đã bán 10k+"), else "".
+    pub sold: String,
+    /// Shopee Affiliate's "Hoa hồng ước tính" (commission per order, "₫41.905"), else "".
+    pub est_commission: String,
     pub affiliate_links: Vec<String>,
     pub images: Vec<String>,
     pub missing: Vec<&'static str>,
@@ -454,14 +511,16 @@ pub(crate) fn text(value: &str, limit: usize, lines: bool) -> String {
     kept.trim().chars().take(limit).collect::<String>().trim().to_owned()
 }
 
-/// Whether `url` (an allowed https link) is a product page: Shopee `…-i.<shop>.<item>` or `/product/…`, TikTok
-/// `/product/…` or `/pdp/…`. A home, search or dashboard page is not kept as the product's link.
+/// Whether `url` (an allowed https link) is a product page: Shopee `…-i.<shop>.<item>`, `/product/…` or Shopee Affiliate's
+/// `/offer/product_offer/<item>` ("Chi tiết Hoa hồng Sản phẩm"), TikTok `/product/…` or `/pdp/…`. A home, search or
+/// dashboard page is not kept as the product's link.
 fn product_page(url: &str) -> bool {
     let rest = &url[8..];
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
     let path = rest[host.len()..].split(['?', '#']).next().unwrap_or_default();
     if host_allowed(&host, &SHOPEE_HOSTS) {
-        return path.starts_with("/product/") || path.match_indices("-i.").any(|(at, _)| {
+        let offer = path.strip_prefix("/offer/product_offer/").is_some_and(|rest| rest.bytes().next().is_some_and(|byte| byte.is_ascii_digit()));
+        return offer || path.starts_with("/product/") || path.match_indices("-i.").any(|(at, _)| {
             let mut parts = path[at + 3..].splitn(2, '.');
             let shop = parts.next().unwrap_or_default();
             let item = parts.next().unwrap_or_default();
@@ -538,6 +597,9 @@ pub fn parse_read(platform: &'static str, json_text: &str) -> Result<ProductRead
         description: text(&raw.description, DESCRIPTION_LIMIT, true),
         shop_name: text(&raw.shop, SHOP_LIMIT, false),
         commission: text(&raw.commission, COMMISSION_LIMIT, false),
+        rating: affiliate_candidates::rating_in(&text(&raw.rating, 20, false)).unwrap_or_default(),
+        sold: affiliate_candidates::sold_in(&text(&raw.sold, 60, false)).filter(|sold| sold.bytes().any(|byte| byte.is_ascii_digit())).unwrap_or_default(),
+        est_commission: affiliate_candidates::money_in(&text(&raw.est_commission, 60, false)).map(|(amount, _)| amount).unwrap_or_default(),
         affiliate_links: links,
         images,
         missing: Vec::new(),
@@ -828,6 +890,9 @@ mod tests {
             description: "Dung tích 5L\n\nChống dính".into(),
             shop_name: String::new(),
             commission: "12%".into(),
+            rating: String::new(),
+            sold: String::new(),
+            est_commission: String::new(),
             affiliate_links: vec!["https://s.shopee.vn/AbCdEf123".into(), "https://vt.tiktok.com/ZS123/".into()],
             images: vec!["https://down-vn.img.susercontent.com/file/vn-11134207-abc".into(),
                          "https://down-vn.img.susercontent.com/file/vn-11134207-def".into(),
@@ -839,6 +904,34 @@ mod tests {
         assert!(read(serde_json::json!({"error": "TypeError"})).unwrap_err().contains("TypeError"));
         assert!(parse_read("shopee", "null").is_err());
         assert!(parse_read("shopee", &serde_json::to_string("{\"name\": 5}").unwrap()).is_err(), "a field of another type is refused");
+    }
+
+    #[test]
+    fn the_commission_detail_page_gives_its_rate_estimate_rating_and_sold_count() {
+        // Shopee Affiliate's "Chi tiết Hoa hồng Sản phẩm": the page is the product's link; what the script found is checked.
+        let found = read(serde_json::json!({
+            "url": "https://affiliate.shopee.vn/offer/product_offer/22334455667?from=list",
+            "name": "Máy hút bụi cầm tay", "price": "₫289.000", "commission": "14,5%",
+            "rating": " 4,9 ", "sold": "10k+ Đã bán", "estCommission": "₫41.905",
+        })).unwrap();
+        assert_eq!(found.product_url, "https://affiliate.shopee.vn/offer/product_offer/22334455667?from=list");
+        assert_eq!((found.commission.as_str(), found.rating.as_str(), found.sold.as_str(), found.est_commission.as_str()),
+                   ("14,5%", "4.9", "10k+ Đã bán", "₫41.905"));
+        // Untrusted text that is not what its field says is dropped.
+        let odd = read(serde_json::json!({"rating": "9.9", "sold": "Đã bán", "estCommission": "Xem chi tiết\u{202E}"})).unwrap();
+        assert_eq!((odd.rating.as_str(), odd.sold.as_str(), odd.est_commission.as_str()), ("", "", ""));
+        assert_eq!(odd.missing.len(), 8, "rating, sold count and estimate are extras, never named as missing");
+    }
+
+    #[test]
+    fn the_read_script_reads_the_social_media_rate_and_the_estimate_without_acting() {
+        for needle in ["mạng xã hội|social media", r"hoa\s*hồng\s*ước\s*tính", "estCommission", "đã bán|lượt bán|sold"] {
+            assert!(READ_SCRIPT.contains(needle), "{needle}");
+        }
+        for forbidden in [".click(", "scrollBy", "scrollTo", "scrollIntoView", "fetch(", "XMLHttpRequest", "sendBeacon", ".submit(", "dispatchEvent",
+                          "WebSocket", "localStorage", "document.cookie", "window.open", "location.assign", "location.href ="] {
+            assert!(!READ_SCRIPT.contains(forbidden), "READ_SCRIPT never uses {forbidden}");
+        }
     }
 
     #[test]
@@ -873,6 +966,9 @@ mod tests {
         assert_eq!(LIST_SCRIPT.matches("__BATCH__").count(), 1);
         let script = LIST_SCRIPT.replace("__START__", "150").replace("__BATCH__", "150");
         assert!(script.contains("const START = 150, BATCH = 150;") && script.contains("cards.slice(START, START + BATCH)"));
+        // Keys as affiliate_candidates::candidate_key (one shop's listing; a TikTok page without an id by its link), and badges.
+        assert!(script.contains("offer[2] || offer[1]") && script.contains("\"tiktok_shop:url:\" + host + path") && script.contains("badges.length < 12"));
+        assert!(!script.contains("title.toLowerCase()"), "cards are never grouped by their title");
         for forbidden in [".click(", "scrollBy", "scrollTo", "scrollIntoView", "fetch(", "XMLHttpRequest", "sendBeacon", ".submit(", "dispatchEvent",
                           "setInputFiles", "WebSocket", "localStorage", "document.cookie", ".focus(", "window.open", "location.assign", "location.href ="] {
             assert!(!LIST_SCRIPT.contains(forbidden), "LIST_SCRIPT never uses {forbidden}");
@@ -888,6 +984,8 @@ mod tests {
         assert!(!product_page("https://shopee.vn/"));
         assert!(!product_page("https://shopee.vn/search?keyword=x-i.1.2"));
         assert!(!product_page("https://affiliate.shopee.vn/offer/product_offer"));
+        assert!(product_page("https://affiliate.shopee.vn/offer/product_offer/22334455667"), "Chi tiết Hoa hồng Sản phẩm");
+        assert!(!product_page("https://affiliate.shopee.vn/offer/product_offer/abc"));
         assert!(!product_page("https://www.tiktok.com/shop"));
     }
 

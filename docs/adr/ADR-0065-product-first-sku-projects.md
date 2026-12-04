@@ -829,3 +829,112 @@ card reading is tested on synthetic cards shaped like the four sites' lists:
 
 The live sites were not checked. A page whose cards keep the price or commission outside the link's card leaves those
 fields empty. They are never guessed.
+
+### #1137 — Kho ứng viên v2: one product per shop listing, Xtra, shop badges, the commission kept
+
+**Keys, never the title.** `key` is renamed `candidate_key` (`affiliate_candidates.rs::candidate_key`):
+
+- **Shopee:** `shopee:<item id>`. An item belongs to one shop and its id is unique on Shopee. So the shopee.vn page and
+  the Shopee Affiliate offer of one item meet, and ten shops selling one model stay ten products.
+  - `shop_id` and `item_id` are stored beside it (`link_ids`). `…-i.<shop>.<item>` and `/product/<shop>/<item>` show
+    both.
+  - `/offer/product_offer/<item>` shows the item only. A shop id an earlier link showed is kept.
+- **TikTok Shop:** `tiktok_shop:<product id>`. `item_id` is the product id; `shop_id` is "" (the link does not show it).
+- **No id:** a TikTok `/product/<…>` or `/pdp/<…>` page without a readable id gets `tiktok_shop:url:<host><path>`.
+- **Grouping.** Products are never merged or de-duplicated by `title`. Grouping look-alikes is the playbook's cluster
+  rule, applied by the client.
+
+**Fields.** Each line now holds, in order:
+
+- `candidate_key`, `platform`, `shop_id`, `item_id`, `title`;
+- `price_text`, `price_vnd`;
+- `commission_rate_text`, `commission_rate_pct`, `commission_amount_text`, `est_commission_vnd`, `is_xtra`;
+- `shop_badge`, `sold_text`, `sold_count`, `rating_text`, `shop_name`;
+- `product_url`, `image_url`, `source_page_url`;
+- `scanned_at`, `first_seen_at`;
+- `status`, `note_vi`, `project_dir`, `status_updated_at`, `status_by`.
+
+The new ones:
+
+| Field | Rule |
+| --- | --- |
+| `est_commission_vnd` | The card's commission amount, else `round(price_vnd × commission_rate_pct / 100)`, half away from zero on both sides. A line of 1.2.18 has none: it is computed when read. |
+| `is_xtra` | A line or a picture's text says "HOA HỒNG XTRA" or "Xtra" (`xtra_in`). |
+| `shop_badge` | `mall`, `preferred_plus` (Yêu thích+), `preferred` (Yêu thích) or `normal`. It comes from a line that is the badge alone, a line starting "Yêu thích+", or a picture's text. `LIST_SCRIPT` returns up to 12 `img[alt]` / `aria-label` / `title` texts of ≤ 40 characters per card as `badges`. A badge or Xtra line is never the title. |
+| `sold_count` | The number `sold_text` says: "10k+" → 10 000, "1,2k" → 1 200. |
+
+**Refreshing a known product** (`refresh`), on top of #1133's rules:
+
+- A card that shows a commission (rate or amount) replaces `est_commission_vnd` and `is_xtra`. Otherwise the estimate is
+  computed again from the known price and rate, unless the store holds an amount.
+- `shop_badge` changes only to a badge the card shows; `normal` never erases one.
+- `sold_count` follows `sold_text`.
+- `product_url` keeps a Shopee Affiliate / TikTok Creator Center page once seen (`affiliate_page`). A later shopee.vn
+  scan does not replace it.
+- Status, note and project folder stay.
+- A line of 1.2.18 has no `sold_count`, Xtra or badge until its product is scanned again.
+
+**The panel.**
+
+- **Filters added:**
+  - "Loại shop": Tất cả / Shopee Mall / Yêu thích+ / Yêu thích / Shop thường;
+  - "Chỉ HOA HỒNG XTRA".
+- **Sắp xếp:** Hoa hồng/đơn cao trước (the default) / % hoa hồng cao trước / Bán chạy trước / Giá cao trước / Mới quét
+  trước.
+- **A row's facts**, for example "₫189.000 · Hoa hồng 12% (~₫22.680/đơn) · XTRA · Shopee Mall · Đã bán 1,2k · ★ 4.9 ·
+  <shop> · Shopee".
+- **"Mở trang"** (was "Mở trang sản phẩm") loads `product_url` in the current frame: the commission detail page once
+  seen. When the row has a `project_dir`, its SKU project then opens in Bán hàng.
+
+**Saving keeps what is known.** A shopee.vn page shows no commission. "Lưu sản phẩm vào dự án" now sets only what the
+review holds:
+
+- `model.ts::hubValues(page, fields, cleared)` writes each non-empty value of `HUB_PAGE_KEYS` (name, price, shop,
+  commission, product link, affiliate link). It writes "" only for a field in `cleared`.
+- `clearedFields(shown, now)` lists the fields the user emptied by hand in the review: shown non-empty, sent empty.
+- So the commission rate, the affiliate link and the shop name are never overwritten with "" by a page that does not
+  show them. The SKU code is not a field of the review and is never touched.
+- Before the review the page reloads its project from disk (`refresh`), so a value MCP wrote is seen.
+
+**READ_SCRIPT** (the product page read for the review) also returns:
+
+- `rating` (1.0–5.0);
+- `sold` (a text with a number, or the number on the line before "Đã bán");
+- `estCommission`: the money within 2 lines after "Hoa hồng ước tính" / "Estimated commission".
+
+The commission rate prefers the "Mạng xã hội" / "Social media" channel's % within 3 lines of that label, else the first
+rate as before. The review note adds "Trang hiện: Hoa hồng X · ước tính Y/đơn · ★ R · <sold>.". `product_page` accepts
+`/offer/product_offer/<id>`, the commission detail page.
+
+**MCP: still 75 tools.**
+
+- **`list_affiliate_candidates`:**
+  - new filters `min_est_commission_vnd`, `shop_badge` (all | mall | preferred_plus | preferred | normal) and
+    `is_xtra` (true or false; omitted for both);
+  - `status` defaults to `new` (was all);
+  - `sort_by` adds `est_commission_desc` (the default) and `sold_desc`. Unknown values sort last; ties go to the newest
+    scan, then by key;
+  - items carry the new fields.
+- **`mark_affiliate_candidate`:**
+  - `keys` is replaced by either `candidate_key` (one product, with `status` and optional `note_vi` / `project_dir`) or
+    `updates`: 1–200 `{candidate_key, status, note_vi?, project_dir?}`. They apply in order, and a later one for the
+    same product wins. Giving both is refused.
+  - It still never adds, removes or changes a product.
+- **Activity labels:** "Đánh dấu 1 ứng viên là “…”", or "Đánh dấu N ứng viên: 1 “Đã tạo dự án”, 2 “Loại”".
+- **Instructions:** `server.py` says one item is one shop's listing, never merged by title.
+
+**Playbook.** `docs/playbooks/tieu-chi-san-pham-affiliate.md` (Vietnamese) is meant to be loaded into a profile's note
+with `update_profile_note`. It holds:
+
+- the six niches and four hard bans;
+- the 100-point score, mapped to the store's fields;
+- the cluster rule with its `updates` call;
+- the three-tier funnel with "Cách 3".
+
+It notes that `clean_footage_mode` and `auto_ducking` are `create_product_video` arguments, not project fields, and that
+the project's note field is `extra_notes`.
+
+**Parity.** The shared fixtures were made again: 13 products, 7 skipped lines, 25 queries.
+
+**Not verified on live pages.** As in #1133, Xtra and badge reading are tested on synthetic cards; live Shopee markup was
+not checked. A badge shown only as a picture without text reads as `normal`.

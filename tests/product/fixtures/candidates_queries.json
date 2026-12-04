@@ -4,15 +4,18 @@
   {
    "query": {},
    "keys": [
-    "tiktok_shop:1729587769570660099",
-    "tiktok_shop:1729587769570660011",
+    "shopee:7001",
+    "shopee:7003",
+    "shopee:7004",
+    "shopee:7005",
     "shopee:22334455667",
+    "shopee:7006",
     "shopee:200",
-    "shopee:4567",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
     "tiktok_shop:1729587769570660555"
    ],
-   "total_count": 6,
-   "filtered_count": 6,
+   "total_count": 13,
+   "filtered_count": 9,
    "has_more": false
   },
   {
@@ -20,15 +23,18 @@
     "sort_by": "commission_desc"
    },
    "keys": [
-    "tiktok_shop:1729587769570660099",
     "shopee:22334455667",
-    "shopee:4567",
+    "shopee:7001",
+    "shopee:7005",
+    "shopee:7004",
+    "shopee:7003",
     "shopee:200",
-    "tiktok_shop:1729587769570660011",
+    "shopee:7006",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
     "tiktok_shop:1729587769570660555"
    ],
-   "total_count": 6,
-   "filtered_count": 6,
+   "total_count": 13,
+   "filtered_count": 9,
    "has_more": false
   },
   {
@@ -36,15 +42,18 @@
     "sort_by": "price_desc"
    },
    "keys": [
-    "shopee:4567",
+    "shopee:7003",
+    "shopee:7001",
+    "shopee:7004",
+    "shopee:7006",
+    "shopee:7005",
     "shopee:22334455667",
-    "tiktok_shop:1729587769570660011",
     "shopee:200",
-    "tiktok_shop:1729587769570660099",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
     "tiktok_shop:1729587769570660555"
    ],
-   "total_count": 6,
-   "filtered_count": 6,
+   "total_count": 13,
+   "filtered_count": 9,
    "has_more": false
   },
   {
@@ -53,12 +62,11 @@
     "sort_by": "scanned_desc"
    },
    "keys": [
-    "tiktok_shop:1729587769570660099",
-    "tiktok_shop:1729587769570660011",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
     "tiktok_shop:1729587769570660555"
    ],
-   "total_count": 6,
-   "filtered_count": 3,
+   "total_count": 13,
+   "filtered_count": 2,
    "has_more": false
   },
   {
@@ -66,12 +74,18 @@
     "status": "new"
    },
    "keys": [
+    "shopee:7001",
+    "shopee:7003",
+    "shopee:7004",
+    "shopee:7005",
     "shopee:22334455667",
+    "shopee:7006",
     "shopee:200",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
     "tiktok_shop:1729587769570660555"
    ],
-   "total_count": 6,
-   "filtered_count": 3,
+   "total_count": 13,
+   "filtered_count": 9,
    "has_more": false
   },
   {
@@ -79,12 +93,13 @@
     "min_commission_pct": 12
    },
    "keys": [
-    "tiktok_shop:1729587769570660099",
-    "shopee:22334455667",
-    "shopee:4567"
+    "shopee:7001",
+    "shopee:7004",
+    "shopee:7005",
+    "shopee:22334455667"
    ],
-   "total_count": 6,
-   "filtered_count": 3,
+   "total_count": 13,
+   "filtered_count": 4,
    "has_more": false
   },
   {
@@ -93,11 +108,12 @@
     "max_price_vnd": 200000
    },
    "keys": [
-    "tiktok_shop:1729587769570660011",
-    "shopee:22334455667"
+    "shopee:7005",
+    "shopee:22334455667",
+    "shopee:7006"
    ],
-   "total_count": 6,
-   "filtered_count": 2,
+   "total_count": 13,
+   "filtered_count": 3,
    "has_more": false
   },
   {
@@ -105,11 +121,10 @@
     "keyword": "BẾP"
    },
    "keys": [
-    "shopee:200",
-    "shopee:4567"
+    "shopee:200"
    ],
-   "total_count": 6,
-   "filtered_count": 2,
+   "total_count": 13,
+   "filtered_count": 1,
    "has_more": false
   },
   {
@@ -118,11 +133,11 @@
     "limit": 2
    },
    "keys": [
-    "shopee:22334455667",
-    "shopee:200"
+    "shopee:7004",
+    "shopee:7005"
    ],
-   "total_count": 6,
-   "filtered_count": 6,
+   "total_count": 13,
+   "filtered_count": 9,
    "has_more": true
   },
   {
@@ -131,30 +146,29 @@
     "limit": 2
    },
    "keys": [
-    "tiktok_shop:1729587769570660555"
+    "shopee:7006",
+    "shopee:200"
    ],
-   "total_count": 6,
-   "filtered_count": 6,
-   "has_more": false
+   "total_count": 13,
+   "filtered_count": 9,
+   "has_more": true
   },
   {
    "query": {
     "offset": 10
    },
    "keys": [],
-   "total_count": 6,
-   "filtered_count": 6,
+   "total_count": 13,
+   "filtered_count": 9,
    "has_more": false
   },
   {
    "query": {
     "keyword": "hoa hồng"
    },
-   "keys": [
-    "shopee:4567"
-   ],
-   "total_count": 6,
-   "filtered_count": 1,
+   "keys": [],
+   "total_count": 13,
+   "filtered_count": 0,
    "has_more": false
   },
   {
@@ -167,9 +181,230 @@
    "keys": [
     "shopee:4567"
    ],
-   "total_count": 6,
+   "total_count": 13,
    "filtered_count": 1,
    "has_more": false
+  },
+  {
+   "query": {
+    "status": "all"
+   },
+   "keys": [
+    "shopee:4567",
+    "shopee:7001",
+    "shopee:7002",
+    "shopee:7003",
+    "shopee:7004",
+    "shopee:7005",
+    "shopee:22334455667",
+    "shopee:7006",
+    "shopee:200",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
+    "tiktok_shop:1729587769570660099",
+    "tiktok_shop:1729587769570660011",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 13,
+   "filtered_count": 13,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": "all",
+    "sort_by": "commission_desc"
+   },
+   "keys": [
+    "tiktok_shop:1729587769570660099",
+    "shopee:22334455667",
+    "shopee:7001",
+    "shopee:7005",
+    "shopee:7004",
+    "shopee:4567",
+    "shopee:7002",
+    "shopee:7003",
+    "shopee:200",
+    "shopee:7006",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
+    "tiktok_shop:1729587769570660011",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 13,
+   "filtered_count": 13,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": "all",
+    "sort_by": "sold_desc"
+   },
+   "keys": [
+    "shopee:7001",
+    "shopee:7002",
+    "shopee:7006",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
+    "shopee:7005",
+    "shopee:7004",
+    "shopee:7003",
+    "tiktok_shop:1729587769570660099",
+    "tiktok_shop:1729587769570660011",
+    "shopee:22334455667",
+    "shopee:200",
+    "shopee:4567",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 13,
+   "filtered_count": 13,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": "all",
+    "sort_by": "scanned_desc"
+   },
+   "keys": [
+    "shopee:7006",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
+    "shopee:7005",
+    "shopee:7004",
+    "shopee:7003",
+    "shopee:7002",
+    "shopee:7001",
+    "tiktok_shop:1729587769570660099",
+    "tiktok_shop:1729587769570660011",
+    "shopee:22334455667",
+    "shopee:200",
+    "shopee:4567",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 13,
+   "filtered_count": 13,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": "all",
+    "min_est_commission_vnd": 20000
+   },
+   "keys": [
+    "shopee:4567",
+    "shopee:7001",
+    "shopee:7002",
+    "shopee:7003",
+    "shopee:7004",
+    "shopee:7005",
+    "shopee:22334455667"
+   ],
+   "total_count": 13,
+   "filtered_count": 7,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": "all",
+    "shop_badge": "mall"
+   },
+   "keys": [
+    "shopee:7001"
+   ],
+   "total_count": 13,
+   "filtered_count": 1,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": "all",
+    "shop_badge": "normal",
+    "sort_by": "price_desc"
+   },
+   "keys": [
+    "shopee:4567",
+    "shopee:7003",
+    "shopee:7006",
+    "shopee:7005",
+    "shopee:22334455667",
+    "tiktok_shop:1729587769570660011",
+    "shopee:200",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
+    "tiktok_shop:1729587769570660099",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 13,
+   "filtered_count": 10,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": "all",
+    "is_xtra": true
+   },
+   "keys": [
+    "shopee:7001"
+   ],
+   "total_count": 13,
+   "filtered_count": 1,
+   "has_more": false
+  },
+  {
+   "query": {
+    "is_xtra": false,
+    "shop_badge": "preferred"
+   },
+   "keys": [
+    "shopee:7004"
+   ],
+   "total_count": 13,
+   "filtered_count": 1,
+   "has_more": false
+  },
+  {
+   "query": {
+    "keyword": "máy hút",
+    "status": "all"
+   },
+   "keys": [
+    "shopee:7001",
+    "shopee:7002",
+    "shopee:7003"
+   ],
+   "total_count": 13,
+   "filtered_count": 3,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": null,
+    "shop_badge": null
+   },
+   "keys": [
+    "shopee:7001",
+    "shopee:7003",
+    "shopee:7004",
+    "shopee:7005",
+    "shopee:22334455667",
+    "shopee:7006",
+    "shopee:200",
+    "tiktok_shop:url:www.tiktok.com/shop/pdp/den-ngu-cam-ung",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 13,
+   "filtered_count": 9,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": "all",
+    "offset": 3,
+    "limit": 4
+   },
+   "keys": [
+    "shopee:7003",
+    "shopee:7004",
+    "shopee:7005",
+    "shopee:22334455667"
+   ],
+   "total_count": 13,
+   "filtered_count": 13,
+   "has_more": true
   }
  ]
 }

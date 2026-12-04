@@ -203,38 +203,58 @@ TOOLS = [
            "remake": {"type": "boolean", "description": "Make DubFlow's offline package again (replacing the one there); default "
                       "false: the package already written is returned as it is"}},
           ["project_dir", "run"]),
-    # #1133: Kho ứng viên, filled only by the user's "Quét danh sách trên trang" in the app.
+    # #1133 / #1137: Kho ứng viên, filled only by the user's "Quét danh sách trên trang" in the app.
     _tool("list_affiliate_candidates", "Kho ứng viên: the products the user collected in DubFlow with \"Quét danh sách trên trang\" "
           "(Bán hàng → Nguồn sản phẩm…, on the Shopee, Shopee Affiliate, TikTok Shop or TikTok Creator Center pages they opened and "
-          "scrolled themselves). Read only: this tool never opens, scans or fetches a page. Each item: key, platform, title, "
-          "price_text / price_vnd, commission_rate_text / commission_rate_pct and commission_amount_text (when the page showed "
-          "them, e.g. Shopee Affiliate's offer list), sold_text, rating_text, shop_name, product_url, image_url, source_page_url, "
-          "scanned_at / first_seen_at (ms since 1970), status, note_vi, project_dir. A value the page did not show is empty or "
-          "null: say so instead of guessing. The store has no size limit: page through it with offset and limit while has_more.",
+          "scrolled themselves). Read only: this tool never opens, scans or fetches a page. One item is one shop's listing of one "
+          "product (candidate_key: shopee:<item id>, tiktok_shop:<product id>, else <platform>:url:<link>), never merged by title: "
+          "ten shops selling one model are ten items, so group look-alikes yourself (the cluster rule of the affiliate playbook). "
+          "Each item: candidate_key, platform, shop_id / item_id (\"\" when the link did not show them), title, price_text / "
+          "price_vnd, commission_rate_text / commission_rate_pct, commission_amount_text, est_commission_vnd (the card's commission "
+          "per order, else round(price × rate / 100)), is_xtra (the card showed HOA HỒNG XTRA), shop_badge (mall, preferred_plus "
+          "= Yêu thích+, preferred = Yêu thích, normal), sold_text / sold_count (\"10k+ lượt bán\" → 10000), rating_text, "
+          "shop_name, product_url (the Shopee Affiliate / TikTok Creator Center page once seen), image_url, source_page_url, "
+          "scanned_at / first_seen_at (ms since 1970), status, note_vi, project_dir. A value the page did not show is empty or null "
+          "(a shopee.vn search page shows no commission): say so instead of guessing. The store has no size limit: page through it "
+          "with offset and limit while has_more.",
           {"platform": {"type": "string", "enum": ["all", "shopee", "tiktok_shop"], "description": "Default all"},
-           "status": {"type": "string", "enum": ["all", "new", "shortlisted", "rejected", "project_created"], "description": "Default all"},
+           "status": {"type": "string", "enum": ["all", "new", "shortlisted", "rejected", "project_created"],
+                      "description": "Default new (not judged yet); all for every status"},
            "min_commission_pct": {"type": "number", "minimum": 0, "maximum": 100,
                                   "description": "Only products whose commission rate is known and at least this (percent)"},
+           "min_est_commission_vnd": {"type": "integer", "minimum": 0,
+                                      "description": "Only products whose estimated commission per order is known and at least this (đồng)"},
            "min_price_vnd": {"type": "integer", "minimum": 0, "description": "Only products whose price is known and at least this (đồng)"},
            "max_price_vnd": {"type": "integer", "minimum": 0, "description": "Only products whose price is known and at most this (đồng)"},
+           "shop_badge": {"type": "string", "enum": ["all", "mall", "preferred_plus", "preferred", "normal"],
+                          "description": "Default all; mall = Shopee Mall, preferred_plus = Yêu thích+, preferred = Yêu thích"},
+           "is_xtra": {"type": "boolean", "description": "true: only HOA HỒNG XTRA products; false: only the others; omit for both"},
            "keyword": {"type": "string", "maxLength": 100, "description": "In the title, shop name or note (case ignored)"},
-           "sort_by": {"type": "string", "enum": ["commission_desc", "price_desc", "scanned_desc"],
-                       "description": "Default scanned_desc (newest scan first); unknown commission or price sorts last"},
+           "sort_by": {"type": "string", "enum": ["est_commission_desc", "commission_desc", "sold_desc", "price_desc", "scanned_desc"],
+                       "description": "Default est_commission_desc (largest commission per order first); an unknown value sorts last"},
            "offset": {"type": "integer", "minimum": 0, "description": "Default 0"},
            "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Default 50"}},
           [], read_only=True),
-    _tool("mark_affiliate_candidate", "Records a judgement on one or more products of Kho ứng viên (keys from list_affiliate_candidates): "
+    _tool("mark_affiliate_candidate", "Records judgements on products of Kho ứng viên (candidate_key from list_affiliate_candidates): "
           "status new, shortlisted, rejected or project_created, and when given note_vi (a short Vietnamese note the user reads in "
-          "the app) and project_dir (the SKU project made for it, from create_product_project). Only the judgement is written: no "
-          "product is added, removed or otherwise changed, and a product scanned again keeps it. Returns updated, the keys not "
-          "found (missing) and the marked items.",
-          {"keys": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string", "minLength": 1, "maxLength": 200},
-                    "description": "Keys from list_affiliate_candidates (shopee:<item id> or tiktok_shop:<product id>)"},
+          "the app, e.g. \"Dự phòng cho …\" or \"Trùng mẫu — chỉ số kém hơn\") and project_dir (the SKU project made for it, from "
+          "create_product_project). One product: candidate_key + status (+ note_vi, project_dir). Several, each its own status (the "
+          "cluster rule: one project_created, the rest rejected with a note): updates. Applied in order, a later one for the same "
+          "product winning. Only the judgement is written: no product is added, removed or otherwise changed, and a product "
+          "scanned again keeps it. Returns updated, the keys not found (missing) and the marked items.",
+          {"candidate_key": {"type": "string", "minLength": 1, "maxLength": 200,
+                             "description": "One product's candidate_key (with status); omit when using updates"},
            "status": {"type": "string", "enum": ["new", "shortlisted", "rejected", "project_created"]},
            "note_vi": {"type": "string", "maxLength": 500, "description": "Replaces the note; \"\" clears it; omit to keep it"},
            "project_dir": {"type": "string", "description": "A SKU project folder (…\\DubFlow Output\\Ban hang - …) from "
-                           "list_product_projects or create_product_project; \"\" clears it; omit to keep it"}},
-          ["keys", "status"]),
+                           "list_product_projects or create_product_project; \"\" clears it; omit to keep it"},
+           "updates": {"type": "array", "minItems": 1, "maxItems": 200, "description": "Several judgements at once (instead of candidate_key)",
+                       "items": {"type": "object", "additionalProperties": False, "required": ["candidate_key", "status"], "properties": {
+                           "candidate_key": {"type": "string", "minLength": 1, "maxLength": 200},
+                           "status": {"type": "string", "enum": ["new", "shortlisted", "rejected", "project_created"]},
+                           "note_vi": {"type": "string", "maxLength": 500},
+                           "project_dir": {"type": "string"}}}}},
+          []),
 ]
 
 

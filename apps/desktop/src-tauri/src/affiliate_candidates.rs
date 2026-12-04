@@ -8,8 +8,8 @@
 //!   showed (text, links on the allowlists) and the user's or the agent's judgement: never a cookie, key or token, and
 //!   a page's address keeps only its `keyword` / `q` search words.
 //! - **No ceiling.** The store keeps every product it is given. A scan adds the new ones and refreshes the known ones
-//!   (same item id, [`candidate_key`]): the newest price and commission win, and a value the new reading lacks never
-//!   erases a known one.
+//!   (same [`candidate_key`]: one shop's listing of one item, never the title, so ten shops selling one model stay ten
+//!   products): the newest price and commission win, and a value the new reading lacks never erases a known one.
 //! - **Every line is checked** on the way in and out ([`normalize`]; `candidates.py::normalize` does the same, held
 //!   together by `tests/product/fixtures/candidates_*`): a line that is not a product page of the allowlists is skipped.
 //! - **Reading a card** ([`read_card`]): the list script (`affiliate::LIST_SCRIPT`) returns each product card's link,
@@ -36,8 +36,14 @@ const LOCK_FILE: &str = ".candidates.lock";
 const MAX_LINE: usize = 64 * 1024;
 pub(crate) const STATUSES: [&str; 4] = ["new", "shortlisted", "rejected", "project_created"];
 const WRITERS: [&str; 3] = ["", "app", "mcp"];
-const SORTS: [&str; 3] = ["commission_desc", "price_desc", "scanned_desc"];
+pub(crate) const SORTS: [&str; 5] = ["est_commission_desc", "commission_desc", "sold_desc", "price_desc", "scanned_desc"];
 const PLATFORMS: [&str; 2] = ["shopee", "tiktok_shop"];
+/// The shop's label on a card: Shopee Mall, Yêu thích+ (Preferred+), Yêu thích (Preferred), or none.
+pub(crate) const BADGES: [&str; 4] = ["mall", "preferred_plus", "preferred", "normal"];
+/// The most a sold count may be; a larger number is not one.
+const MAX_COUNT: u64 = 1_000_000_000_000;
+/// Digits of a shop or item id at most.
+const ID_LIMIT: usize = 24;
 const TITLE_LIMIT: usize = 300;
 const PRICE_LIMIT: usize = 60;
 const RATE_LIMIT: usize = 40;
@@ -59,16 +65,29 @@ const LINE_LIMIT: usize = 200;
 /// One product of the store, as a line of `candidates.jsonl` and as listed.
 #[derive(Serialize, Clone, Debug, PartialEq, Default)]
 pub(crate) struct Candidate {
-    /// `shopee:<item id>` or `tiktok_shop:<product id>`: two readings of one product share it.
-    pub key: String,
+    /// One shop's listing of one product ([`candidate_key`]): `shopee:<item id>` (an item belongs to one shop, and its
+    /// id is unique on Shopee), `tiktok_shop:<product id>`, or the link itself where it has no id. Never the title.
+    pub candidate_key: String,
     pub platform: String,
+    /// The shop's id where a link showed it (Shopee `…-i.<shop>.<item>`), else "".
+    pub shop_id: String,
+    /// The item / product id of the link ("" for a link without one).
+    pub item_id: String,
     pub title: String,
     pub price_text: String,
     pub price_vnd: Option<u64>,
     pub commission_rate_text: String,
     pub commission_rate_pct: Option<f64>,
     pub commission_amount_text: String,
+    /// The commission per order in đồng: the card's amount, else round(price × rate / 100).
+    pub est_commission_vnd: Option<u64>,
+    /// The card showed "HOA HỒNG XTRA".
+    pub is_xtra: bool,
+    /// One of [`BADGES`].
+    pub shop_badge: String,
     pub sold_text: String,
+    /// The sold count the text says, as a number ("10k+" → 10 000).
+    pub sold_count: Option<u64>,
     pub rating_text: String,
     pub shop_name: String,
     pub product_url: String,
@@ -104,26 +123,38 @@ fn leading_digits(text: &str) -> &str {
     &text[..text.bytes().position(|byte| !byte.is_ascii_digit()).unwrap_or(text.len())]
 }
 
-/// Shopee's item id in a product page's path: `…-i.<shop>.<item>`, `/product/<shop>/<item>` or Shopee Affiliate's
-/// `/offer/product_offer/<item>`.
-fn shopee_item(path: &str) -> Option<&str> {
+/// Shopee's (shop id, item id) in a product page's path: `…-i.<shop>.<item>`, `/product/<shop>/<item>` or Shopee
+/// Affiliate's `/offer/product_offer/<item>` (or `…/<shop>/<item>`); the shop is "" where the link does not show it.
+fn shopee_ids(path: &str) -> Option<(&str, &str)> {
+    let short = |id: &str| !id.is_empty() && id.len() <= ID_LIMIT;
     for (at, _) in path.match_indices("-i.") {
         let rest = &path[at + 3..];
         let shop = leading_digits(rest);
-        if !shop.is_empty() && rest[shop.len()..].starts_with('.') {
+        if short(shop) && rest[shop.len()..].starts_with('.') {
             let item = leading_digits(&rest[shop.len() + 1..]);
-            if !item.is_empty() {
-                return Some(item);
+            if short(item) {
+                return Some((shop, item));
             }
         }
     }
     if let Some(rest) = path.strip_prefix("/product/") {
         let shop = leading_digits(rest);
         let item = rest[shop.len()..].strip_prefix('/').map(leading_digits).unwrap_or_default();
-        return (!shop.is_empty() && !item.is_empty()).then_some(item);
+        return (short(shop) && short(item)).then_some((shop, item));
     }
-    let item = leading_digits(path.strip_prefix("/offer/product_offer/")?);
-    (!item.is_empty()).then_some(item)
+    let rest = path.strip_prefix("/offer/product_offer/")?;
+    let first = leading_digits(rest);
+    if !short(first) {
+        return None;
+    }
+    match rest[first.len()..].strip_prefix('/').map(leading_digits) {
+        Some(item) if short(item) => Some((first, item)),
+        _ => Some(("", first)),
+    }
+}
+
+fn shopee_item(path: &str) -> Option<&str> {
+    shopee_ids(path).map(|(_, item)| item)
 }
 
 /// The last run of at least six digits in a path (TikTok Shop's product id).
@@ -159,8 +190,9 @@ fn tiktok_id<'a>(path: &'a str, query: &'a str) -> Option<&'a str> {
 }
 
 /// A product page of the store: its link on the Shopee / TikTok allowlists with the host in lower case and without
-/// `?…` / `#…` (tracking words); a TikTok page whose id is only in its query keeps `?product_id=<id>`. None when the
-/// link is not a product page with an id.
+/// `?…` / `#…` (tracking words); a TikTok page whose id is only in its query keeps `?product_id=<id>`. A TikTok
+/// `/product/…` or `/pdp/…` page without a readable id is kept by its link alone. None when the link is not a product
+/// page.
 pub(crate) fn candidate_link(value: &str) -> Option<String> {
     let link = allowed_url(value, &product_hosts()).filter(|link| !link.is_empty())?;
     let (host, path, query) = split_url(&link);
@@ -171,15 +203,20 @@ pub(crate) fn candidate_link(value: &str) -> Option<String> {
     if !host_allowed(&host, &TIKTOK_HOSTS) {
         return None;
     }
-    if (path.contains("/product/") || path.contains("/pdp/")) && last_long_number(path).is_some() {
-        return Some(format!("https://{host}{path}"));
+    if let Some(id) = tiktok_id("", query).filter(|_| last_long_number(path).is_none() || !tiktok_page(path)) {
+        return Some(format!("https://{host}{path}?product_id={id}"));
     }
-    let id = tiktok_id("", query)?;
-    Some(format!("https://{host}{path}?product_id={id}"))
+    tiktok_page(path).then(|| format!("https://{host}{path}"))
 }
 
-/// The key two readings of one product share: `shopee:<item>` (Shopee's item ids are unique, so a Shopee page and a
-/// Shopee Affiliate offer of one item meet) or `tiktok_shop:<id>`. `link` is a [`candidate_link`].
+/// A TikTok product page's path: `/product/<something>` or `/pdp/<something>`.
+fn tiktok_page(path: &str) -> bool {
+    ["/product/", "/pdp/"].iter().any(|mark| path.split_once(mark).is_some_and(|(_, rest)| !rest.trim_matches('/').is_empty()))
+}
+
+/// The key of one shop's listing of one product (`link` is a [`candidate_link`]): `shopee:<item id>` (each item belongs
+/// to one shop and its id is unique on Shopee, so a Shopee page and the Shopee Affiliate offer of one item meet, and
+/// ten shops selling one model stay ten products), `tiktok_shop:<product id>`, else `tiktok_shop:url:<host><path>`.
 pub(crate) fn candidate_key(link: &str) -> String {
     let (host, path, query) = split_url(link);
     if host_allowed(&host, &SHOPEE_HOSTS) {
@@ -189,7 +226,24 @@ pub(crate) fn candidate_key(link: &str) -> String {
     } else if let Some(id) = tiktok_id(path, query) {
         return format!("tiktok_shop:{id}");
     }
-    format!("url:{host}{path}")
+    format!("{}:url:{host}{path}", platform_of(link).unwrap_or("url"))
+}
+
+/// The (shop id, item id) a [`candidate_link`] shows: Shopee's from its path, TikTok's product id (its shop is not in
+/// the link); "" for what the link does not show.
+pub(crate) fn link_ids(link: &str) -> (String, String) {
+    let (host, path, query) = split_url(link);
+    if host_allowed(&host, &SHOPEE_HOSTS) {
+        return shopee_ids(path).map_or_else(Default::default, |(shop, item)| (shop.to_owned(), item.to_owned()));
+    }
+    (String::new(), tiktok_id(path, query).unwrap_or_default().to_owned())
+}
+
+/// A Shopee Affiliate / TikTok Creator Center page: the one with the commission, the "Lấy link" button and the
+/// "Xem sản phẩm" link, kept as the product's link once known.
+fn affiliate_page(link: &str) -> bool {
+    let (host, _, _) = split_url(link);
+    host.starts_with("affiliate.") || host.starts_with("affiliate-")
 }
 
 /// `shopee` or `tiktok_shop` for a link on those allowlists.
@@ -241,16 +295,36 @@ pub(crate) fn normalize(value: &Value) -> Option<Candidate> {
     let count = |key: &str| map.get(key).and_then(Value::as_u64).unwrap_or(0);
     let product_url = candidate_link(string("product_url"))?;
     let platform = platform_of(&product_url)?;
+    let (link_shop, item_id) = link_ids(&product_url);
+    // The shop id an earlier link showed is kept when this link (a Shopee Affiliate offer) does not show it.
+    let stored_shop = string("shop_id");
+    let shop_id = if !link_shop.is_empty() {
+        link_shop
+    } else if !stored_shop.is_empty() && stored_shop.len() <= ID_LIMIT && stored_shop.bytes().all(|byte| byte.is_ascii_digit()) {
+        stored_shop.to_owned()
+    } else {
+        String::new()
+    };
+    let price_vnd = map.get("price_vnd").and_then(Value::as_u64).filter(|price| *price <= MAX_PRICE);
+    let rate_pct = map.get("commission_rate_pct").and_then(Value::as_f64).filter(|rate| rate.is_finite() && (0.0..=100.0).contains(rate));
     Some(Candidate {
-        key: candidate_key(&product_url),
+        candidate_key: candidate_key(&product_url),
         platform: platform.to_owned(),
+        shop_id,
+        item_id,
         title: line("title", TITLE_LIMIT),
         price_text: line("price_text", PRICE_LIMIT),
-        price_vnd: map.get("price_vnd").and_then(Value::as_u64).filter(|price| *price <= MAX_PRICE),
+        price_vnd,
         commission_rate_text: line("commission_rate_text", RATE_LIMIT),
-        commission_rate_pct: map.get("commission_rate_pct").and_then(Value::as_f64).filter(|rate| rate.is_finite() && (0.0..=100.0).contains(rate)),
+        commission_rate_pct: rate_pct,
         commission_amount_text: line("commission_amount_text", AMOUNT_LIMIT),
+        // A line of 1.2.18 has no estimate: price × rate.
+        est_commission_vnd: map.get("est_commission_vnd").and_then(Value::as_u64).filter(|amount| *amount <= MAX_PRICE)
+            .or_else(|| estimate(None, price_vnd, rate_pct)),
+        is_xtra: map.get("is_xtra").and_then(Value::as_bool).unwrap_or(false),
+        shop_badge: choice(string("shop_badge"), &BADGES, "normal"),
         sold_text: line("sold_text", SOLD_LIMIT),
+        sold_count: map.get("sold_count").and_then(Value::as_u64).filter(|sold| *sold <= MAX_COUNT),
         rating_text: line("rating_text", RATING_LIMIT),
         shop_name: line("shop_name", SHOP_LIMIT),
         product_url,
@@ -279,7 +353,7 @@ pub(crate) fn parse_lines(text: &str) -> (Vec<Candidate>, usize) {
         }
         let found = (line.len() <= MAX_LINE).then(|| serde_json::from_str::<Value>(line).ok()).flatten().and_then(|value| normalize(&value));
         match found {
-            Some(item) if keys.insert(item.key.clone()) => items.push(item),
+            Some(item) if keys.insert(item.candidate_key.clone()) => items.push(item),
             _ => skipped += 1,
         }
     }
@@ -298,6 +372,9 @@ pub(crate) struct RawCard {
     pub lines: Vec<String>,
     pub image: String,
     pub shop: String,
+    /// Short texts of the card's pictures and labels (`alt`, `aria-label`, `title`): a "Mall" or "Yêu thích+" badge
+    /// drawn as a picture.
+    pub badges: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -444,7 +521,7 @@ fn tokens(line: &str) -> Vec<Token> {
 
 /// The first amount of money in a line, with a range that follows it ("₫129.000 - ₫159.000"): its text and the value
 /// of its first number.
-fn money_in(line: &str) -> Option<(String, Option<u64>)> {
+pub(crate) fn money_in(line: &str) -> Option<(String, Option<u64>)> {
     let found = tokens(line);
     let first = found.iter().position(|token| token.money)?;
     let mut end = found[first].end;
@@ -470,7 +547,7 @@ fn percent_in(line: &str) -> Option<(String, f64)> {
 }
 
 /// A star rating ("4.9", "★4.9", "4,8 (1.2K)", "4.9/5"): its number, with a dot.
-fn rating_in(part: &str) -> Option<String> {
+pub(crate) fn rating_in(part: &str) -> Option<String> {
     let stars = |ch: char| matches!(ch, '★' | '⭐' | '☆') || ch.is_whitespace();
     let core = part.trim_matches(stars).split('(').next().unwrap_or_default().trim_matches(stars);
     let core = core.strip_suffix("/5").or_else(|| core.strip_suffix("/ 5")).unwrap_or(core).trim_matches(stars);
@@ -480,13 +557,15 @@ fn rating_in(part: &str) -> Option<String> {
     rating.then(|| core.replace(',', "."))
 }
 
-/// How many were sold ("Đã bán 1,2k", "2,3K sold", "1,2k lượt bán").
-fn sold_in(line: &str) -> Option<String> {
+/// How many were sold ("Đã bán 1,2k", "2,3K sold", "1,2k lượt bán", "10k+ Đã bán").
+pub(crate) fn sold_in(line: &str) -> Option<String> {
     for part in line.split(['|', '·', '•']) {
         let lower = part.to_lowercase();
         let source = if lower.len() == part.len() { part } else { lower.as_str() };
         if let Some(at) = lower.find("đã bán") {
-            return Some(source[at..].trim().to_owned());
+            // The number after the label, else the one before it.
+            let after = source[at..].trim();
+            return Some(if after.bytes().any(|byte| byte.is_ascii_digit()) { after } else { source.trim() }.to_owned());
         }
         if lower.contains("lượt bán") || lower.contains("sold") {
             return Some(source.trim().to_owned());
@@ -516,8 +595,60 @@ struct Facts {
     rate_text: String,
     rate_pct: Option<f64>,
     amount_text: String,
+    amount_vnd: Option<u64>,
     sold_text: String,
     rating_text: String,
+}
+
+/// The number a sold text says ("Đã bán 10k+" → 10 000, "1,2k" → 1 200, "Đã bán 1.234" → 1 234).
+fn sold_number(sold: &str) -> Option<u64> {
+    let token = tokens(sold).into_iter().find(|token| !token.percent)?;
+    (token.value >= 0.0 && token.value <= MAX_COUNT as f64).then(|| token.value.round() as u64)
+}
+
+/// The commission per order: the card's amount, else round(price × rate / 100).
+fn estimate(amount: Option<u64>, price: Option<u64>, rate: Option<f64>) -> Option<u64> {
+    amount.or_else(|| match (price, rate) {
+        (Some(price), Some(rate)) => Some((price as f64 * rate / 100.0).round() as u64).filter(|value| *value <= MAX_PRICE),
+        _ => None,
+    })
+}
+
+/// A card's text or badge, lower case without spaces at the ends.
+fn plain(value: &str) -> String {
+    value.trim().to_lowercase()
+}
+
+/// "HOA HỒNG XTRA" on the card (a line or a badge).
+fn xtra_in(lines: &[String], badges: &[String]) -> bool {
+    lines.iter().chain(badges).map(|value| plain(value)).any(|value| {
+        value == "xtra" || value.contains("hoa hồng xtra") || value.contains("commission xtra") || value.contains("xtra commission")
+    })
+}
+
+/// The shop's badge on a card: a line that is the badge alone ("Mall", "Yêu thích+", "Yêu thích"), or starts with
+/// "Yêu thích+", or a picture's text naming it.
+fn badge_in(lines: &[String], badges: &[String]) -> &'static str {
+    let plus = |value: &str| ["yêu thích+", "yêu thích +", "preferred+", "preferred plus", "shop yêu thích+"].iter().any(|word| value.starts_with(word));
+    let preferred = |value: &str| matches!(value, "yêu thích" | "preferred" | "shop yêu thích" | "shop preferred");
+    let mall = |value: &str| matches!(value, "mall" | "shopee mall" | "lazmall" | "mall chính hãng");
+    let lines: Vec<String> = lines.iter().map(|line| plain(line)).collect();
+    let badges: Vec<String> = badges.iter().map(|badge| plain(badge)).collect();
+    if lines.iter().any(|line| mall(line)) || badges.iter().any(|badge| mall(badge) || badge.contains("shopee mall") || badge == "mall") {
+        "mall"
+    } else if lines.iter().chain(&badges).any(|value| plus(value)) {
+        "preferred_plus"
+    } else if lines.iter().chain(&badges).any(|value| preferred(value)) {
+        "preferred"
+    } else {
+        "normal"
+    }
+}
+
+/// A line that is only a shop's badge or the Xtra label (never the title).
+fn badge_line(line: &str) -> bool {
+    let value = plain(line);
+    badge_in(std::slice::from_ref(&value), &[]) != "normal" || matches!(value.as_str(), "xtra" | "hoa hồng xtra")
 }
 
 fn card_facts(raw_lines: &[String]) -> Facts {
@@ -542,13 +673,19 @@ fn card_facts(raw_lines: &[String]) -> Facts {
         let lower = lines[at].to_lowercase().replace(search_word, &" ".repeat(search_word.len()));
         let commission = after_label(&lines[at], &lower, &COMMISSION_LABELS);
         let Some((rest, start)) = commission.or_else(|| after_label(&lines[at], &lower, &EARN_LABELS)) else { continue };
+        // "HOA HỒNG XTRA 10%": the Xtra label is not the value; "HOA HỒNG XTRA" alone is a program's name, and the line
+        // after it (the price) is not its value.
+        let (rest, xtra) = match rest.get(..4) {
+            Some(word) if word.eq_ignore_ascii_case("xtra") => (rest[4..].trim_start_matches(|ch: char| ch == ':' || ch == '-' || ch.is_whitespace()), true),
+            _ => (rest, false),
+        };
         used[at] = true;
         let source = if lower.len() == lines[at].len() { lines[at].as_str() } else { lower.as_str() };
         before_label[at] = Some(source[..start].to_owned());
         // The value is on the label's line, or alone on the next line when the label is alone.
         let segment = if rest.bytes().any(|byte| byte.is_ascii_digit()) {
             rest.to_owned()
-        } else if rest.is_empty() && at + 1 < lines.len() && !used[at + 1] {
+        } else if rest.is_empty() && !xtra && at + 1 < lines.len() && !used[at + 1] {
             used[at + 1] = true;
             lines[at + 1].clone()
         } else {
@@ -561,8 +698,9 @@ fn card_facts(raw_lines: &[String]) -> Facts {
             }
         }
         if facts.amount_text.is_empty() {
-            if let Some((amount, _)) = money_in(&segment) {
+            if let Some((amount, value)) = money_in(&segment) {
                 facts.amount_text = text(&amount, AMOUNT_LIMIT, false);
+                facts.amount_vnd = value;
             }
         }
     }
@@ -588,7 +726,7 @@ fn card_facts(raw_lines: &[String]) -> Facts {
                 facts.rating_text = text(rating, RATING_LIMIT, false);
             }
         }
-        let plain = sold.is_none() && rating.is_none() && money_in(line).is_none() && line.chars().any(char::is_alphabetic);
+        let plain = sold.is_none() && rating.is_none() && money_in(line).is_none() && line.chars().any(char::is_alphabetic) && !badge_line(line);
         if plain && line.chars().count() >= 4 && line.chars().count() > title.chars().count() {
             title = &lines[at];
         }
@@ -603,17 +741,25 @@ pub(crate) fn read_card(raw: &RawCard, source_page_url: &str, now: u64) -> Optio
     let product_url = candidate_link(&raw.href)?;
     let platform = platform_of(&product_url)?;
     let lines: Vec<String> = raw.lines.iter().take(MAX_CARD_LINES).map(|line| text(line, LINE_LIMIT, false)).filter(|line| !line.is_empty()).collect();
+    let badges: Vec<String> = raw.badges.iter().take(MAX_CARD_LINES).map(|badge| text(badge, LINE_LIMIT, false)).filter(|badge| !badge.is_empty()).collect();
     let facts = card_facts(&lines);
     let named = text(&raw.title, TITLE_LIMIT, false);
+    let (shop_id, item_id) = link_ids(&product_url);
     Some(Candidate {
-        key: candidate_key(&product_url),
+        candidate_key: candidate_key(&product_url),
         platform: platform.to_owned(),
-        title: if named.chars().count() >= 8 && named.contains(' ') { named } else { facts.title },
+        shop_id,
+        item_id,
+        title: if named.chars().count() >= 8 && named.contains(' ') && !badge_line(&named) { named } else { facts.title },
         price_text: facts.price_text,
         price_vnd: facts.price_vnd,
         commission_rate_text: facts.rate_text,
         commission_rate_pct: facts.rate_pct,
         commission_amount_text: facts.amount_text,
+        est_commission_vnd: estimate(facts.amount_vnd, facts.price_vnd, facts.rate_pct),
+        is_xtra: xtra_in(&lines, &badges),
+        shop_badge: badge_in(&lines, &badges).to_owned(),
+        sold_count: sold_number(&facts.sold_text),
         sold_text: facts.sold_text,
         rating_text: facts.rating_text,
         shop_name: text(&raw.shop, SHOP_LIMIT, false),
@@ -706,12 +852,16 @@ fn locked<T>(dir: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, 
     Err(fail("Kho ứng viên đang được ghi ở nơi khác; thử lại sau giây lát"))
 }
 
-/// What a reading adds to a known product: the values it found (the newest win), never an empty one.
+/// What a reading adds to a known product: the values it found (the newest win), never an empty one. Price, rate,
+/// amount and sold count are replaced with their texts; the Xtra label only by a reading that showed a commission (a
+/// shopee.vn page shows neither); a badge only by a reading that showed one; a Shopee Affiliate / TikTok Creator
+/// Center link is kept over a plain product page's. Status, note and project folder are the user's: never touched.
 fn refresh(known: &mut Candidate, card: Candidate, now: u64) {
+    let commission_shown = !card.commission_rate_text.is_empty() || !card.commission_amount_text.is_empty();
     for (old, new) in [
-        (&mut known.title, card.title), (&mut known.sold_text, card.sold_text), (&mut known.rating_text, card.rating_text),
-        (&mut known.shop_name, card.shop_name), (&mut known.image_url, card.image_url), (&mut known.source_page_url, card.source_page_url),
-        (&mut known.commission_amount_text, card.commission_amount_text),
+        (&mut known.title, card.title), (&mut known.rating_text, card.rating_text), (&mut known.shop_name, card.shop_name),
+        (&mut known.image_url, card.image_url), (&mut known.source_page_url, card.source_page_url), (&mut known.shop_id, card.shop_id),
+        (&mut known.item_id, card.item_id),
     ] {
         if !new.is_empty() {
             *old = new;
@@ -725,27 +875,45 @@ fn refresh(known: &mut Candidate, card: Candidate, now: u64) {
         known.commission_rate_text = card.commission_rate_text;
         known.commission_rate_pct = card.commission_rate_pct;
     }
-    known.product_url = card.product_url;
+    if !card.commission_amount_text.is_empty() {
+        known.commission_amount_text = card.commission_amount_text;
+    }
+    if !card.sold_text.is_empty() {
+        known.sold_text = card.sold_text;
+        known.sold_count = card.sold_count;
+    }
+    if commission_shown {
+        known.est_commission_vnd = card.est_commission_vnd;
+        known.is_xtra = card.is_xtra;
+    } else if known.commission_amount_text.is_empty() {
+        known.est_commission_vnd = estimate(None, known.price_vnd, known.commission_rate_pct);
+    }
+    if card.shop_badge != "normal" {
+        known.shop_badge = card.shop_badge;
+    }
+    if !affiliate_page(&known.product_url) || affiliate_page(&card.product_url) {
+        known.product_url = card.product_url;
+    }
     known.scanned_at = now;
 }
 
 /// Adds a scan's products to `items` (new ones at the end, as `new`) and refreshes the known ones: (added, updated).
 /// A product read twice in one scan counts once.
 pub(crate) fn merge_into(items: &mut Vec<Candidate>, cards: Vec<Candidate>, now: u64) -> (usize, usize) {
-    let mut index: HashMap<String, usize> = items.iter().enumerate().map(|(at, item)| (item.key.clone(), at)).collect();
+    let mut index: HashMap<String, usize> = items.iter().enumerate().map(|(at, item)| (item.candidate_key.clone(), at)).collect();
     let mut seen = HashSet::new();
     let (mut added, mut updated) = (0, 0);
     for card in cards {
-        if !seen.insert(card.key.clone()) {
+        if !seen.insert(card.candidate_key.clone()) {
             continue;
         }
-        match index.get(&card.key) {
+        match index.get(&card.candidate_key) {
             Some(&at) => {
                 refresh(&mut items[at], card, now);
                 updated += 1;
             }
             None => {
-                index.insert(card.key.clone(), items.len());
+                index.insert(card.candidate_key.clone(), items.len());
                 items.push(Candidate {
                     scanned_at: now, first_seen_at: now, status: "new".into(), note_vi: String::new(), project_dir: String::new(),
                     status_updated_at: 0, status_by: String::new(), ..card
@@ -782,29 +950,42 @@ pub(crate) struct Query {
     pub platform: String,
     pub status: String,
     pub min_commission_pct: f64,
+    pub min_est_commission_vnd: Option<u64>,
     pub min_price_vnd: Option<u64>,
     pub max_price_vnd: Option<u64>,
+    pub shop_badge: String,
+    pub is_xtra: Option<bool>,
     pub keyword: String,
     pub sort_by: String,
     pub offset: usize,
     pub limit: usize,
 }
 
-/// The dialog's query: a value it does not know falls back to the default (the MCP tool refuses one instead).
+/// The dialog's query, with MCP's defaults (status `new`, sorted by estimated commission): a value it does not know
+/// falls back to the default ("all" for a platform, status or badge; the MCP tool refuses one instead).
 pub(crate) fn query_of(value: &Value) -> Query {
     let string = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default();
-    let known = |key: &str, allowed: &[&str]| {
+    let known = |key: &str, allowed: &[&str], absent: &str| {
         let found = string(key);
-        if allowed.contains(&found) { found.to_owned() } else { "all".to_owned() }
+        if allowed.contains(&found) || found == "all" {
+            found.to_owned()
+        } else if value.get(key).is_none_or(Value::is_null) {
+            absent.to_owned()
+        } else {
+            "all".to_owned()
+        }
     };
     Query {
-        platform: known("platform", &PLATFORMS),
-        status: known("status", &STATUSES),
+        platform: known("platform", &PLATFORMS, "all"),
+        status: known("status", &STATUSES, "new"),
         min_commission_pct: value.get("min_commission_pct").and_then(Value::as_f64).filter(|rate| rate.is_finite()).map_or(0.0, |rate| rate.clamp(0.0, 100.0)),
+        min_est_commission_vnd: value.get("min_est_commission_vnd").and_then(Value::as_u64),
         min_price_vnd: value.get("min_price_vnd").and_then(Value::as_u64),
         max_price_vnd: value.get("max_price_vnd").and_then(Value::as_u64),
+        shop_badge: known("shop_badge", &BADGES, "all"),
+        is_xtra: value.get("is_xtra").and_then(Value::as_bool),
         keyword: text(string("keyword"), KEYWORD_LIMIT, false),
-        sort_by: if SORTS.contains(&string("sort_by")) { string("sort_by").to_owned() } else { "scanned_desc".to_owned() },
+        sort_by: if SORTS.contains(&string("sort_by")) { string("sort_by").to_owned() } else { "est_commission_desc".to_owned() },
         offset: value.get("offset").and_then(Value::as_u64).map_or(0, |offset| usize::try_from(offset).unwrap_or(usize::MAX)),
         limit: value.get("limit").and_then(Value::as_u64).map_or(DEFAULT_LIMIT, |limit| usize::try_from(limit).unwrap_or(MAX_LIMIT).clamp(1, MAX_LIMIT)),
     }
@@ -815,8 +996,11 @@ fn passes(item: &Candidate, query: &Query, keyword: &str) -> bool {
     (query.platform == "all" || item.platform == query.platform)
         && (query.status == "all" || item.status == query.status)
         && (query.min_commission_pct <= 0.0 || item.commission_rate_pct.is_some_and(|rate| rate >= query.min_commission_pct))
+        && query.min_est_commission_vnd.is_none_or(|low| item.est_commission_vnd.is_some_and(|amount| amount >= low))
         && query.min_price_vnd.is_none_or(|low| item.price_vnd.is_some_and(|price| price >= low))
         && query.max_price_vnd.is_none_or(|high| item.price_vnd.is_some_and(|price| price <= high))
+        && (query.shop_badge == "all" || item.shop_badge == query.shop_badge)
+        && query.is_xtra.is_none_or(|xtra| item.is_xtra == xtra)
         && (keyword.is_empty() || [&item.title, &item.shop_name, &item.note_vi].iter().any(|text| text.to_lowercase().contains(keyword)))
 }
 
@@ -832,13 +1016,16 @@ fn larger_first<T: PartialOrd>(a: Option<T>, b: Option<T>) -> std::cmp::Ordering
 }
 
 /// A page of the store: `total_count` (all products), `filtered_count`, `offset`, `limit`, `has_more`, `items`.
-/// Sorted by commission or price (unknown last), else by the last scan; ties by the newest scan, then by key.
+/// Sorted by estimated commission, rate, sold count or price (unknown last), else by the last scan; ties by the newest
+/// scan, then by key.
 pub(crate) fn list(items: &[Candidate], query: &Query) -> Value {
     let keyword = query.keyword.to_lowercase();
     let mut found: Vec<&Candidate> = items.iter().filter(|item| passes(item, query, &keyword)).collect();
-    let newest = |a: &Candidate, b: &Candidate| b.scanned_at.cmp(&a.scanned_at).then_with(|| a.key.cmp(&b.key));
+    let newest = |a: &Candidate, b: &Candidate| b.scanned_at.cmp(&a.scanned_at).then_with(|| a.candidate_key.cmp(&b.candidate_key));
     found.sort_by(|a, b| match query.sort_by.as_str() {
+        "est_commission_desc" => larger_first(a.est_commission_vnd, b.est_commission_vnd).then_with(|| newest(a, b)),
         "commission_desc" => larger_first(a.commission_rate_pct, b.commission_rate_pct).then_with(|| newest(a, b)),
+        "sold_desc" => larger_first(a.sold_count, b.sold_count).then_with(|| newest(a, b)),
         "price_desc" => larger_first(a.price_vnd, b.price_vnd).then_with(|| newest(a, b)),
         _ => newest(a, b),
     });
@@ -848,28 +1035,36 @@ pub(crate) fn list(items: &[Candidate], query: &Query) -> Value {
     json!({"total_count": items.len(), "filtered_count": filtered, "offset": query.offset, "limit": query.limit, "has_more": has_more, "items": page})
 }
 
-/// Sets `status` (and the note and project folder when given) on the products with these keys: (indexes changed, keys
-/// not in the store).
-pub(crate) fn mark_items(items: &mut [Candidate], keys: &[String], status: &str, note: Option<&str>, project_dir: Option<&str>, now: u64, by: &str)
-    -> (Vec<usize>, Vec<String>) {
-    let index: HashMap<&str, usize> = items.iter().enumerate().map(|(at, item)| (item.key.as_str(), at)).collect();
+/// One judgement: a status for one product, with its note and project folder when given (None keeps them).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Mark {
+    pub candidate_key: String,
+    pub status: String,
+    pub note: Option<String>,
+    pub project_dir: Option<String>,
+}
+
+/// Applies the judgements in order (a later one for the same product wins): (indexes changed, keys not in the store).
+pub(crate) fn mark_items(items: &mut [Candidate], marks: &[Mark], now: u64, by: &str) -> (Vec<usize>, Vec<String>) {
+    let index: HashMap<String, usize> = items.iter().enumerate().map(|(at, item)| (item.candidate_key.clone(), at)).collect();
     let mut changed = Vec::new();
     let mut missing = Vec::new();
-    for key in keys {
-        match index.get(key.as_str()) {
-            Some(&at) if !changed.contains(&at) => changed.push(at),
-            Some(_) => {}
-            None if !missing.contains(key) => missing.push(key.clone()),
-            None => {}
+    for mark in marks {
+        let Some(&at) = index.get(&mark.candidate_key) else {
+            if !missing.contains(&mark.candidate_key) {
+                missing.push(mark.candidate_key.clone());
+            }
+            continue;
+        };
+        if !changed.contains(&at) {
+            changed.push(at);
         }
-    }
-    for &at in &changed {
         let item = &mut items[at];
-        item.status = choice(status, &STATUSES, &item.status.clone());
-        if let Some(note) = note {
+        item.status = choice(&mark.status, &STATUSES, &item.status.clone());
+        if let Some(note) = &mark.note {
             item.note_vi = text(note, NOTE_LIMIT, false);
         }
-        if let Some(dir) = project_dir {
+        if let Some(dir) = &mark.project_dir {
             item.project_dir = folder_text(dir);
         }
         item.status_updated_at = now;
@@ -912,7 +1107,8 @@ pub async fn affiliate_candidates_mark(keys: Vec<String>, status: String) -> Res
         let dir = app_store()?;
         locked(&dir, || {
             let (mut items, _) = read_items(&dir)?;
-            let (changed, missing) = mark_items(&mut items, &keys, &status, None, None, now_ms(), "app");
+            let marks: Vec<Mark> = keys.iter().map(|key| Mark { candidate_key: key.clone(), status: status.clone(), note: None, project_dir: None }).collect();
+            let (changed, missing) = mark_items(&mut items, &marks, now_ms(), "app");
             if !changed.is_empty() {
                 write_items(&dir, &items)?;
             }
@@ -959,7 +1155,7 @@ mod tests {
         assert_eq!(link("https://www.tiktok.com/shop/pdp/may-xay/1729587769570660011?source=x").as_deref(), Some("https://www.tiktok.com/shop/pdp/may-xay/1729587769570660011"));
         assert_eq!(link("https://affiliate.tiktok.com/connection/product-detail?enter_from=x&product_id=1729587769570660099&token=secret").as_deref(),
                    Some("https://affiliate.tiktok.com/connection/product-detail?product_id=1729587769570660099"), "only the id stays of a query");
-        for refused in ["https://shopee.vn/search?keyword=noi", "https://shopee.vn/", "https://www.tiktok.com/shop", "https://www.tiktok.com/shop/pdp/noi",
+        for refused in ["https://shopee.vn/search?keyword=noi", "https://shopee.vn/", "https://www.tiktok.com/shop", "https://www.tiktok.com/shop/pdp/",
                         "https://evil.com/Noi-i.1.2", "http://shopee.vn/Noi-i.1.2", "https://shopee.vn.evil.com/Noi-i.1.2", "https://s.shopee.vn\\@evil.com/Noi-i.1.2",
                         "javascript:alert(1)", "https://shopee.vn:444/Noi-i.1.2", ""] {
             assert_eq!(link(refused), None, "{refused}");
@@ -971,6 +1167,16 @@ mod tests {
         assert_eq!(key("https://shop.tiktok.com/view/product/1729587769570660011?region=VN"), "tiktok_shop:1729587769570660011");
         assert_eq!(key("https://www.tiktok.com/shop/pdp/may-xay/1729587769570660011"), "tiktok_shop:1729587769570660011");
         assert_eq!(key("https://affiliate.tiktok.com/connection/product-detail?product_id=1729587769570660099"), "tiktok_shop:1729587769570660099");
+        // A product page without a readable id is kept by its link (host and path), never by its title.
+        assert_eq!(link("https://www.tiktok.com/shop/pdp/noi-chien?x=1").as_deref(), Some("https://www.tiktok.com/shop/pdp/noi-chien"));
+        assert_eq!(key("https://www.tiktok.com/shop/pdp/noi-chien"), "tiktok_shop:url:www.tiktok.com/shop/pdp/noi-chien");
+        // The shop and item ids a link shows are kept beside the key.
+        assert_eq!(link_ids("https://shopee.vn/Noi-i.123.4567"), ("123".into(), "4567".into()));
+        assert_eq!(link_ids("https://shopee.vn/product/123/4567"), ("123".into(), "4567".into()));
+        assert_eq!(link_ids("https://affiliate.shopee.vn/offer/product_offer/4567"), ("".into(), "4567".into()));
+        assert_eq!(link_ids("https://affiliate.shopee.vn/offer/product_offer/123/4567"), ("123".into(), "4567".into()));
+        assert_eq!(key("https://affiliate.shopee.vn/offer/product_offer/123/4567"), "shopee:4567");
+        assert_eq!(link_ids("https://www.tiktok.com/shop/pdp/may-xay/1729587769570660011"), ("".into(), "1729587769570660011".into()));
         assert_eq!(source_link("https://shopee.vn/search?keyword=n%E1%BB%93i&page=2&session_token=x#top"), "https://shopee.vn/search?keyword=n%E1%BB%93i");
         assert_eq!(source_link("https://affiliate.shopee.vn/offer/product_offer?auth=x"), "https://affiliate.shopee.vn/offer/product_offer");
         assert_eq!(source_link("https://evil.com/?q=x"), "");
@@ -1001,6 +1207,8 @@ mod tests {
         assert_eq!(rating_in("1.5L"), None);
         assert_eq!(sold_in("₫129.000 Đã bán 2k"), Some("Đã bán 2k".into()));
         assert_eq!(sold_in("★4.9 | 2,3K sold"), Some("2,3K sold".into()));
+        assert_eq!(sold_in("10k+ Đã bán"), Some("10k+ Đã bán".into()), "the number before the label");
+        assert_eq!(sold_number("10k+ Đã bán"), Some(10_000));
     }
 
     #[test]
@@ -1013,8 +1221,9 @@ mod tests {
         };
         let found = read_card(&raw, "https://shopee.vn/search?keyword=noi", 1_000).unwrap();
         assert_eq!(found, Candidate {
-            key: "shopee:4567".into(), platform: "shopee".into(), title: "Nồi chiên không dầu 5L chống dính cao cấp".into(),
-            price_text: "₫1.290.000".into(), price_vnd: Some(1_290_000), sold_text: "Đã bán 1,2k".into(), rating_text: "4.9".into(),
+            candidate_key: "shopee:4567".into(), platform: "shopee".into(), shop_id: "123".into(), item_id: "4567".into(),
+            title: "Nồi chiên không dầu 5L chống dính cao cấp".into(), price_text: "₫1.290.000".into(), price_vnd: Some(1_290_000),
+            shop_badge: "preferred_plus".into(), sold_text: "Đã bán 1,2k".into(), sold_count: Some(1_200), rating_text: "4.9".into(),
             product_url: "https://shopee.vn/Noi-chien-khong-dau-5L-i.123.4567".into(),
             image_url: "https://down-vn.img.susercontent.com/file/vn-11134207-abc_tn".into(),
             source_page_url: "https://shopee.vn/search?keyword=noi".into(), scanned_at: 1_000, first_seen_at: 1_000, status: "new".into(),
@@ -1031,13 +1240,45 @@ mod tests {
             ])
         };
         let found = read_card(&raw, "", 1).unwrap();
-        assert_eq!((found.key.as_str(), found.title.as_str(), found.price_vnd), ("shopee:22334455667", "Bình giữ nhiệt inox 500ml", Some(159_000)));
+        assert_eq!((found.candidate_key.as_str(), found.title.as_str(), found.price_vnd), ("shopee:22334455667", "Bình giữ nhiệt inox 500ml", Some(159_000)));
+        assert_eq!((found.shop_id.as_str(), found.item_id.as_str()), ("", "22334455667"), "an offer link does not show the shop");
         assert_eq!((found.commission_rate_text.as_str(), found.commission_rate_pct, found.commission_amount_text.as_str()), ("12%", Some(12.0), "₫19.080"));
-        assert_eq!((found.sold_text.as_str(), found.shop_name.as_str()), ("Đã bán 3,4k", "Shop Nhà Xanh"));
+        assert_eq!(found.est_commission_vnd, Some(19_080), "the card's amount, not price × rate");
+        assert_eq!((found.sold_text.as_str(), found.sold_count, found.shop_name.as_str()), ("Đã bán 3,4k", Some(3_400), "Shop Nhà Xanh"));
+        assert_eq!((found.is_xtra, found.shop_badge.as_str()), (false, "normal"));
         // A program name after the label is not an amount: the price on the next line stays the price.
         let xtra = read_card(&card("https://shopee.vn/Binh-i.1.200", &["Bình nước 1L", "Hoa hồng Xtra", "₫89.000", "Hoa hồng 8% - 10%"]), "", 1).unwrap();
         assert_eq!((xtra.price_text.as_str(), xtra.commission_amount_text.as_str(), xtra.commission_rate_text.as_str(), xtra.commission_rate_pct),
                    ("₫89.000", "", "8% - 10%", Some(10.0)));
+        assert_eq!((xtra.is_xtra, xtra.est_commission_vnd), (true, Some(8_900)), "Xtra seen; price × the highest rate");
+    }
+
+    #[test]
+    fn xtra_badges_sold_counts_and_estimates_are_read_from_an_affiliate_card() {
+        let raw = card("https://affiliate.shopee.vn/offer/product_offer/987654321", &[
+            "HOA HỒNG XTRA", "Mall", "Máy hút bụi cầm tay không dây", "₫1.290.000", "Tỉ lệ hoa hồng 14,5%", "10k+ lượt bán",
+        ]);
+        let found = read_card(&raw, "", 1).unwrap();
+        assert_eq!((found.title.as_str(), found.price_vnd, found.commission_rate_pct), ("Máy hút bụi cầm tay không dây", Some(1_290_000), Some(14.5)));
+        assert_eq!((found.is_xtra, found.shop_badge.as_str(), found.sold_count), (true, "mall", Some(10_000)));
+        assert_eq!(found.est_commission_vnd, Some(187_050), "round(1.290.000 × 14,5 / 100)");
+        // A badge drawn as a picture is read from its text; the strongest wins.
+        let pictured = |badges: &[&str], lines: &[&str]| {
+            let raw = RawCard { badges: badges.iter().map(|badge| badge.to_string()).collect(), ..card("https://shopee.vn/A-i.1.2", lines) };
+            read_card(&raw, "", 1).unwrap().shop_badge
+        };
+        assert_eq!(pictured(&["Shopee Mall"], &["Ấm siêu tốc 1,8L"]), "mall");
+        assert_eq!(pictured(&["Yêu thích+"], &["Ấm siêu tốc 1,8L"]), "preferred_plus");
+        assert_eq!(pictured(&[], &["Yêu thích", "Ấm siêu tốc 1,8L"]), "preferred");
+        assert_eq!(pictured(&["Yêu thích"], &["Mall", "Ấm siêu tốc 1,8L"]), "mall");
+        assert_eq!(pictured(&["flash sale"], &["Ấm siêu tốc yêu thích nhất"]), "normal", "a title naming a word is not a badge");
+        for (sold, count) in [("Đã bán 10k+", Some(10_000)), ("1,2k lượt bán", Some(1_200)), ("Đã bán 1.234", Some(1_234)), ("2,3K sold", Some(2_300)),
+                              ("Đã bán 3 triệu", Some(3_000_000)), ("Đã bán", None)] {
+            assert_eq!(sold_number(sold), count, "{sold}");
+        }
+        assert_eq!(estimate(None, Some(199_000), Some(12.5)), Some(24_875));
+        assert_eq!(estimate(Some(30_000), Some(199_000), Some(12.5)), Some(30_000));
+        assert_eq!(estimate(None, None, Some(12.5)), None);
     }
 
     #[test]
@@ -1050,7 +1291,8 @@ mod tests {
             ])
         };
         let found = read_card(&shop, "https://www.tiktok.com/shop/s/may-xay", 2).unwrap();
-        assert_eq!((found.key.as_str(), found.platform.as_str(), found.title.as_str()), ("tiktok_shop:1729587769570660011", "tiktok_shop", "Máy xay sinh tố mini cầm tay"));
+        assert_eq!((found.candidate_key.as_str(), found.platform.as_str(), found.title.as_str()), ("tiktok_shop:1729587769570660011", "tiktok_shop", "Máy xay sinh tố mini cầm tay"));
+        assert_eq!((found.item_id.as_str(), found.sold_count), ("1729587769570660011", Some(2_300)));
         assert_eq!((found.price_text.as_str(), found.price_vnd, found.rating_text.as_str(), found.sold_text.as_str()),
                    ("129.000₫ - 159.000₫", Some(129_000), "4.8", "2,3K sold"));
         let creator = card("https://affiliate.tiktok.com/connection/product-detail?product_id=1729587769570660099&enter_from=x",
@@ -1104,7 +1346,7 @@ mod tests {
         assert_eq!(skipped, queries["skipped"].as_u64().unwrap() as usize);
         for case in queries["cases"].as_array().unwrap() {
             let page = list(&items, &query_of(&case["query"]));
-            let keys: Vec<&str> = page["items"].as_array().unwrap().iter().map(|item| item["key"].as_str().unwrap()).collect();
+            let keys: Vec<&str> = page["items"].as_array().unwrap().iter().map(|item| item["candidate_key"].as_str().unwrap()).collect();
             let want: Vec<&str> = case["keys"].as_array().unwrap().iter().map(|key| key.as_str().unwrap()).collect();
             assert_eq!(keys, want, "{}", case["query"]);
             for field in ["total_count", "filtered_count", "has_more"] {
@@ -1142,15 +1384,108 @@ mod tests {
     }
 
     #[test]
+    fn ten_shops_selling_one_model_stay_ten_products() {
+        // Same title, same price: ten listings of ten shops are never folded together by their name.
+        let cards: Vec<Candidate> = (0..10).map(|shop| read_card(&card(&format!("https://shopee.vn/Noi-chien-khong-dau-5L-i.{}.{}", 500 + shop, 9000 + shop),
+            &["Nồi chiên không dầu 5L", "₫990.000"]), "", 1).unwrap()).collect();
+        let mut items = Vec::new();
+        assert_eq!(merge_into(&mut items, cards, 1), (10, 0));
+        let keys: HashSet<&str> = items.iter().map(|item| item.candidate_key.as_str()).collect();
+        assert_eq!(keys.len(), 10);
+        assert!(items.iter().all(|item| item.title == "Nồi chiên không dầu 5L"));
+        assert_eq!(items[3].shop_id, "503");
+        // The same listing read again (another link form of it) is one product.
+        let again = read_card(&card("https://shopee.vn/product/503/9003", &["Nồi chiên không dầu 5L", "₫950.000"]), "", 2).unwrap();
+        assert_eq!(merge_into(&mut items, vec![again], 2), (0, 1));
+        assert_eq!((items.len(), items[3].price_vnd), (10, Some(950_000)));
+    }
+
+    #[test]
+    fn a_shopee_page_and_the_affiliate_offer_of_one_item_meet_and_keep_what_each_showed() {
+        let mut items = Vec::new();
+        let shop_page = RawCard {
+            badges: vec!["Yêu thích+".into()],
+            ..card("https://shopee.vn/May-xay-i.123.4567", &["Máy xay sinh tố cầm tay", "₫299.000", "4.8", "Đã bán 2,1k"])
+        };
+        merge_into(&mut items, vec![read_card(&shop_page, "https://shopee.vn/search?keyword=may", 1).unwrap()], 1);
+        let offer = card("https://affiliate.shopee.vn/offer/product_offer/4567", &["HOA HỒNG XTRA", "Máy xay sinh tố cầm tay", "₫289.000", "Tỉ lệ hoa hồng 14,5%"]);
+        assert_eq!(merge_into(&mut items, vec![read_card(&offer, "", 2).unwrap()], 2), (0, 1));
+        let item = &items[0];
+        assert_eq!((item.shop_id.as_str(), item.item_id.as_str()), ("123", "4567"), "the shop id of the first link stays");
+        assert_eq!(item.product_url, "https://affiliate.shopee.vn/offer/product_offer/4567", "the Shopee Affiliate page is the product's link");
+        assert_eq!((item.commission_rate_pct, item.est_commission_vnd, item.is_xtra), (Some(14.5), Some(41_905), true));
+        assert_eq!((item.shop_badge.as_str(), item.sold_count, item.rating_text.as_str()), ("preferred_plus", Some(2_100), "4.8"), "the offer did not show these");
+        mark_items(&mut items, &[Mark { candidate_key: "shopee:4567".into(), status: "shortlisted".into(), note: Some("Đẹp".into()), project_dir: None }], 3, "app");
+        // shopee.vn again (no commission there): the commission, the Xtra label, the link and the judgement stay.
+        let shop_again = card("https://shopee.vn/May-xay-moi-i.123.4567", &["Máy xay sinh tố cầm tay", "₫279.000", "Đã bán 2,5k"]);
+        merge_into(&mut items, vec![read_card(&shop_again, "", 4).unwrap()], 4);
+        let item = &items[0];
+        assert_eq!((item.price_vnd, item.sold_count), (Some(279_000), Some(2_500)), "the newest price and sold count win");
+        assert_eq!((item.commission_rate_pct, item.is_xtra), (Some(14.5), true));
+        assert_eq!(item.est_commission_vnd, Some(40_455), "re-estimated from the new price and the known rate");
+        assert_eq!(item.product_url, "https://affiliate.shopee.vn/offer/product_offer/4567");
+        assert_eq!((item.status.as_str(), item.note_vi.as_str(), item.shop_badge.as_str()), ("shortlisted", "Đẹp", "preferred_plus"));
+    }
+
+    #[test]
+    fn listing_filters_by_estimate_badge_and_xtra_and_sorts_five_ways() {
+        let make = |id: u64, est: Option<u64>, rate: Option<f64>, sold: Option<u64>, price: Option<u64>, badge: &str, xtra: bool, status: &str, scanned: u64| Candidate {
+            est_commission_vnd: est, commission_rate_pct: rate, sold_count: sold, price_vnd: price, shop_badge: badge.into(), is_xtra: xtra,
+            status: status.into(), scanned_at: scanned, ..item(&format!("https://shopee.vn/X-i.1.{id}"))
+        };
+        let items = vec![
+            make(1, Some(20_000), Some(10.0), Some(50), Some(200_000), "mall", false, "new", 1),
+            make(2, Some(45_000), Some(15.0), Some(5_000), Some(300_000), "preferred_plus", true, "new", 2),
+            make(3, None, None, Some(900), Some(1_000_000), "normal", false, "new", 3),
+            make(4, Some(30_000), Some(20.0), None, Some(150_000), "preferred", true, "shortlisted", 4),
+            make(5, Some(60_000), Some(12.0), Some(100), None, "mall", false, "rejected", 5),
+        ];
+        let keys = |query: Value| -> Vec<String> {
+            list(&items, &query_of(&query))["items"].as_array().unwrap().iter().map(|item| item["candidate_key"].as_str().unwrap().replace("shopee:", "")).collect()
+        };
+        assert_eq!(keys(json!({})), ["2", "1", "3"], "status new by default, the largest estimate first, unknown last");
+        assert_eq!(keys(json!({"status": "all"})), ["5", "2", "4", "1", "3"]);
+        assert_eq!(keys(json!({"status": "all", "sort_by": "commission_desc"})), ["4", "2", "5", "1", "3"]);
+        assert_eq!(keys(json!({"status": "all", "sort_by": "sold_desc"})), ["2", "3", "5", "1", "4"]);
+        assert_eq!(keys(json!({"status": "all", "sort_by": "price_desc"})), ["3", "2", "1", "4", "5"]);
+        assert_eq!(keys(json!({"status": "all", "sort_by": "scanned_desc"})), ["5", "4", "3", "2", "1"]);
+        assert_eq!(keys(json!({"status": "all", "min_est_commission_vnd": 30_000})), ["5", "2", "4"]);
+        assert_eq!(keys(json!({"status": "all", "shop_badge": "mall"})), ["5", "1"]);
+        assert_eq!(keys(json!({"status": "all", "is_xtra": true})), ["2", "4"]);
+        assert_eq!(keys(json!({"status": "all", "is_xtra": false, "shop_badge": "normal"})), ["3"]);
+        assert_eq!(keys(json!({"status": "shortlisted"})), ["4"]);
+        let query = query_of(&json!({"status": "nope", "shop_badge": "vip", "sort_by": "x", "limit": 999}));
+        assert_eq!((query.status.as_str(), query.shop_badge.as_str(), query.sort_by.as_str(), query.limit), ("all", "all", "est_commission_desc", MAX_LIMIT));
+    }
+
+    #[test]
     fn marks_set_the_judgement_and_name_unknown_keys() {
         let mut items = vec![item("https://shopee.vn/A-i.1.111"), item("https://shopee.vn/B-i.1.222")];
-        let keys = vec!["shopee:222".to_string(), "shopee:999".to_string(), "shopee:222".to_string()];
-        let (changed, missing) = mark_items(&mut items, &keys, "rejected", Some(" Hàng\u{202E} nhái "), Some("D:\\Videos\\DubFlow Output\\Ban hang - B [x]"), 7, "mcp");
+        let mark = |key: &str, status: &str, note: Option<&str>, dir: Option<&str>| Mark {
+            candidate_key: key.into(), status: status.into(), note: note.map(Into::into), project_dir: dir.map(Into::into),
+        };
+        let marks = [
+            mark("shopee:222", "rejected", Some(" Hàng\u{202E} nhái "), Some("D:\\Videos\\DubFlow Output\\Ban hang - B [x]")),
+            mark("shopee:999", "rejected", None, None),
+            mark("shopee:222", "rejected", None, None),
+        ];
+        let (changed, missing) = mark_items(&mut items, &marks, 7, "mcp");
         assert_eq!((changed, missing), (vec![1], vec!["shopee:999".to_string()]));
         assert_eq!((items[1].status.as_str(), items[1].note_vi.as_str(), items[1].status_by.as_str()), ("rejected", "Hàng nhái", "mcp"));
         assert_eq!(items[1].project_dir, "D:\\Videos\\DubFlow Output\\Ban hang - B [x]");
-        mark_items(&mut items, &["shopee:222".into()], "shortlisted", None, Some("D:\\Videos\\..\\outside"), 8, "app");
+        mark_items(&mut items, &[mark("shopee:222", "shortlisted", None, Some("D:\\Videos\\..\\outside"))], 8, "app");
         assert_eq!((items[1].note_vi.as_str(), items[1].project_dir.as_str()), ("Hàng nhái", ""), "a path that is not plain is not kept");
+        // Several judgements in one call, each its own status: the cluster rule (one project, a backup, the rest rejected).
+        let (changed, _) = mark_items(&mut items, &[
+            mark("shopee:111", "project_created", Some("Shop vô địch"), Some("D:\\Videos\\Ban hang - A")),
+            mark("shopee:222", "rejected", Some("Dự phòng cho shopee:111"), None),
+        ], 9, "mcp");
+        assert_eq!(changed, vec![0, 1]);
+        assert_eq!((items[0].status.as_str(), items[0].project_dir.as_str()), ("project_created", "D:\\Videos\\Ban hang - A"));
+        assert_eq!((items[1].status.as_str(), items[1].note_vi.as_str()), ("rejected", "Dự phòng cho shopee:111"));
+        // An unknown status changes nothing of the status.
+        mark_items(&mut items, &[mark("shopee:111", "deleted", None, None)], 10, "mcp");
+        assert_eq!(items[0].status, "project_created");
         for (path, kept) in [("D:/a/b", true), ("\\\\nas\\share\\x", true), ("/home/u/x", true), ("relative\\x", false), ("D:\\a\\.\\b", false),
                              ("D:\\a:b", false), ("D:\\a\u{202E}b", false), ("D:\\a|b", false)] {
             assert_eq!(!folder_text(path).is_empty(), kept, "{path}");

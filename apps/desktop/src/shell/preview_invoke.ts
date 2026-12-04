@@ -1173,6 +1173,7 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
         platform: previewHubSite.startsWith("tiktok") ? "tiktok_shop" : "shopee",
         productUrl: "https://shopee.vn/Binh-giu-nhiet-500ml-i.123.456", name: "Bình giữ nhiệt inox 500ml", price: "₫189.000",
         description: "Giữ nóng 12 giờ, giữ lạnh 24 giờ.\nInox 304, nắp chống tràn.", shopName: "Gia Dụng Xanh", commission: "",
+        rating: "4.9", sold: "Đã bán 3,4k", estCommission: "",
         affiliateLinks: [], missing: ["Hoa hồng", "Link affiliate"],
         images: ["https://down-vn.img.susercontent.com/file/preview-a", "https://down-vn.img.susercontent.com/file/preview-b",
           "https://down-vn.img.susercontent.com/file/preview-c", "https://down-vn.img.susercontent.com/file/preview-d"],
@@ -1183,14 +1184,20 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       if (!previewHubSite || previewHubSite === "1688" || previewHubSite === "taobao") throw "Hãy mở trang Shopee hoặc TikTok Shop trước";
       const before = previewCandidates.length;
       const tiktok = previewHubSite.startsWith("tiktok");
+      // Three shops sell each model under one title: three products, never merged by the title.
+      const badges = ["mall", "preferred_plus", "preferred", "normal"];
       for (let index = 1; index <= 24; index += 1) {
         const key = tiktok ? `tiktok_shop:17290000000${index}` : `shopee:${9000 + index}`;
-        const known = previewCandidates.find((item) => item.key === key);
+        const known = previewCandidates.find((item) => item.candidate_key === key);
+        const price = (89 + index * 10) * 1000, rate = (index % 9) + 3;
         const item = {
-          key, platform: tiktok ? "tiktok_shop" : "shopee", title: `${tiktok ? "Quạt mini cầm tay" : "Bình giữ nhiệt inox"} mẫu ${index}`,
-          price_text: `₫${(89 + index * 10)}.000`, price_vnd: (89 + index * 10) * 1000,
-          commission_rate_text: `${(index % 9) + 3}%`, commission_rate_pct: (index % 9) + 3, commission_amount_text: "",
-          sold_text: `Đã bán ${index * 37}`, rating_text: "4.8", shop_name: "Gia Dụng Xanh",
+          candidate_key: key, platform: tiktok ? "tiktok_shop" : "shopee", shop_id: tiktok ? "" : String(120 + (index % 3)),
+          item_id: tiktok ? `17290000000${index}` : String(9000 + index),
+          title: `${tiktok ? "Quạt mini cầm tay" : "Bình giữ nhiệt inox"} mẫu ${Math.ceil(index / 3)}`,
+          price_text: `₫${(89 + index * 10)}.000`, price_vnd: price,
+          commission_rate_text: `${rate}%`, commission_rate_pct: rate, commission_amount_text: "", est_commission_vnd: Math.round(price * rate / 100),
+          is_xtra: index % 5 === 0, shop_badge: badges[index % 4], sold_text: `Đã bán ${index * 37}`, sold_count: index * 37,
+          rating_text: "4.8", shop_name: `Gia Dụng ${["Xanh", "Việt", "Nhà Bếp"][index % 3]}`,
           product_url: tiktok ? `https://shop.tiktok.com/view/product/17290000000${index}` : `https://shopee.vn/Binh-giu-nhiet-i.123.${9000 + index}`,
           image_url: "", scanned_at: Date.now(), status: known?.status ?? "new", note_vi: known?.note_vi ?? "", project_dir: known?.project_dir ?? "",
         };
@@ -1204,12 +1211,15 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       const query = (args.query ?? {}) as Record<string, unknown>;
       const keyword = String(query.keyword ?? "").toLowerCase();
       const minRate = Number(query.min_commission_pct) || 0;
-      const sort = String(query.sort_by ?? "scanned_desc");
+      const sort = String(query.sort_by ?? "est_commission_desc");
       const rows = previewCandidates.filter((item) => (query.platform === "all" || !query.platform || item.platform === query.platform)
-        && (query.status === "all" || !query.status || item.status === query.status)
+        && (query.status === "all" || (query.status ?? "new") === item.status)
         && (Number(item.commission_rate_pct) || 0) >= minRate
+        && (query.shop_badge === "all" || !query.shop_badge || item.shop_badge === query.shop_badge)
+        && (query.is_xtra === undefined || item.is_xtra === query.is_xtra)
         && (!keyword || `${item.title} ${item.shop_name}`.toLowerCase().includes(keyword)));
-      const value = (item: Record<string, unknown>) => Number(sort === "price_desc" ? item.price_vnd : sort === "commission_desc" ? item.commission_rate_pct : item.scanned_at) || 0;
+      const fields: Record<string, string> = { est_commission_desc: "est_commission_vnd", commission_desc: "commission_rate_pct", sold_desc: "sold_count", price_desc: "price_vnd" };
+      const value = (item: Record<string, unknown>) => Number(item[fields[sort] ?? "scanned_at"]) || 0;
       rows.sort((a, b) => value(b) - value(a));
       const offset = Number(query.offset) || 0, limit = Math.min(Number(query.limit) || 50, 200);
       return { total_count: previewCandidates.length, filtered_count: rows.length, offset, limit, has_more: offset + limit < rows.length,
@@ -1217,7 +1227,7 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
     }
     case "affiliate_candidates_mark": {
       const keys = args.keys as string[];
-      for (const item of previewCandidates) if (keys.includes(String(item.key))) item.status = String(args.status);
+      for (const item of previewCandidates) if (keys.includes(String(item.candidate_key))) item.status = String(args.status);
       return keys.length as T;
     }
     case "affiliate_candidates_clear": { const removed = previewCandidates.length; previewCandidates.length = 0; return removed as T; }

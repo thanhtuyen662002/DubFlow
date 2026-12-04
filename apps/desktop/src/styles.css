@@ -608,6 +608,8 @@ button.job.selected { background: var(--select); }
 .affiliate-candidate-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 12px; align-items: end; }
 .affiliate-candidate-filters label { display: grid; gap: 4px; color: var(--text-2); font-size: 12.5px; font-weight: 550; }
 .affiliate-candidate-filters .wide { grid-column: span 2; }
+.affiliate-candidate-filters .affiliate-candidate-check { display: flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; }
+.affiliate-candidate-check input { flex: none; width: 16px; height: 16px; margin: 0; }
 .affiliate-candidates-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
 .affiliate-candidate { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
 .affiliate-candidate[data-status="rejected"] { opacity: .6; }

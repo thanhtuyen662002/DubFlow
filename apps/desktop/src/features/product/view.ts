@@ -33,7 +33,7 @@ import {
   audioRequest, clipSoundOptions, ctaRequest, ctaText, DEFAULT_ACCENT, DEFAULT_PANEL, isCtaPosition, lookNotes, lookOf, lookRequest,
   soundHint, type CtaChoice, type Look,
 } from "./sound_look.ts";
-import { mergeSource, type HubFields } from "../affiliate/model.ts";
+import { hubValues, mergeSource, type HubFields, type PageFields, type PageKey } from "../affiliate/model.ts";
 import { mountAffiliateHub } from "../affiliate/view.ts";
 import { mountPostPackage } from "./post_view.ts";
 
@@ -1704,18 +1704,27 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
 
   // ---- Nguồn sản phẩm (#1111): Shopee / TikTok Shop pages, read only when the user presses -----------------
 
-  /** What the dialog saved: on the page (a field left empty keeps what the page had), then saved with the project. */
-  function putHub(fields: Partial<HubFields>): void {
-    if (current) select("");
-    const set = (id: string, value: string | undefined) => {
-      if (value?.trim()) field(id).value = value.trim();
+  /** The page's fields the dialog reads and saves into. */
+  const HUB_IDS: Readonly<Record<keyof PageFields, string>> = {
+    name: "#product-name", price: "#product-price", shopName: "#product-shop", commission: "#product-commission",
+    productUrl: "#product-url", affiliateLink: "#product-affiliate",
+  };
+  function hubPage(): PageFields {
+    return {
+      name: field(HUB_IDS.name).value, price: field(HUB_IDS.price).value, shopName: field(HUB_IDS.shopName).value,
+      commission: field(HUB_IDS.commission).value, productUrl: field(HUB_IDS.productUrl).value, affiliateLink: field(HUB_IDS.affiliateLink).value,
     };
-    set("#product-name", fields.name);
-    set("#product-price", fields.price);
-    set("#product-shop", fields.shopName);
-    set("#product-commission", fields.commission);
-    set("#product-url", fields.productUrl);
-    set("#product-affiliate", fields.affiliateLink);
+  }
+  /** What the dialog saved: on the page (a field left empty keeps what the page had, so a shopee.vn page without a
+   * commission never empties the rate, link, shop or SKU; only a field the user emptied by hand in the review is
+   * emptied), then saved with the project. */
+  function putHub(fields: Partial<HubFields>, cleared: readonly PageKey[] = []): void {
+    if (current) select("");
+    const now = hubPage();
+    const next = hubValues(now, fields, cleared);
+    for (const key of Object.keys(HUB_IDS) as Array<keyof PageFields>) {
+      if (next[key] !== now[key]) field(HUB_IDS[key]).value = next[key];
+    }
     if (fields.description) source.value = mergeSource(source.value, fields.description);
     if (fields.platform) platformSelect.value = fields.platform;
     checkLinks();
@@ -1724,18 +1733,20 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     touched();
   }
   const hub = mountAffiliateHub(invoke, (listener) => settings.onWindowMoved?.(listener), {
-    page: () => ({
-      name: field("#product-name").value, price: field("#product-price").value, shopName: field("#product-shop").value,
-      commission: field("#product-commission").value, productUrl: field("#product-url").value, affiliateLink: field("#product-affiliate").value,
-    }),
+    page: hubPage,
     projectLabel: () => sync.dir()
       ? `Lưu vào dự án đang mở: ${projectLabel({ name: field("#product-name").value, sku: field("#product-sku").value })}.`
       : "Chưa mở dự án nào: DubFlow tạo dự án mới từ tên sản phẩm khi bạn lưu.",
     references: () => references().length,
-    save: async (fields) => {
-      putHub(fields);
+    save: async (fields, cleared) => {
+      putHub(fields, cleared);
       await sync.flush();
       return sync.dir();
+    },
+    refresh: () => sync.refresh(),
+    openProject: async (dir) => {
+      await openProject(dir);
+      return sameDir(dir, sync.dir());
     },
     saveLink: async (link) => {
       putHub({ affiliateLink: link });
