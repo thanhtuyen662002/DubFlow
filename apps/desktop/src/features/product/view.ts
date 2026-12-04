@@ -35,6 +35,7 @@ import {
 } from "./sound_look.ts";
 import { mergeSource, type HubFields } from "../affiliate/model.ts";
 import { mountAffiliateHub } from "../affiliate/view.ts";
+import { mountPostPackage } from "./post_view.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Script = { text: string; use: boolean };
@@ -1178,6 +1179,13 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
         folder.append(make);
       }
       list.append(folder);
+      // #1114: a project's run has its post package ("Gói đăng bài"); the row goes away for a run outside a project.
+      if (!run || run.project) {
+        const post = document.createElement("li");
+        post.className = "product-post-row";
+        list.append(post);
+        mountPostPackage(post, { invoke, outputDir, provider: () => apiKey.provider(), withKey });
+      }
     }
   }
 

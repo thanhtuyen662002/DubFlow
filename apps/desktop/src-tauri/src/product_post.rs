@@ -44,14 +44,21 @@ fn read_manifest(project: &Path, run: &str) -> Option<Value> {
     serde_json::from_slice::<Value>(&fs::read(&path).ok()?).ok().filter(|value| value["schema_version"] == 1)
 }
 
-/// The run's post package: `{"inProject", "package" (null until made), "folder"}`.
+/// What the page's AI may read about the run's product: never the affiliate link (the pinned comment takes it from
+/// `product.json` itself).
+fn product_of(project: &Path) -> Value {
+    let stored = crate::product_project::read_file(project).unwrap_or_default();
+    json!({"name": stored["name"], "price": stored["price"], "features": stored["features"], "audience": stored["target_audience"]})
+}
+
+/// The run's post package: `{"inProject", "package" (null until made), "folder", "product"}`.
 #[tauri::command]
 pub fn product_post_package(output_dir: String) -> Result<Value, String> {
     let Some((project, run)) = project_run(&output_dir)? else {
-        return Ok(json!({"inProject": false, "package": null, "folder": ""}));
+        return Ok(json!({"inProject": false, "package": null, "folder": "", "product": null}));
     };
     let folder = project.join(PACKAGE_DIR).join(&run);
-    Ok(json!({"inProject": true, "package": read_manifest(&project, &run), "folder": display_path(&folder)}))
+    Ok(json!({"inProject": true, "package": read_manifest(&project, &run), "folder": display_path(&folder), "product": product_of(&project)}))
 }
 
 /// Makes the run's post package again: offline from the project, or from the page's AI `draft`. Replaces the one
@@ -93,7 +100,7 @@ pub async fn product_post_package_make(output_dir: String, draft: Option<Value>)
     .map_err(|error| fail(format!("Không chạy được bộ tạo gói đăng bài: {error}")))?;
     let result = parse_result(&String::from_utf8_lossy(&output.stdout))?;
     let folder = project.join(PACKAGE_DIR).join(&run);
-    Ok(json!({"inProject": true, "package": result, "folder": display_path(&folder)}))
+    Ok(json!({"inProject": true, "package": result, "folder": display_path(&folder), "product": product_of(&project)}))
 }
 
 /// The engine's last line: the package, or its refusal as the error.
@@ -121,13 +128,16 @@ mod tests {
     #[test]
     fn reads_a_written_package_and_nothing_else() {
         let base = temp("read");
-        let (project, _) = crate::product_project::create_in(&base, &json!({"name": "Nồi chiên 5L"}), "app").unwrap();
+        let (project, _) = crate::product_project::create_in(&base, &json!({"name": "Nồi chiên 5L", "price": "299.000đ",
+            "features": ["Ít dầu"], "affiliate_link": "https://s.shopee.vn/abc"}), "app").unwrap();
         let run = project.join("run-0123456789ab");
         fs::create_dir_all(run.join(".dubflow-work")).unwrap();
         let shown = product_post_package(display_path(&run)).unwrap();
         assert_eq!(shown["inProject"], true);
         assert!(shown["package"].is_null(), "none until made");
         assert!(shown["folder"].as_str().unwrap().ends_with("post_package\\run-0123456789ab"));
+        assert_eq!(shown["product"], json!({"name": "Nồi chiên 5L", "price": "299.000đ", "features": ["Ít dầu"], "audience": ""}),
+            "never the affiliate link");
         let folder = project.join(PACKAGE_DIR).join("run-0123456789ab");
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join(MANIFEST), br#"{"schema_version":1,"run":"run-0123456789ab","pinned_comment":"x"}"#).unwrap();

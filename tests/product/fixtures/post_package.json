@@ -1,0 +1,63 @@
+{
+ "schema_version": 1,
+ "run": "run-0123456789ab",
+ "created_at": 0,
+ "source": "offline",
+ "name": "Nồi chiên không dầu Lock&Lock 5.2L",
+ "price": "1.290.000đ",
+ "affiliate_link": "https://s.shopee.vn/AbC123?utm=x",
+ "platforms": {
+  "tiktok": {
+   "label": "TikTok",
+   "file": "tiktok.txt",
+   "titles": [
+    "Nồi chiên không dầu Lock&Lock 5.2L: Lòng nồi 5,2 lít cho cả nhà",
+    "Nồi chiên không dầu Lock&Lock 5.2L giá 1.290.000đ có đáng mua không?"
+   ],
+   "description": "Lòng nồi 5,2 lít cho cả nhà\nNồi chiên không dầu Lock&Lock 5.2L – giá 1.290.000đ\n✔ Ít dầu mỡ, giòn đều\n✔ Hẹn giờ 60 phút\nLink mua ở bình luận ghim.",
+   "hashtags": [
+    "#noichienkhongdau",
+    "#noichien",
+    "#noichienkhongdaulocklock52l",
+    "#review",
+    "#reviewsanpham",
+    "#muasamonline",
+    "#xuhuong"
+   ]
+  },
+  "facebook": {
+   "label": "Facebook Reels",
+   "file": "facebook_reels.txt",
+   "titles": [
+    "Nồi chiên không dầu Lock&Lock 5.2L: Lòng nồi 5,2 lít cho cả nhà",
+    "Nồi chiên không dầu Lock&Lock 5.2L giá 1.290.000đ có đáng mua không?"
+   ],
+   "description": "Nồi chiên không dầu Lock&Lock 5.2L – giá 1.290.000đ\n✔ Lòng nồi 5,2 lít cho cả nhà\n✔ Ít dầu mỡ, giòn đều\n✔ Hẹn giờ 60 phút\nPhù hợp cho: Gia đình bận rộn\nLink mua ở bình luận ghim.\nBạn thấy sản phẩm này thế nào? Bình luận cho mình biết nhé.",
+   "hashtags": [
+    "#noichienkhongdau",
+    "#noichien",
+    "#noichienkhongdaulocklock52l",
+    "#review",
+    "#reviewsanpham"
+   ]
+  },
+  "youtube": {
+   "label": "YouTube Shorts",
+   "file": "youtube_shorts.txt",
+   "titles": [
+    "Nồi chiên không dầu Lock&Lock 5.2L: Lòng nồi 5,2 lít cho cả nhà",
+    "Nồi chiên không dầu Lock&Lock 5.2L giá 1.290.000đ có đáng mua không?"
+   ],
+   "description": "Nồi chiên không dầu Lock&Lock 5.2L – giá 1.290.000đ\n✔ Lòng nồi 5,2 lít cho cả nhà\n✔ Ít dầu mỡ, giòn đều\n✔ Hẹn giờ 60 phút\nPhù hợp cho: Gia đình bận rộn\nTheo dõi kênh để xem thêm sản phẩm hay mỗi ngày.",
+   "hashtags": [
+    "#noichienkhongdau",
+    "#noichien",
+    "#noichienkhongdaulocklock52l",
+    "#shorts",
+    "#review"
+   ]
+  }
+ },
+ "pinned_comment": "Nồi chiên không dầu Lock&Lock 5.2L\nGiá: 1.290.000đ\nLink mua: https://s.shopee.vn/AbC123?utm=x",
+ "warnings": []
+}

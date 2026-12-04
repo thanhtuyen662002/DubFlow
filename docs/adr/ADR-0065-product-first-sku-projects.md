@@ -511,3 +511,69 @@ text, more than 80 characters, a control character or another position. Spec: `c
 "Áp dụng mẫu" sends them again. Each clip keeps its sound, and each photo its "Che chữ", at its new place
 (`sound_look.ts::rerenderOptions`). An added photo or clip is silent and not covered. A run made before #1113 is made
 again exactly as it was.
+
+### #1114 — Gói đăng bài (post package)
+
+**Where.** A project's run gets `<project>\post_package\<run>\`, beside the run it is for. The folder holds:
+- `tiktok.txt`, `facebook_reels.txt` and `youtube_shorts.txt`: "Tiêu đề A", "Tiêu đề B", "Mô tả" and "Hashtag";
+- `pinned_comment.txt`: the SKU name, "Giá: <price>" and "Link mua: <affiliate_link>", exactly as `product.json`
+  has them (a line is left out when its value is empty);
+- `post_package.json`: the same for the app and MCP (`schema_version` 1, `run`, `created_at`, `source` `offline` or
+  `ai`, `name`, `price`, `affiliate_link`, `platforms.{tiktok,facebook,youtube}.{label, file, titles[2], description,
+  hashtags}`, `pinned_comment`, `warnings`).
+
+`product.json` records it as `renders[].post_package` = `post_package/<run>`. The text files are UTF-8 with CRLF line
+ends.
+
+**When.** `engine/dubflow/product/post.py` writes it as the job's last step when the run made videos, before the
+status says COMPLETED (`job.run(after=…)`), so the page always finds it. A package already there is kept, so a
+re-render of one video keeps the user's AI version. A package that cannot be made (a banned word in the name) never
+fails the run; the job's last stdout line carries `post_package {ok:false, code, message}`. On the page, under a
+project run's results, "Gói đăng bài" shows the package with "Sao chép" per field, "Chép cả bài (tiêu đề A/B)",
+"Bình luận ghim (pinned_comment.txt)", "Mở thư mục gói", "Tạo lại bản nhanh" and "Viết bằng AI". A run outside a
+project shows none.
+
+**Offline** (`post.offline`, nothing sent anywhere), from the project's name, price, features (at most 5) and
+`target_audience`:
+- Titles: "<name>: <first feature>" and "<name> giá <price> có đáng mua không?", cut to 80 (TikTok), 120 (Facebook
+  Reels) or 70 (YouTube Shorts) characters.
+- Descriptions:
+  - TikTok: the first feature, the name and price, two more features and "Link mua ở bình luận ghim.".
+  - Facebook Reels: name and price, ✔ features, "Phù hợp cho: …", "Link mua ở bình luận ghim." and a question.
+  - YouTube Shorts: the same without the link line, ending "Theo dõi kênh để xem thêm sản phẩm hay mỗi ngày.".
+- Hashtags: what the product is (the name up to its brand, size or model), its first two words and the whole name,
+  then the platform's own: TikTok `#review #reviewsanpham #muasamonline #xuhuong` (4–8), Facebook Reels `#review
+  #reviewsanpham #reels` (3–5), YouTube Shorts `#shorts #review #reviewsanpham` (3–5).
+- The limits are `seo/platforms.ts::PLATFORM_RULES` (a test reads both).
+
+**AI** ("Viết bằng AI", `post.ts::writePostDraft`):
+- The page sends the run's project name, price, features and audience to the chosen provider with the user's own key.
+  It never sends the affiliate link. `product_post_package` returns the product without the link.
+- The draft goes to `product_post_package_make`, then to `python -m engine.dubflow.product.post --draft-stdin` (64 KB
+  at most).
+- The engine keeps two titles per platform and cuts to the limits. It drops hashtag-only lines from descriptions. A
+  platform without two titles or a description is refused.
+- The pinned comment is always the one the engine makes from `product.json`.
+
+**Rules every package keeps** (`post.check`; refused with a code and the reason in Vietnamese):
+- `LINK_IN_TEXT`: no web address in a title, description or hashtag. The link is only in the pinned comment, so
+  Facebook Reels' description never has it.
+- `SHORTS_CTA`: YouTube Shorts has no call to "the link below". Refused phrases:
+  - "bấm/nhấn/ấn/click/chạm (vào) link/liên kết";
+  - "link/liên kết xanh/ở dưới/bên dưới/phía dưới/dưới/trong/ở/tại";
+  - "bình luận ghim", "dưới bình luận", "ở/trong/phần bình luận", "comment/cmt ghim", "link (in) bio".
+
+  Links in Shorts descriptions and comments cannot be clicked. "liên kết Bluetooth" is fine.
+- `BANNED_WORD`, whole words, lower case (`post.BANNED`):
+  - an AI voice ("giọng AI", "lồng tiếng AI", "AI voice", "TTS", …);
+  - a tool's name ("DubFlow", "ElevenLabs", "VieNeu", "CapCut", "ChatGPT", …);
+  - a medical claim ("chữa bệnh", "điều trị", "đặc trị", "khỏi bệnh", "thay thế thuốc", "ung thư", "tiểu đường", …).
+
+  Offline, a feature with one is left out with a warning. A name or price with one refuses the package.
+
+A project without an affiliate link still gets its package. Its pinned comment has no link, and the warning says so.
+
+**Disk.** `post_package` and `<run>` are plain folders, never a symlink or junction (`BAD_FOLDER`). A `.partial`
+file left there is removed before writing, never written through. The run must be the project's plain `run-<12 hex>`
+folder. On demand it must have finished with at least one video (`RUN_NOT_FINISHED`). The engine records the package
+under the project lock.

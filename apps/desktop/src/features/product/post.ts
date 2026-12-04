@@ -17,8 +17,9 @@ export type PostPackage = {
   run: string; createdAt: number; source: "offline" | "ai"; name: string; price: string; affiliateLink: string;
   platforms: Record<PostPlatform, PlatformPackage>; pinnedComment: string; warnings: string[];
 };
-/** `product_post_package`: whether the run is a project's, its package (null until made) and the package's folder. */
-export type PackageView = { inProject: boolean; package: PostPackage | null; folder: string };
+/** `product_post_package`: whether the run is a project's, its package (null until made), the package's folder and
+ * what the AI may read about the run's product. */
+export type PackageView = { inProject: boolean; package: PostPackage | null; folder: string; product: PostProduct };
 
 const text = (value: unknown, limit: number): string => typeof value === "string" ? value.slice(0, limit) : "";
 const texts = (value: unknown, count: number, limit: number): string[] =>
@@ -53,7 +54,11 @@ export function parsePackage(value: unknown): PostPackage | null {
 
 export function parsePackageView(value: unknown): PackageView {
   const object = (value ?? {}) as Record<string, unknown>;
-  return { inProject: object.inProject === true, package: parsePackage(object.package), folder: text(object.folder, 4096) };
+  const product = (object.product ?? {}) as Record<string, unknown>;
+  return {
+    inProject: object.inProject === true, package: parsePackage(object.package), folder: text(object.folder, 4096),
+    product: { name: text(product.name, 120), price: text(product.price, 60), features: texts(product.features, 8, 200), audience: text(product.audience, 200) },
+  };
 }
 
 /** One platform's post to paste: the chosen title, the description, the hashtags. */

@@ -188,6 +188,9 @@ class ExportTests(Base):
         renders = project.read_project(folder)["renders"]
         self.assertEqual([(item["run"], item["state"], item["post_package"]) for item in renders], [(RUN, "COMPLETED", f"post_package/{RUN}")])
         self.assertEqual(post.read_package(folder, RUN), package)
+        # the page reads the same package (test/product_post.test.mjs)
+        fixture = json.loads((Path(__file__).parent / "fixtures" / "post_package.json").read_text(encoding="utf-8"))
+        self.assertEqual({**package, "created_at": 0}, fixture)
 
     def test_a_known_render_keeps_its_state_and_a_draft_is_the_ai_package(self) -> None:
         folder = self.make()

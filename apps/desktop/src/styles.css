@@ -953,6 +953,21 @@ button.job.selected { background: var(--select); }
 .product-results { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; font-size: 13px; list-style: none; }
 .product-results li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .product-results li.failed { color: var(--err); }
+/* Gói đăng bài (#1114) */
+.product-results li.product-post-row { display: block; }
+.product-post { display: flex; flex-direction: column; gap: 10px; margin-top: 6px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
+.product-post-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.product-post-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.product-post-head .hint, .product-post > .hint { margin: 0; }
+.product-post-tabs { align-self: flex-start; }
+.product-post-body { display: flex; flex-direction: column; gap: 8px; }
+.product-post-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.product-post-label { display: flex; align-items: center; gap: 8px; color: var(--text-2); font-size: 12px; }
+.product-post-text { margin: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface, transparent); color: var(--text); font: inherit; font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.product-post-pinned .product-post-text { border-color: var(--accent); }
+.product-post-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.product-post-warnings { margin: 0; padding-left: 18px; color: var(--warn); font-size: 12px; }
+.product-post-warnings:empty, .product-post-state:empty { display: none; }
 /* Bán hàng: two columns (design E), stacking below 1200 px */
 .product-studio { grid-template-columns: minmax(0, 1fr) var(--product-side-w, minmax(300px, 340px)); align-items: start; max-width: 1240px; }
 /* Tall windows: the template and its preview stay in view beside the long left column. */

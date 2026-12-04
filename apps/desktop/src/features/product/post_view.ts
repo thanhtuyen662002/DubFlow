@@ -1,6 +1,6 @@
 import { isKeyError, PROVIDERS, type Provider } from "../ai/provider.ts";
 import {
-  packageSource, parsePackageView, POST_LABELS, POST_PLATFORMS, postText, writePostDraft, type PackageView, type PostPlatform, type PostProduct,
+  packageSource, parsePackageView, POST_LABELS, POST_PLATFORMS, postText, writePostDraft, type PackageView, type PostPlatform,
 } from "./post.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -9,8 +9,6 @@ export type PostDeps = {
   invoke: Invoke;
   /** The finished run's folder. */
   outputDir: string;
-  /** What the AI may read about the product (never the affiliate link). */
-  product(): PostProduct;
   provider(): Provider;
   /** Runs `action` with the session's AI key, asking for one first when there is none. */
   withKey(action: (key: string) => Promise<void>): void;
@@ -154,7 +152,8 @@ export function mountPostPackage(host: HTMLElement, deps: PostDeps): void {
     render();
     let draft: unknown;
     try {
-      draft = await writePostDraft(provider, key, deps.product());
+      if (!view?.product.name) throw new Error("dự án chưa có tên sản phẩm");
+      draft = await writePostDraft(provider, key, view.product);
     } catch (error) {
       state.textContent = isKeyError(error) ? `Khóa ${label} không hợp lệ; hãy lưu lại trong “Cài đặt › Tài khoản”.` : `Không viết được bằng AI: ${String(error).slice(0, 160)}`;
       busy = false;
