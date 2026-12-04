@@ -2,9 +2,8 @@ DUBFLOW_PR_V1
 Issue: #1113
 Lease-Owner: Claude/issue-1113-product-first-sound-look
 Lease-Heartbeat: 2026-12-05T12:00:00Z
-Tested-Base-SHA: 8faca94560b1afd3295d754ad12be1819fd86385
+Tested-Base-SHA: 3d8754efb3198d83e2a39444f09582cc1eea3e01
 Conflict-Domains: desktop-product, desktop-editor, product-engine, adr
-Stacked-On: #1122 (PR5, #1112); rebased onto main once it merges
 Expected-Paths:
 - .claims/issue-1113-product-first-sound-look.md
 - apps/desktop/index.html
