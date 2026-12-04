@@ -453,3 +453,61 @@ without being saved again as an edit; a page that already shows 30 photos/clips 
 
 **Match gate.** Items from `discover`, `1688` and `taobao` are external: when the project has reference photos they
 must pass "Kiểm định khớp mẫu" (or the user's own confirmation) before a render, as #1109 decided.
+
+### #1113 — Âm thanh, màu Bản tin, nhãn CTA and Mẫu
+
+**Off is the old render.** Each option is off by default. Off means the request carries nothing new, the spec gets
+no `audio`, `look` or `cta`, and the FFmpeg command and the ASS subtitles are byte-identical to the ones before. That
+is checked against six cases recorded from the code before #1113 (`tests/product/fixtures/before_1113.json`,
+`tests/product/test_sound_look.py::BeforeTests`).
+
+**Âm thanh** (step 6 of the Bán hàng page).
+- "Tự giảm nhạc khi có giọng đọc" (`audio_options.auto_ducking`; shown only with music). The music is lowered under
+  the narration with the documentary's sidechain (`render.DUCKING` = `docu/automix.py::SIDECHAIN`). The narration is
+  the key. The music fades out over the last second (`afade`, `FADE_OUT_MS` 1000).
+- "Tiếng gốc của clip" 0–30 % (`audio_options.clip_sfx_volume`) is the page's level for every clip. Each clip's
+  "Tiếng" choice on its thumbnail (`footage_items[].sfx`, 0–0.3 or null for the page's level) overrides it. Photos
+  have no sound. A clip with no sound track (ffprobe, `job.probe_has_sound`) stays silent. Each segment's sound is cut
+  to exactly its frames (`apad` + `atrim` in samples at 48 kHz), silence (`anullsrc`) for photos and silent clips.
+  The segments are joined in order (`[snd<n>]`, `concat`) and mixed under the voice and the music (`amix`,
+  `normalize=0`).
+- Request: `audio {ducking, clipVolumes}`, one level per visual sent. `product.rs` checks the levels (0–0.3, one per
+  visual) and drops the key when ducking is off and no clip is heard (and for "Chỉ chữ"). Spec:
+  `audio {ducking, clip_volumes}`.
+
+**Màu mẫu Bản tin** (step 5, Bản tin only). "Màu nền" and "Màu chữ nổi" (`look_options.panel_color` /
+`accent_color`, `#RRGGBB`) colour the panel, the strip and the product name. "Màu mặc định" restores `#0E7A3B` /
+`#FFD400`, which send nothing. Contrast is the WCAG ratio, with `MIN_CONTRAST` 3.0:
+- Name vs panel below 3: the name takes its outlined form, the outline black or white, whichever reads better on the
+  accent.
+- White captions vs panel below 3: the captions take their outlined form.
+
+The page says so under the colours ("Màu chữ nổi và màu nền tương phản thấp (r:1): tên sản phẩm được thêm viền." /
+"Phụ đề trắng trên màu nền tương phản thấp (r:1): phụ đề được thêm viền."), and the live preview draws the same
+colours and outlines (`sound_look.ts::banTinPlaces` = `layout.ban_tin_places`). Request `look {panelColor,
+accentColor}`; spec `look {panel_color, accent_color}`. The panel colour is the FFmpeg `color` source (`panel_color`
+of `ffmpeg_argv`).
+
+**Nhãn CTA** (step 5). "Nhãn CTA trên video" with its text (80 characters; turned on, it starts as "Link mua ở bình
+luận") and its place:
+- "Góc dưới khung hình, suốt video" (`bottom`): ASS layer 4, 44 px. It sits at the bottom right of the picture:
+  (1040, 1160) in Bản tin, just above the panel, and (1040, 1400) in Toàn màn hình, above the captions. In Chỉ chữ it
+  is centred at the bottom, at (540, 1840).
+- "Giữa khung hình, 3 giây cuối" (`end`): 64 px, centred at (540, 600) in Bản tin (the middle of the picture),
+  (540, 960) in Toàn màn hình and (540, 1440) in Chỉ chữ. It shows over the last 3 s (all along in a shorter video),
+  fades in over 300 ms and grows from 80 % to 100 %.
+
+The box is the Bản tin accent (gold otherwise) with black or white ink. The default text has no emoji, so the
+render's font and the preview's draw the same thing. Stored as `cta_options {enabled, text, position}`. Request:
+`cta {text, position}`, sent only when it is on and has text. `product.rs` collapses spaces and refuses an empty
+text, more than 80 characters, a control character or another position. Spec: `cta {text, position}`.
+
+**Mẫu** (Chỉnh sửa → Mẫu).
+- "Ảnh và clip" lists the run's photos and clips. × removes one, ‹ › moves it, "Thêm ảnh/clip…" adds one (at most
+  30).
+- "Tối ưu hậu kỳ tự động" starts at the run's level, and the AI that looked at the footage is kept.
+- "Tự giảm nhạc khi có giọng đọc", the Bản tin colours and the CTA label start as the run had them.
+
+"Áp dụng mẫu" sends them again. Each clip keeps its sound, and each photo its "Che chữ", at its new place
+(`sound_look.ts::rerenderOptions`). An added photo or clip is silent and not covered. A run made before #1113 is made
+again exactly as it was.

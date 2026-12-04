@@ -9,12 +9,16 @@
 import { WORDS_PER_SECOND } from "../product/ai.ts";
 import {
   backgroundFit, backgroundHint, backgroundItems, captionAt, createImages, mountPreviewCard, PREVIEW_SIDE, previewCardHtml,
-  templateButtonsHtml, templateNote, wireTemplates,
+  templateButtonsHtml, templateNote, THUMB_SIDE, wireTemplates,
 } from "../product/look.ts";
 import {
-  buildRequest, CENTER, fileName, formatFeatures, keepsVoice, parseBackgrounds, parseFeatures, parseProductSpec, parseStatus, TEMPLATES,
-  type Focus, type LibraryBackground, type ProductSpec, type SpecInfo, type Template,
+  buildRequest, CENTER, fileName, formatFeatures, isImage, keepsVoice, MAX_VISUALS, moveItem, parseBackgrounds, parseFeatures, parseProductSpec,
+  parseStatus, TEMPLATES, type Focus, type LibraryBackground, type ProductSpec, type SpecInfo, type Template,
 } from "../product/model.ts";
+import {
+  CTA_DEFAULT_TEXT, CTA_MAX_CHARS, CTA_POSITIONS, ctaRequest, DEFAULT_ACCENT, DEFAULT_PANEL, isCtaPosition, lookNotes, lookOf, rerenderOptions,
+} from "../product/sound_look.ts";
+import { isLevel } from "../mastering/model.ts";
 import { parseVoiceCatalog, voiceOptionGroups } from "../voices/model.ts";
 import { formatClock, outputDuration, retargetEdit, serializeProject, type Edit, type Media } from "./model.ts";
 
@@ -70,6 +74,12 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
         <small id="tpl-template-note" class="edit-note"></small>
         <small id="tpl-media-note" class="edit-note warn" hidden></small>
       </div>
+      <div id="tpl-media-block" class="edit-field">
+        <span class="edit-label">Ảnh và clip <small id="tpl-media-count" class="edit-note"></small></span>
+        <ul id="tpl-media" class="product-thumbs tpl-media"></ul>
+        <span class="tpl-media-actions"><button id="tpl-media-add" class="link" type="button">Thêm ảnh/clip…</button>
+          <small class="edit-note">Bấm ‹ › để đổi thứ tự, × để bỏ khỏi video. Clip giữ tiếng gốc và ảnh giữ “Che chữ” như bản cũ.</small></span>
+      </div>
       <div class="tpl-pair">
         <label class="edit-field">Tên sản phẩm<input id="tpl-name" type="text" maxlength="120" /></label>
         <label class="edit-field">Giá<input id="tpl-price" type="text" maxlength="60" /></label>
@@ -81,6 +91,18 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
         <ul id="tpl-backgrounds" class="product-backgrounds" role="radiogroup" aria-label="Ảnh nền"></ul>
         <small id="tpl-background-hint" class="edit-note"></small>
       </div>
+      <div id="tpl-colors-block" class="edit-field product-colors">
+        <span class="edit-label">Màu mẫu Bản tin</span>
+        <label>Màu nền <input id="tpl-panel-color" type="color" value="#0e7a3b" /></label>
+        <label>Màu chữ nổi <input id="tpl-accent-color" type="color" value="#ffd400" /></label>
+        <button id="tpl-colors-reset" class="link" type="button">Màu mặc định</button>
+        <small id="tpl-colors-hint" class="edit-note"></small>
+      </div>
+      <div class="edit-field product-cta">
+        <label class="product-check"><input id="tpl-cta" type="checkbox" /> Nhãn CTA trên video</label>
+        <input id="tpl-cta-text" type="text" maxlength="${CTA_MAX_CHARS}" placeholder="${CTA_DEFAULT_TEXT}" aria-label="Chữ của nhãn CTA" hidden />
+        <select id="tpl-cta-position" aria-label="Vị trí nhãn CTA" hidden>${CTA_POSITIONS.map((item) => `<option value="${item.id}">${item.label}</option>`).join("")}</select>
+      </div>
       <label class="edit-field">Kịch bản <span id="tpl-words" class="edit-note"></span><textarea id="tpl-script" rows="6" maxlength="3000"></textarea></label>
       <div class="tpl-pair">
         <label class="edit-field">Giọng đọc<select id="tpl-voice"></select></label>
@@ -91,7 +113,11 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
           <button id="tpl-music" class="link" type="button">Chọn…</button><button id="tpl-music-clear" class="link" type="button" hidden>Bỏ</button></span></span>
         <label class="edit-label">Âm lượng nhạc <output id="tpl-volume-value">15%</output></label>
         <input id="tpl-volume" type="range" min="0" max="50" value="15" aria-label="Âm lượng nhạc nền" />
+        <label id="tpl-ducking-row" class="product-check" hidden><input id="tpl-ducking" type="checkbox" /> Tự giảm nhạc khi có giọng đọc</label>
       </div>
+      <label class="edit-field">Tối ưu hậu kỳ tự động
+        <select id="tpl-mastering"><option value="off">Tắt</option><option value="light">Nhẹ</option><option value="balanced">Cân bằng</option><option value="dynamic">Mạnh</option></select>
+        <small class="edit-note">Giữ mức của bản cũ trừ khi bạn đổi.</small></label>
     </fieldset>
     <div class="tpl-foot">
       <p id="tpl-voice-note" class="edit-note"></p>
@@ -155,6 +181,8 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
         media: first ? { url: image(first), label: fileName(first) } : null,
         background: chosen && fit ? { url: image(chosen.path), width: chosen.width, height: chosen.height, focus: spec.focus, box: fit.box } : null,
         timeMs: time, totalMs: total,
+        look: spec.template === "ban-tin" && spec.look ? lookOf(spec.look.panel, spec.look.accent) : null,
+        cta: spec.cta ? ctaRequest({ enabled: true, ...spec.cta }) ?? null : null,
       };
     },
     background: () => {
@@ -207,7 +235,8 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
     field("template-note").textContent = templateNote(form.template);
     const needsMedia = form.template !== "chi-chu" && !form.visuals.length;
     field("media-note").hidden = !needsMedia;
-    field("media-note").textContent = needsMedia ? "Video này được tạo không có ảnh hay clip nên chỉ dựng lại được bằng mẫu “Chỉ chữ”. Muốn thêm ảnh, hãy tạo video mới ở trang Bán hàng." : "";
+    field("media-note").textContent = needsMedia ? "Mẫu này cần ảnh hoặc clip: thêm ở “Ảnh và clip” bên dưới, hoặc chọn mẫu “Chỉ chữ”." : "";
+    renderMedia();
     const values: Array<[string, string]> = [["name", form.name], ["price", form.price], ["script", form.script]];
     for (const [name, value] of values) {
       const input = field<HTMLInputElement | HTMLTextAreaElement>(name);
@@ -223,9 +252,87 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
     field("music-clear").hidden = !form.music;
     field<HTMLInputElement>("volume").value = String(Math.round(form.musicVolume * 100));
     field("volume-value").textContent = `${Math.round(form.musicVolume * 100)}%`;
+    field("ducking-row").hidden = !form.music;
+    field<HTMLInputElement>("ducking").checked = form.ducking;
+    field<HTMLSelectElement>("mastering").value = form.mastering;
+    renderLook();
     renderBackgrounds();
     renderFoot();
     card.update();
+  }
+
+  /** "Ảnh và clip": the video's photos and clips in order, to remove, move or add to (Mẫu, #1113). */
+  function renderMedia(): void {
+    if (!form) return;
+    field("media-block").hidden = form.template === "chi-chu";
+    field("media-count").textContent = `${form.visuals.length}/${MAX_VISUALS}`;
+    field<HTMLButtonElement>("media-add").disabled = form.visuals.length >= MAX_VISUALS;
+    field("media").replaceChildren(...form.visuals.map((path, index) => {
+      const row = document.createElement("li");
+      row.className = "product-thumb";
+      row.title = path;
+      const image = document.createElement("img");
+      image.alt = "";
+      void images.url(path, THUMB_SIDE).then((url) => {
+        if (url) image.src = url;
+      });
+      row.append(image);
+      if (!isImage(path)) {
+        const clip = document.createElement("span");
+        clip.className = "product-clip";
+        clip.textContent = form!.sounds[path] ? `Clip · ${Math.round(form!.sounds[path] * 100)}%` : "Clip";
+        row.append(clip);
+      }
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "product-remove";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", `Bỏ ${fileName(path)}`);
+      remove.addEventListener("click", () => {
+        if (!form) return;
+        form.visuals = form.visuals.filter((item) => item !== path);
+        delete form.sounds[path];
+        renderForm();
+      });
+      const order = document.createElement("span");
+      order.className = "product-order";
+      for (const [label, step, text] of [["Lên trước", -1, "‹"], ["Ra sau", 1, "›"]] as const) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = text;
+        button.setAttribute("aria-label", `${label}: ${fileName(path)}`);
+        button.disabled = index + step < 0 || index + step >= form!.visuals.length;
+        button.addEventListener("click", () => {
+          if (!form) return;
+          form.visuals = moveItem(form.visuals, index, index + step);
+          renderForm();
+        });
+        order.append(button);
+      }
+      row.append(remove, order);
+      return row;
+    }));
+  }
+
+  function renderLook(): void {
+    if (!form) return;
+    field("colors-block").hidden = form.template !== "ban-tin";
+    const chosen = form.look ? lookOf(form.look.panel, form.look.accent) : null;
+    const panel = field<HTMLInputElement>("panel-color");
+    const accent = field<HTMLInputElement>("accent-color");
+    if (document.activeElement !== panel) panel.value = (form.look?.panel ?? DEFAULT_PANEL).toLowerCase();
+    if (document.activeElement !== accent) accent.value = (form.look?.accent ?? DEFAULT_ACCENT).toLowerCase();
+    field("colors-hint").textContent = lookNotes(chosen).join(" ") || (chosen ? "Chữ đọc rõ trên màu nền đã chọn." : "Màu mặc định của mẫu Bản tin.");
+    field("colors-reset").hidden = !chosen;
+    const cta = field<HTMLInputElement>("cta");
+    const text = field<HTMLInputElement>("cta-text");
+    const position = field<HTMLSelectElement>("cta-position");
+    cta.checked = form.cta !== null;
+    text.hidden = position.hidden = form.cta === null;
+    if (form.cta) {
+      if (document.activeElement !== text) text.value = form.cta.text;
+      position.value = form.cta.position;
+    }
   }
 
   function renderFoot(): void {
@@ -366,15 +473,19 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
   async function apply(): Promise<void> {
     if (!form || !info || running || !dirty()) return;
     if (form.template !== "chi-chu" && !form.visuals.length) {
-      field("state").textContent = "Mẫu này cần ảnh hoặc clip. Hãy chọn “Chỉ chữ” hoặc tạo video mới ở trang Bán hàng.";
+      field("state").textContent = "Mẫu này cần ảnh hoặc clip: thêm ở “Ảnh và clip” hoặc chọn mẫu “Chỉ chữ”.";
       return;
     }
-    const request = buildRequest({
+    const built = buildRequest({
       info: { name: form.name.trim(), price: form.price.trim(), features: form.features, audience: "", notes: "" },
       voiceId: form.voiceId || null, scripts: [{ text: form.script, use: true }], visuals: form.visuals, music: form.music,
       volumePercent: form.musicVolume * 100, cpuOnly: context.cpuOnly(), outputRoot: null,
       background: chosenBackground() ? form.background : null, template: form.template, speed: form.speed, focus: form.focus,
+      // the mastering level (and its AI) the earlier render had, unless changed here
+      mastering: form.mastering, visionProvider: form.visionProvider,
     });
+    // the sound, colours, CTA and "Làm sạch hình" of the earlier render, for the photos and clips the video now has
+    const request = typeof built === "string" ? built : { ...built, ...rerenderOptions(form) };
     if (typeof request === "string") {
       field("state").textContent = request;
       return;
@@ -472,6 +583,51 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
     if (form) form.music = null;
     renderForm();
   });
+  field("media-add").addEventListener("click", async () => {
+    const picked = await invoke<string[]>("pick_product_files", { kind: "media" }).catch(() => [] as string[]);
+    if (!form || !picked.length) return;
+    form.visuals = [...new Set([...form.visuals, ...picked])].slice(0, MAX_VISUALS);
+    renderForm();
+  });
+  field<HTMLInputElement>("ducking").addEventListener("change", (event) => {
+    if (form) form.ducking = (event.target as HTMLInputElement).checked;
+    renderFoot();
+  });
+  field<HTMLSelectElement>("mastering").addEventListener("change", (event) => {
+    const value = (event.target as HTMLSelectElement).value;
+    if (form && isLevel(value)) form.mastering = value;
+    renderFoot();
+  });
+  const colours = () => {
+    if (!form) return;
+    const chosen = lookOf(field<HTMLInputElement>("panel-color").value, field<HTMLInputElement>("accent-color").value);
+    form.look = chosen;
+    renderLook();
+    renderFoot();
+    card.update();
+  };
+  for (const name of ["panel-color", "accent-color"]) field(name).addEventListener("input", colours);
+  field("colors-reset").addEventListener("click", () => {
+    if (!form) return;
+    form.look = null;
+    renderLook();
+    renderFoot();
+    card.update();
+  });
+  const ctaChanged = (event: Event) => {
+    if (!form) return;
+    const on = field<HTMLInputElement>("cta").checked;
+    const text = field<HTMLInputElement>("cta-text");
+    // turned on: the label starts from the usual words, which can be changed
+    if (on && event.target === field("cta") && !text.value.trim()) text.value = CTA_DEFAULT_TEXT;
+    const position = field<HTMLSelectElement>("cta-position").value;
+    form.cta = on ? { text: text.value, position: isCtaPosition(position) ? position : "bottom" } : null;
+    renderLook();
+    renderFoot();
+    card.update();
+  };
+  for (const name of ["cta", "cta-position"]) field(name).addEventListener("change", ctaChanged);
+  field("cta-text").addEventListener("input", ctaChanged);
   field("apply").addEventListener("click", () => void apply());
   field("cancel").addEventListener("click", () => void cancel());
   field("reset").addEventListener("click", () => {

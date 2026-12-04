@@ -29,6 +29,10 @@ export type ProductRequest = {
   matchConfirmed?: boolean;
   /** "Làm sạch hình" (#1110, `clean.ts`): absent is off. */
   cleanFootage?: import("./clean.ts").CleanFootage;
+  /** Âm thanh, màu Bản tin, nhãn CTA (#1113, `sound_look.ts`): each absent is off. */
+  audio?: import("./sound_look.ts").AudioRequest;
+  look?: import("./sound_look.ts").LookRequest;
+  cta?: import("./sound_look.ts").CtaRequest;
 };
 
 /** `.dubflow-work/status.json`, written by `engine.dubflow.product`. */
@@ -95,7 +99,8 @@ export function addPaths(current: readonly string[], added: readonly string[], l
 
 /** A photo or clip on the page: the AI reads the photos; `video` ones go into the video, in order. */
 /** A photo or clip on the page: `video` puts it in the video; `clean` covers a photo's text ("Làm sạch hình", #1110). */
-export type MediaItem = { path: string; video: boolean; clean?: boolean };
+/** `sfx` (#1113): the clip's own sound, 0–0.3; absent or null, the page's level. */
+export type MediaItem = { path: string; video: boolean; clean?: boolean; sfx?: number | null };
 
 export function addMedia(current: readonly MediaItem[], added: readonly string[], limit: number): MediaItem[] {
   const known = new Set(current.map((item) => item.path));
@@ -283,6 +288,14 @@ export function runRow(run: ProductRun): RunRow {
 export type ProductSpec = {
   name: string; price: string; voiceId: string; script: string; visuals: string[]; music: string | null; musicVolume: number;
   background: string | null; template: Template; speed: number; features: string[]; focus: Focus;
+  /** What else the render was made with, kept when Mẫu makes it again: the mastering level and the AI that looked at the footage. */
+  mastering: string; visionProvider: string | null;
+  /** #1113: "Tự giảm nhạc khi có giọng đọc", each clip's own sound by path (0–0.3; absent is silent), Bản tin's colours, the CTA. */
+  ducking: boolean; sounds: Record<string, number>;
+  look: { panel: string; accent: string } | null;
+  cta: { text: string; position: "bottom" | "end" } | null;
+  /** "Làm sạch hình" (#1110): the mode, the cover style the render used (as the spec has it) and the photos covered, by path. */
+  clean: { mode: "cover" | "crop"; coverStyle: Record<string, unknown> | null; photos: string[] } | null;
 };
 export type SpecInfo = { spec: ProductSpec; variant: number; run: string; durationMs: number | null; narration: boolean };
 
@@ -298,15 +311,40 @@ export function parseProductSpec(value: unknown): SpecInfo | null {
   const number = (item: unknown, fallback: number, low: number, high: number): number =>
     typeof item === "number" && Number.isFinite(item) ? Math.min(high, Math.max(low, item)) : fallback;
   const focus = (raw.focus ?? {}) as Partial<Focus>;
+  const record = (item: unknown): Record<string, unknown> => (item && typeof item === "object" && !Array.isArray(item) ? item as Record<string, unknown> : {});
+  const visuals = Array.isArray(raw.visuals) ? raw.visuals.filter((item): item is string => typeof item === "string" && !!item).slice(0, MAX_VISUALS) : [];
+  const level = record(raw.mastering).level;
+  const provider = record(record(raw.editorial).ai).provider;
+  const audio = record(raw.audio);
+  const volumes = Array.isArray(audio.clip_volumes) ? audio.clip_volumes : [];
+  const sounds: Record<string, number> = {};
+  visuals.forEach((item, index) => {
+    const value = number(volumes[index], 0, 0, 0.3);
+    if (value > 0) sounds[item] = value;
+  });
+  const look = record(raw.look);
+  const colours = [look.panel_color, look.accent_color].map((item) => (typeof item === "string" && /^#[0-9a-f]{6}$/i.test(item) ? item.toUpperCase() : null));
+  const cta = record(raw.cta);
+  const clean = record(raw.clean_footage);
+  const photos = Array.isArray(clean.photos) ? clean.photos : [];
   return {
     spec: {
       name: text(raw.name, 120), price: text(raw.price, 60), voiceId: text(raw.voice_id, 96), script,
-      visuals: Array.isArray(raw.visuals) ? raw.visuals.filter((item): item is string => typeof item === "string" && !!item).slice(0, MAX_VISUALS) : [],
+      visuals,
       music: path(raw.music), musicVolume: number(raw.music_volume, 0.15, 0, 1), background: path(raw.background),
       template: isTemplate(raw.template) ? raw.template : "ban-tin",
       speed: SPEEDS.find((speed) => speed === raw.speed) ?? 1,
       features: Array.isArray(raw.features) ? raw.features.filter((item): item is string => typeof item === "string").slice(0, 8) : [],
       focus: clampFocus({ x: Number(focus.x ?? 0.5), y: Number(focus.y ?? 0.5) }),
+      mastering: isLevel(level) ? level : "off", visionProvider: typeof provider === "string" && provider ? provider.slice(0, 40) : null,
+      ducking: audio.ducking === true, sounds,
+      look: colours[0] && colours[1] ? { panel: colours[0], accent: colours[1] } : null,
+      cta: typeof cta.text === "string" && cta.text.trim() && (cta.position === "bottom" || cta.position === "end")
+        ? { text: cta.text.slice(0, 80), position: cta.position } : null,
+      clean: clean.mode === "cover" || clean.mode === "crop" ? {
+        mode: clean.mode, coverStyle: Object.keys(record(clean.cover_style)).length ? record(clean.cover_style) : null,
+        photos: photos.filter((index): index is number => Number.isInteger(index) && index >= 0 && index < visuals.length).map((index) => visuals[index]),
+      } : null,
     },
     variant, run: object.run,
     durationMs: typeof object.duration_ms === "number" && object.duration_ms > 0 ? object.duration_ms : null,

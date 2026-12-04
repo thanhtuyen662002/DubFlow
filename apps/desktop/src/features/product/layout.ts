@@ -10,6 +10,8 @@ export type TextPlace = {
   x: number; y: number; size: number; colour: string; bold: boolean; align: number; wrap: number;
   box: { colour: string; opacity: number; pad: number } | null;
   outline: number;
+  /** The outline's colour when it is not black (#1113: a dark name on Bản tin's panel gets a white one). */
+  outlineColour?: string;
   shadow: { offset: number; opacity: number } | null;
 };
 type Box = { x: number; y: number; width: number; height: number };
@@ -18,7 +20,7 @@ export type Layout = {
   width: number; height: number; font: string; fullFrameRatio: number;
   templates: {
     "ban-tin": {
-      media: number; panel: string; strip: { y: number; height: number; colour: string };
+      media: number; panel: string; accent: string; minContrast: number; strip: { y: number; height: number; colour: string };
       background: { panel: [number, number]; frame: [number, number] };
       title: TextPlace; caption: TextPlace; price: TextPlace; outlined: { title: TextPlace; caption: TextPlace };
     };
@@ -30,6 +32,8 @@ export type Layout = {
       title: TextPlace; card: TextPlace; counter: TextPlace; price: TextPlace; caption: TextPlace;
     };
   };
+  /** Nhãn CTA (#1113): at the bottom all along, or in the middle over the last `endMs`. */
+  cta: { endMs: number; fadeMs: number; maxChars: number; bottom: Record<Template, TextPlace>; end: Record<Template, TextPlace> };
 };
 
 export const LAYOUT = data as unknown as Layout;
@@ -62,7 +66,7 @@ export function inkStyle(place: TextPlace): string {
   if (place.outline) {
     for (let angle = 0; angle < 360; angle += 45) {
       const radians = (angle * Math.PI) / 180;
-      shadows.push(`${(Math.cos(radians) * place.outline).toFixed(1)}px ${(Math.sin(radians) * place.outline).toFixed(1)}px 0 #000`);
+      shadows.push(`${(Math.cos(radians) * place.outline).toFixed(1)}px ${(Math.sin(radians) * place.outline).toFixed(1)}px 0 ${place.outlineColour ?? "#000"}`);
     }
   }
   if (place.shadow) shadows.push(`${place.shadow.offset}px ${place.shadow.offset}px 0 ${rgba("#000000", place.shadow.opacity)}`);

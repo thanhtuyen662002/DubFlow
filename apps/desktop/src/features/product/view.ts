@@ -29,6 +29,10 @@ import { exportGate, isLevel, levelText, masteringNote, masteringOf } from "../m
 import { openReviewPanel } from "../mastering/review_panel.ts";
 import { COVER_STORAGE_KEY, storedCoverStyle, type CoverStyle } from "../edit/cover.ts";
 import { cleanHint, cleanRequest, isCleanMode, type CleanMode } from "./clean.ts";
+import {
+  audioRequest, clipSoundOptions, ctaRequest, ctaText, DEFAULT_ACCENT, DEFAULT_PANEL, isCtaPosition, lookNotes, lookOf, lookRequest,
+  soundHint, type CtaChoice, type Look,
+} from "./sound_look.ts";
 import { mergeSource, type HubFields } from "../affiliate/model.ts";
 import { mountAffiliateHub } from "../affiliate/view.ts";
 
@@ -141,6 +145,36 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   const showClean = () => {
     $("#product-clean-hint").textContent = cleanHint(cleanMode(), template, coverStyle());
   };
+  // Âm thanh, màu Bản tin, nhãn CTA (#1113): each off by default, which renders exactly as before
+  const duckingBox = $<HTMLInputElement>("#product-ducking");
+  const clipSound = $<HTMLInputElement>("#product-clip-sound");
+  const panelInput = $<HTMLInputElement>("#product-panel-color");
+  const accentInput = $<HTMLInputElement>("#product-accent-color");
+  const ctaBox = $<HTMLInputElement>("#product-cta");
+  const ctaInput = $<HTMLInputElement>("#product-cta-text");
+  const ctaSelect = $<HTMLSelectElement>("#product-cta-position");
+  /** Bản tin's colours as the render uses them (null: its own). */
+  const look = (): Look | null => lookOf(panelInput.value, accentInput.value);
+  const ctaChoice = (): CtaChoice => ({ enabled: ctaBox.checked, text: ctaInput.value, position: isCtaPosition(ctaSelect.value) ? ctaSelect.value : "bottom" });
+  function showSound(): void {
+    $("#product-clip-sound-value").textContent = `${clipSound.value}%`;
+    $("#product-ducking-row").hidden = !music;
+    $("#product-sound-hint").textContent = soundHint(Boolean(music), duckingBox.checked, Number(clipSound.value), media, template);
+  }
+  function showLook(): void {
+    $("#product-colors-block").hidden = template !== "ban-tin";
+    const chosen = look();
+    $("#product-colors-hint").textContent = lookNotes(chosen).join(" ")
+      || (chosen ? "Chữ đọc rõ trên màu nền đã chọn." : "Màu mặc định của mẫu Bản tin.");
+    $("#product-colors-reset").hidden = !chosen;
+  }
+  function showCta(): void {
+    const choice = ctaChoice();
+    ctaInput.hidden = ctaSelect.hidden = !choice.enabled;
+    $("#product-cta-hint").textContent = !choice.enabled ? ""
+      : !ctaText(choice.text) ? "Nhập chữ cho nhãn (tối đa 80 ký tự); để trống thì video không có nhãn."
+        : choice.position === "end" ? "Nhãn hiện giữa khung hình trong 3 giây cuối video." : "Nhãn hiện ở góc dưới khung hình suốt video.";
+  }
   const player = $<HTMLVideoElement>("#product-player");
   mountPlayerBar(player, player.parentElement as HTMLElement);
   let playStarted = performance.now();
@@ -267,6 +301,21 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
         tag.title = badgeTitle(check);
         row.append(tag);
       }
+      if (!isImage(item.path) && template !== "chi-chu") {
+        // "Tiếng gốc của clip" for this clip only (#1113)
+        const sound = document.createElement("select");
+        sound.className = "product-clip-sfx";
+        sound.title = "Tiếng gốc của clip này trong video (tối đa 30%)";
+        sound.setAttribute("aria-label", `Tiếng gốc của ${fileName(item.path)}`);
+        for (const option of clipSoundOptions(item.sfx)) sound.append(new Option(option.label, option.value));
+        sound.value = typeof item.sfx === "number" ? String(Math.round(item.sfx * 100)) : "";
+        sound.addEventListener("change", () => {
+          item.sfx = sound.value === "" ? null : Number(sound.value) / 100;
+          showSound();
+          touched();
+        });
+        row.append(sound);
+      }
       if (isImage(item.path) && cleanMode() !== "off") {
         const toggle = document.createElement("label");
         toggle.className = "product-clean-photo";
@@ -314,6 +363,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     }));
     updateReadButton();
     updateMatchButton();
+    showSound();
     updatePreview();
     touched();
   }
@@ -705,6 +755,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       ? "Mẫu “Chỉ chữ” không đưa ảnh hay clip vào video; ảnh vẫn giúp AI đọc thông tin."
       : "Lấy clip từ nút “Chọn từ Hàng đợi” dưới danh sách bên trái, hoặc thêm ảnh/clip từ máy. Không bắt buộc. AI đọc tối đa 8 ảnh đầu. Kéo (hoặc bấm ‹ ›) để đổi thứ tự trong video; bỏ chọn “Video” để ảnh chỉ dùng cho AI đọc.";
     renderBackgrounds();
+    showLook();
   }
 
   function setTemplate(next: Template): void {
@@ -712,7 +763,8 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     playStarted = performance.now();
     renderTemplates();
     showClean();
-    touched();
+    // the clip sound choices show on clips only when the template shows them
+    renderPhotos();
   }
 
   function renderBackgrounds(): void {
@@ -807,6 +859,8 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       media: first ? { url: previewImage(first), label: fileName(first) } : null,
       background: chosen && fit ? { url: previewImage(chosen.path), width: chosen.width, height: chosen.height, focus: focusOf(chosen), box: fit.box } : null,
       timeMs: time, totalMs: total,
+      look: template === "ban-tin" ? look() : null,
+      cta: ctaRequest(ctaChoice()) ?? null,
     };
   }
 
@@ -1234,7 +1288,14 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     state.textContent = "Đang khởi động…";
     try {
       const cleanFootage = cleanRequest(cleanMode(), request.template, media, coverStyle());
-      const full = { ...request, ...(cleanFootage ? { cleanFootage } : {}) };
+      // #1113: ducking needs music; each option left off sends nothing
+      const audio = audioRequest(duckingBox.checked && music !== null, Number(clipSound.value), media, request.template);
+      const chosenLook = lookRequest(request.template, look());
+      const cta = ctaRequest(ctaChoice());
+      const full = {
+        ...request, ...(cleanFootage ? { cleanFootage } : {}), ...(audio ? { audio } : {}), ...(chosenLook ? { look: chosenLook } : {}),
+        ...(cta ? { cta } : {}),
+      };
       follow(await invoke<string>("product_render", { request: projectDir ? { ...full, projectDir, matchConfirmed } : full }));
     } catch (error) {
       state.textContent = String(error).slice(0, 300);
@@ -1274,6 +1335,9 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       background: template === "toan-man-hinh" ? null : memory.choice[template] ?? null, focus: chosenFocus(),
       music, volumePercent: Number($<HTMLInputElement>("#product-volume").value), mastering: masteringSelect.value,
       cleanMode: cleanMode(),
+      ducking: duckingBox.checked, clipSound: Number(clipSound.value),
+      panelColor: panelInput.value.toUpperCase(), accentColor: accentInput.value.toUpperCase(),
+      cta: ctaChoice(),
     };
   }
 
@@ -1326,6 +1390,16 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
         renderPhotos();
       }
       showClean();
+      duckingBox.checked = page.ducking;
+      clipSound.value = String(page.clipSound);
+      panelInput.value = page.panelColor.toLowerCase();
+      accentInput.value = page.accentColor.toLowerCase();
+      ctaBox.checked = page.cta.enabled;
+      if (ctaInput.value !== page.cta.text) ctaInput.value = page.cta.text;
+      ctaSelect.value = page.cta.position;
+      showSound();
+      showLook();
+      showCta();
       updateReadButton();
       checkLinks();
       updatePreview();
@@ -1338,6 +1412,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     $("#product-music-name").textContent = music ? fileName(music) : "Không có";
     $("#product-music-clear").hidden = !music;
     $("#product-volume-row").hidden = !music;
+    showSound();
   }
 
   /** The links are checked as they are typed: one off the allowlist is named and not saved. */
@@ -1445,6 +1520,43 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     renderPhotos();
   });
   showClean();
+  for (const node of [duckingBox, clipSound]) {
+    node.addEventListener("input", () => {
+      showSound();
+      touched();
+    });
+  }
+  for (const node of [panelInput, accentInput]) {
+    node.addEventListener("input", () => {
+      showLook();
+      updatePreview();
+      touched();
+    });
+  }
+  $("#product-colors-reset").addEventListener("click", () => {
+    panelInput.value = DEFAULT_PANEL.toLowerCase();
+    accentInput.value = DEFAULT_ACCENT.toLowerCase();
+    showLook();
+    updatePreview();
+    touched();
+  });
+  ctaBox.addEventListener("change", () => {
+    // the label starts from the usual words, which the user can change
+    if (ctaBox.checked && !ctaInput.value.trim()) ctaInput.value = ctaInput.placeholder;
+    showCta();
+    updatePreview();
+    touched();
+  });
+  for (const node of [ctaInput, ctaSelect]) {
+    node.addEventListener("input", () => {
+      showCta();
+      updatePreview();
+      touched();
+    });
+  }
+  showSound();
+  showLook();
+  showCta();
   for (const id of ["#product-url", "#product-affiliate"]) field(id).addEventListener("input", checkLinks);
   projectSelect.addEventListener("change", () => {
     const chosen = projectSelect.value;

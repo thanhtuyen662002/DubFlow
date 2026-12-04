@@ -21,6 +21,14 @@ ENCODER = "h264_mf"
 VIDEO_BITRATE = "6M"
 # Photos are scaled past the frame so a slow pan has room to move.
 _PAN_SCALE = 1.12
+# "Tự giảm nhạc khi có giọng" (#1113): the voice-keyed guard the documentary's mix uses (``docu/automix.py::SIDECHAIN``,
+# a test keeps the two equal), then the music fades out over the last FADE_OUT_MS.
+DUCKING = "sidechaincompress=threshold=0.15:ratio=3.5:attack=80:release=550:makeup=1:knee=6"
+FADE_OUT_MS = 1000
+# A clip's own sound under the voice: at most 30 %.
+MAX_CLIP_SOUND = 0.3
+SAMPLE_RATE = 48000
+FRAME_SAMPLES = SAMPLE_RATE // FPS  # audio samples in one frame (48 kHz)
 
 
 @dataclass(frozen=True)
@@ -28,6 +36,9 @@ class Visual:
     path: Path
     # A clip's length; None for a photo.
     duration_ms: int | None = None
+    # "Tiếng gốc của clip" (#1113): the clip's own sound under the voice, 0–MAX_CLIP_SOUND; 0 (photos, clips without
+    # sound, the option off) keeps the clip silent as before.
+    sound: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -125,11 +136,16 @@ def frame_counts(lengths_ms: Sequence[int]) -> list[int]:
 
 def ffmpeg_argv(ffmpeg: Path, segments: Sequence[Segment], narration: Path, music: Path | None,
                 music_volume: float, total_ms: int, output: Path, *, subtitles: str = "captions.ass",
-                encoder: str = ENCODER, backdrop: Background | None = None, media_height: int = MEDIA_HEIGHT) -> list[str]:
+                encoder: str = ENCODER, backdrop: Background | None = None, media_height: int = MEDIA_HEIGHT,
+                ducking: bool = False, panel_color: str = PANEL_COLOR) -> list[str]:
     """The FFmpeg command, run with the folder holding ``subtitles`` as its working directory.
 
     The photos and clips fill the top ``media_height`` rows: 1200 for "Bản tin", the whole frame for "Toàn màn hình".
     "Chỉ chữ" has no segments: its text sits on the background, or on a gradient without one.
+
+    #1113, each off by default, which keeps the command exactly as before: ``ducking`` lowers the music under the
+    voice and fades it out over the last second; a clip whose ``Visual.sound`` is above 0 is heard at that level,
+    cut to its segment's frames; ``panel_color`` ("0xRRGGBB") is Bản tin's panel.
     """
     argv = [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y"]
     filters = []
@@ -165,7 +181,7 @@ def ffmpeg_argv(ffmpeg: Path, segments: Sequence[Segment], narration: Path, musi
     total = _seconds(total_ms)
     if segments:
         filters.append("".join(f"[v{index}]" for index in range(len(segments))) + f"concat=n={len(segments)}:v=1:a=0[media]")
-        filters.append(f"color=c={PANEL_COLOR}:s={WIDTH}x{HEIGHT}:r={FPS}:d={total}[panel]")
+        filters.append(f"color=c={panel_color}:s={WIDTH}x{HEIGHT}:r={FPS}:d={total}[panel]")
     else:
         filters.append(_gradient(total))
     if backdrop is None:
@@ -181,13 +197,42 @@ def ffmpeg_argv(ffmpeg: Path, segments: Sequence[Segment], narration: Path, musi
     else:
         filters.append(f"[base]subtitles={subtitles}[video]")
     stereo = "aformat=sample_rates=48000:channel_layouts=stereo"
-    if music is None:
-        filters.append(f"[{voice}:a]{stereo}[audio]")
+    heard = [segment.visual.duration_ms is not None and segment.visual.sound > 0 for segment in segments]
+    if not any(heard) and not (ducking and music is not None):
+        # the mix before #1113, unchanged
+        if music is None:
+            filters.append(f"[{voice}:a]{stereo}[audio]")
+        else:
+            argv += ["-stream_loop", "-1", "-i", str(music)]
+            filters.append(f"[{voice}:a]{stereo}[voice]")
+            filters.append(f"[{voice + 1}:a]{stereo},volume={music_volume:.2f}[bed]")
+            filters.append("[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[audio]")
     else:
-        argv += ["-stream_loop", "-1", "-i", str(music)]
-        filters.append(f"[{voice}:a]{stereo}[voice]")
-        filters.append(f"[{voice + 1}:a]{stereo},volume={music_volume:.2f}[bed]")
-        filters.append("[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[audio]")
+        duck = ducking and music is not None
+        filters.append(f"[{voice}:a]{stereo}" + (",asplit=2[voice][key]" if duck else "[voice]"))
+        layers = ["[voice]"]
+        if music is not None:
+            argv += ["-stream_loop", "-1", "-i", str(music)]
+            bed = f"[{voice + 1}:a]{stereo},volume={music_volume:.2f}"
+            if duck:
+                fade = f"{max(0, total_ms - FADE_OUT_MS) / 1000:.3f}"
+                filters.append(f"{bed}[music];[music][key]{DUCKING},afade=t=out:st={fade}:d={FADE_OUT_MS / 1000:.3f}[bed]")
+            else:
+                filters.append(f"{bed}[bed]")
+            layers.append("[bed]")
+        if any(heard):
+            # each segment's own sound (or silence), exactly as long as its frames, joined in order
+            for index, segment in enumerate(segments):
+                samples = frames[index] * FRAME_SAMPLES
+                if heard[index]:
+                    level = min(MAX_CLIP_SOUND, segment.visual.sound)
+                    filters.append(f"[{index}:a:0]{stereo},volume={level:.3f},asetpts=N/SR/TB,apad=whole_len={samples},"
+                                   f"atrim=end_sample={samples},asetpts=PTS-STARTPTS[snd{index}]")
+                else:
+                    filters.append(f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=end_sample={samples},asetpts=PTS-STARTPTS[snd{index}]")
+            filters.append("".join(f"[snd{index}]" for index in range(len(segments))) + f"concat=n={len(segments)}:v=0:a=1[clips]")
+            layers.append("[clips]")
+        filters.append(f"{''.join(layers)}amix=inputs={len(layers)}:duration=first:dropout_transition=0:normalize=0[audio]")
     if backdrop is not None:
         argv += ["-loop", "1", "-framerate", str(FPS), "-t", total, "-i", str(backdrop.path)]
     argv += ["-filter_complex", ";".join(filters), "-map", "[video]", "-map", "[audio]", "-t", total,

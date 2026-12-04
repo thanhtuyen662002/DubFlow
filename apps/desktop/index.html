@@ -323,6 +323,19 @@
                         <ul id="product-backgrounds" class="product-backgrounds" role="radiogroup" aria-label="Ảnh nền"></ul>
                         <p id="product-background-hint" class="hint"></p>
                       </div>
+                      <div id="product-colors-block" class="product-colors">
+                        <span class="product-label">Màu mẫu Bản tin</span>
+                        <label>Màu nền <input id="product-panel-color" type="color" value="#0e7a3b" /></label>
+                        <label>Màu chữ nổi <input id="product-accent-color" type="color" value="#ffd400" /></label>
+                        <button id="product-colors-reset" class="link" type="button">Màu mặc định</button>
+                        <p id="product-colors-hint" class="hint" role="status"></p>
+                      </div>
+                      <div class="product-cta">
+                        <label class="product-check"><input id="product-cta" type="checkbox" /> Nhãn CTA trên video</label>
+                        <input id="product-cta-text" type="text" maxlength="80" placeholder="Link mua ở bình luận" aria-label="Chữ của nhãn CTA" hidden />
+                        <select id="product-cta-position" aria-label="Vị trí nhãn CTA" hidden><option value="bottom" selected>Góc dưới khung hình, suốt video</option><option value="end">Giữa khung hình, 3 giây cuối</option></select>
+                        <p id="product-cta-hint" class="hint"></p>
+                      </div>
                     </div>
                   </div>
                 </section>
@@ -341,6 +354,10 @@
                       </span>
                     </div>
                     <label id="product-volume-row" class="product-voice-wide" hidden>Âm lượng nhạc <input id="product-volume" type="range" min="0" max="50" value="15" /></label>
+                    <label id="product-ducking-row" class="product-voice-wide product-check" hidden><input id="product-ducking" type="checkbox" /> Tự giảm nhạc khi có giọng đọc</label>
+                    <label class="product-voice-wide">Tiếng gốc của clip <span class="product-range"><input id="product-clip-sound" type="range" min="0" max="30" step="1" value="0" /> <output id="product-clip-sound-value" for="product-clip-sound">0%</output></span>
+                      <span id="product-sound-hint" class="hint"></span>
+                    </label>
                     <label class="product-voice-wide">Tối ưu hậu kỳ tự động
                       <select id="product-mastering"><option value="off" selected>Tắt</option><option value="light">Nhẹ</option><option value="balanced">Cân bằng</option><option value="dynamic">Mạnh</option></select>
                       <span id="product-mastering-hint" class="hint"></span>
