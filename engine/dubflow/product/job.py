@@ -14,7 +14,7 @@ import time
 import wave
 from typing import Any, Callable, Protocol, Sequence
 
-from . import layout, render, reuse, script
+from . import layout, render, reuse, script, subtitles
 
 MAX_VARIANTS = 5
 MIN_SPEED, MAX_SPEED = 1.0, 1.3
@@ -72,6 +72,8 @@ class Spec:
     clip_sound: tuple[float, ...] = ()
     look: Any = None
     cta: Any = None
+    # "Hiệu ứng phụ đề" (#1141): a ``subtitles.Options``; None (absent) keeps the classic captions of before.
+    subtitles: Any = None
 
 
 class Speaker(Protocol):
@@ -252,7 +254,7 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
     if type(variants) is not list or not 1 <= len(variants) <= MAX_VARIANTS:
         raise ProductError(f"Cần từ 1 đến {MAX_VARIANTS} kịch bản")
     texts = tuple(_string(item, "Kịch bản", MAX_SCRIPT_CHARS, required=True) for item in variants)
-    if any(not script.sentences(text) for text in texts):
+    if any(not script.sentences(subtitles.unmarked(text)) for text in texts):
         raise ProductError("Có kịch bản không có câu nào để đọc")
     template = value.get("template", "ban-tin")
     if template not in layout.TEMPLATES:
@@ -305,6 +307,10 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
     ducking, clip_sound = _audio(value.get("audio"), len(visuals))
     look = _look(value.get("look"), template)
     cta = _cta(value.get("cta"))
+    try:
+        subtitle_options = subtitles.from_spec(value.get("subtitles"))
+    except ValueError:
+        raise ProductError("Tùy chọn phụ đề không hợp lệ") from None
     return Spec(
         name=_string(value.get("name"), "Tên sản phẩm", 120),
         price=_string(value.get("price"), "Giá", 60),
@@ -327,6 +333,7 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
         clip_sound=clip_sound,
         look=look,
         cta=cta,
+        subtitles=subtitle_options,
     )
 
 
@@ -790,8 +797,10 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                 status.write(done=number, videos=videos)
                 continue
             narration = work / f"narration-{number}.wav"
+            # What VieNeu reads: the script without the ``**`` of its marked words (#1141).
+            plain = subtitles.unmarked(text)
             # The same script, voice and speed as in the earlier run: its narration, not the voice model.
-            reused = reuse.find(spec.reuse_from, text, spec.voice_id, spec.speed) if spec.reuse_from is not None else None
+            reused = reuse.find(spec.reuse_from, plain, spec.voice_id, spec.speed) if spec.reuse_from is not None else None
             if reused is not None:
                 try:
                     reuse.copy(reused, narration)
@@ -808,7 +817,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                     rate = _wav_rate(narration)
                 else:
                     speech = []
-                    for sentence in script.sentences(text):
+                    for sentence in script.sentences(plain):
                         check()
                         if sentence not in cache:
                             try:
@@ -821,11 +830,17 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                     render.write_narration(narration, [samples for _, samples in speech], rate,
                                            lead_ms=script.LEAD_MS, gap_ms=script.GAP_MS, tail_ms=script.TAIL_MS)
                 # What this narration says, so a later Mẫu change can reuse it too.
-                reuse.write_sidecar(work, number, voice_id=spec.voice_id, speed=spec.speed, text=text, sample_rate=rate, spoken=spoken)
+                reuse.write_sidecar(work, number, voice_id=spec.voice_id, speed=spec.speed, text=plain, sample_rate=rate, spoken=spoken)
                 captions, total_ms = script.captions(spoken)
+                kinetic = None
+                if spec.subtitles is not None or subtitles.has_marks(text):
+                    options = spec.subtitles or subtitles.Options()
+                    voiced = subtitles.voiced_spans(narration, spoken) if options.dynamic else None
+                    kinetic = subtitles.track(options, text, spoken, captions, total_ms, template=spec.template, look=spec.look,
+                                              outlined=backdrop is not None, voiced=voiced)
                 _atomic_text(work / "captions.ass", layout.ass_document(spec.name, spec.price, captions, total_ms, outlined=backdrop is not None,
                                                                              template=spec.template, features=spec.features,
-                                                                             look=spec.look, cta=spec.cta))
+                                                                             look=spec.look, cta=spec.cta, kinetic=kinetic))
                 status.write(message=f"Đang render video {number}/{len(spec.variants)}…")
                 final = output_dir / f"video-{number}.mp4"
                 partial = work / f"video-{number}.partial.mp4"
@@ -854,7 +869,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                 check()
                 os.replace(partial, final)
                 partial = None
-                _atomic_text(output_dir / f"script-{number}.txt", text.strip() + "\n")
+                _atomic_text(output_dir / f"script-{number}.txt", plain.strip() + "\n")
                 _atomic_text(output_dir / f"captions-{number}.srt", layout.srt_document(captions))
                 videos.append({"index": number, "ok": True, "path": str(final), "duration_ms": total_ms, "reused_voice": reused is not None,
                                **({"mastering": mastered} if mastered is not None else {}),
