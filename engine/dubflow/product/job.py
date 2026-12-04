@@ -66,6 +66,12 @@ class Spec:
     only: tuple[int, ...] = ()
     # "Làm sạch hình" (#1110): a ``clean.Options`` (cover or crop); None (absent or "off") renders exactly as before.
     clean: Any = None
+    # #1113, each absent by default (the render exactly as before): "Tự giảm nhạc khi có giọng" (music under the voice,
+    # faded over the last second), each visual's own sound (0–0.3; a photo's is 0), Bản tin's colours, a CTA label.
+    ducking: bool = False
+    clip_sound: tuple[float, ...] = ()
+    look: Any = None
+    cta: Any = None
 
 
 class Speaker(Protocol):
@@ -296,6 +302,9 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
         cleaning = clean.options_from(value.get("clean_footage"), len(visuals))
     except clean.CleanError as error:
         raise ProductError(error.message) from error
+    ducking, clip_sound = _audio(value.get("audio"), len(visuals))
+    look = _look(value.get("look"), template)
+    cta = _cta(value.get("cta"))
     return Spec(
         name=_string(value.get("name"), "Tên sản phẩm", 120),
         price=_string(value.get("price"), "Giá", 60),
@@ -314,7 +323,48 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
         editorial=editorial,
         only=tuple(sorted(set(only))),
         clean=cleaning,
+        ducking=ducking,
+        clip_sound=clip_sound,
+        look=look,
+        cta=cta,
     )
+
+
+def _audio(value: Any, visuals: int) -> tuple[bool, tuple[float, ...]]:
+    """``audio`` (#1113): ``{"ducking": bool, "clip_volumes": [0–0.3 per visual]}``; absent is off."""
+    if value is None:
+        return False, ()
+    if type(value) is not dict or set(value) - {"ducking", "clip_volumes"} or type(value.get("ducking", False)) is not bool:
+        raise ProductError("Tùy chọn âm thanh không hợp lệ")
+    volumes = value.get("clip_volumes", [])
+    if type(volumes) is not list or len(volumes) not in (0, visuals) or any(
+            isinstance(level, bool) or not isinstance(level, (int, float)) or not 0 <= level <= render.MAX_CLIP_SOUND for level in volumes):
+        raise ProductError("Âm lượng tiếng clip không hợp lệ (0–30%)")
+    return value.get("ducking", False), tuple(float(level) for level in volumes) if any(volumes) else ()
+
+
+def _look(value: Any, template: str) -> Any:
+    """``look`` (#1113): Bản tin's ``panel_color`` and ``accent_color`` ("#RRGGBB"); None when absent, Bản tin's own or
+    another template."""
+    if value is None:
+        return None
+    if type(value) is not dict or set(value) != {"panel_color", "accent_color"}:
+        raise ProductError("Màu mẫu Bản tin không hợp lệ")
+    try:
+        look = layout.Look.parse(value["panel_color"], value["accent_color"])
+    except ValueError:
+        raise ProductError("Màu mẫu Bản tin không hợp lệ") from None
+    return look if template == "ban-tin" else None
+
+
+def _cta(value: Any) -> Any:
+    """``cta`` (#1113): ``{"text": ≤80 characters, "position": "bottom"|"end"}``; None when absent."""
+    if value is None:
+        return None
+    if type(value) is not dict or set(value) != {"text", "position"} or value["position"] not in layout.CTA_POSITIONS:
+        raise ProductError("Nhãn CTA không hợp lệ")
+    text = " ".join(_string(value["text"], "Nhãn CTA", layout.CTA_MAX_CHARS, required=True).split())
+    return layout.Cta(text, value["position"])
 
 
 @dataclass(frozen=True)
@@ -470,6 +520,14 @@ def probe_duration_ms(ffprobe: Path, path: Path) -> int:
     if result.returncode != 0 or duration <= 0:
         raise ProductError(f"Không đọc được clip: {path.name}")
     return duration
+
+
+def probe_has_sound(ffprobe: Path, path: Path) -> bool:
+    """Whether a clip has a sound track ("Tiếng gốc của clip", #1113)."""
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    result = subprocess.run([str(ffprobe), "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=index", "-of", "csv=p=0",
+                             str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True, creationflags=flags, timeout=120)
+    return result.returncode == 0 and bool(result.stdout.strip())
 
 
 def probe_size(ffprobe: Path, path: Path) -> tuple[int, int]:
@@ -666,7 +724,7 @@ def _mastered(spec: Spec, visuals: Sequence[render.Visual], total_ms: int, work:
 
 
 def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], probe: Callable[[Path], int],
-        measure: Callable[[Path], tuple[int, int]] | None = None,
+        measure: Callable[[Path], tuple[int, int]] | None = None, has_sound: Callable[[Path], bool] | None = None,
         ffmpeg: Path, ffmpeg_runner: Callable[[list[str], Path, Callable[[], bool]], None] = run_ffmpeg,
         encoder: str = render.ENCODER, inspect: Callable[[Path], Any] | None = None,
         vision: Callable[..., Any] | None = None, scanner: Callable[[], Any] | None = None,
@@ -676,6 +734,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
     A cancel request stops at the next sentence or video and ends a running
     render; finished videos are kept. ``scanner`` makes the text detector "Làm sạch hình" uses (``clean.py``) and
     ``ocr_identity`` names it in the scan cache; without them a clean option renders as it is, with a warning.
+    ``has_sound`` says whether a clip has a sound track; a clip given a sound level (#1113) without one stays silent.
     """
     work = output_dir / ".dubflow-work"
     work.mkdir(parents=True, exist_ok=True)
@@ -700,8 +759,12 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
         if cancelled():
             raise Cancelled()
     try:
-        for path in spec.visuals:
-            visuals.append(render.Visual(path, None if path.suffix.casefold() in render.IMAGE_SUFFIXES else probe(path)))
+        for index, path in enumerate(spec.visuals):
+            photo = path.suffix.casefold() in render.IMAGE_SUFFIXES
+            level = 0.0 if photo or not spec.clip_sound else spec.clip_sound[index]
+            if level > 0 and (has_sound is None or not has_sound(path)):
+                level = 0.0
+            visuals.append(render.Visual(path, None if photo else probe(path), level))
         backdrop = None
         # Full-screen media leaves nothing of a background visible; "Chỉ chữ" always fills the frame.
         if spec.background is not None and spec.template == layout.TEXT_ONLY:
@@ -761,7 +824,8 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                 reuse.write_sidecar(work, number, voice_id=spec.voice_id, speed=spec.speed, text=text, sample_rate=rate, spoken=spoken)
                 captions, total_ms = script.captions(spoken)
                 _atomic_text(work / "captions.ass", layout.ass_document(spec.name, spec.price, captions, total_ms, outlined=backdrop is not None,
-                                                                             template=spec.template, features=spec.features))
+                                                                             template=spec.template, features=spec.features,
+                                                                             look=spec.look, cta=spec.cta))
                 status.write(message=f"Đang render video {number}/{len(spec.variants)}…")
                 final = output_dir / f"video-{number}.mp4"
                 partial = work / f"video-{number}.partial.mp4"
@@ -784,7 +848,9 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                     status.write(message=f"Đang render video {number}/{len(spec.variants)}…")
                 ffmpeg_runner(render.ffmpeg_argv(ffmpeg, segments, narration, spec.music,
                                                  spec.music_volume, total_ms, partial, encoder=encoder, backdrop=backdrop,
-                                                 media_height=layout.media_height(spec.template)), work, cancelled)
+                                                 media_height=layout.media_height(spec.template), ducking=spec.ducking,
+                                                 **({"panel_color": f"0x{spec.look.panel:06X}"} if spec.look is not None else {})),
+                              work, cancelled)
                 check()
                 os.replace(partial, final)
                 partial = None

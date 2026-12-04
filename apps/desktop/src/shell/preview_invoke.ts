@@ -1272,8 +1272,18 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       if (project) project.renders = [...(project.renders as unknown[]), { run, state: "RUNNING", variants: request.variants.length }];
       const before = request.reuseAudioFrom ? previewSpec(request.reuseAudioFrom) : null;
       const reused = !!before && before.spec.variants.includes(request.variants[0]);
+      // the spec keys product.rs writes (#1113 options only when sent)
+      const asked = args.request as Record<string, any>;
+      const spec: Record<string, unknown> = { visuals: asked.visuals, music: asked.music, music_volume: asked.musicVolume, template: asked.template,
+        background: asked.background, focus: asked.focus, speed: asked.speed, features: asked.features, voice_id: asked.voiceId };
+      if (asked.mastering) spec.mastering = { schema_version: 1, level: asked.mastering };
+      if (asked.mastering && asked.visionAi) spec.editorial = { ai: { provider: asked.visionAi.provider } };
+      if (asked.audio) spec.audio = { ducking: asked.audio.ducking, clip_volumes: asked.audio.clipVolumes };
+      if (asked.look) spec.look = { panel_color: asked.look.panelColor, accent_color: asked.look.accentColor };
+      if (asked.cta) spec.cta = { text: asked.cta.text, position: asked.cta.position };
+      if (asked.cleanFootage) spec.clean_footage = { mode: asked.cleanFootage.mode, cover_style: asked.cleanFootage.coverStyle ?? null, photos: asked.cleanFootage.photos };
       productRuns.set(dir, { started: Date.now(), cancelled: 0, count: request.variants.length, reused, name: request.name,
-        durationMs: reused ? 31_400 : 31_400 + 2_600 * Math.sign(request.variants[0].length - 60), variants: request.variants });
+        durationMs: reused ? 31_400 : 31_400 + 2_600 * Math.sign(request.variants[0].length - 60), variants: request.variants, spec });
       return dir as T;
     }
     case "product_status": return previewProductStatus(String(args.outputDir)) as T;
@@ -1487,7 +1497,11 @@ function previewMatchStatus(dir: string): Record<string, unknown> {
   if (run.state === "COMPLETED") return { state: "COMPLETED", done: run.total, total: run.total, message: `Đã kiểm định ${run.total} mục.`, request_id: run.requestId };
   return { state: "RUNNING", done, total: run.total, message: "Đang kiểm định khớp mẫu", request_id: run.requestId };
 }
-type PreviewProductRun = { started: number; cancelled: number; count: number; reused: boolean; name: string; durationMs: number; variants: string[] };
+type PreviewProductRun = {
+  started: number; cancelled: number; count: number; reused: boolean; name: string; durationMs: number; variants: string[];
+  /** What the request asked for, as the host writes it in spec.json (Mẫu reads it back). */
+  spec?: Record<string, unknown>;
+};
 const PREVIEW_PRODUCT_RUN = "D:\\Videos\\DubFlow Output\\Ban hang - Nồi chiên không dầu 5L\\run-0a1b2c3d4e5f";
 const productRuns = new Map<string, PreviewProductRun>([[PREVIEW_PRODUCT_RUN, {
   started: 0, cancelled: 0, count: 2, reused: false, name: "Nồi chiên không dầu 5L", durationMs: 31_400,
@@ -1546,7 +1560,7 @@ function previewSpec(dir: string) {
   return { spec: { schema_version: 1, name: run.name, price: "299.000đ", voice_id: voices[0].voice_id, variants: run.variants,
     visuals: ["D:\\Anh\\noi-chien.jpg", "D:\\Clip\\noi-chien-demo.mp4"], music: null, music_volume: 0.15,
     background: `C:\\Users\\preview\\AppData\\Local\\DubFlow\\backgrounds\\${"b".repeat(64)}.png`, template: "ban-tin", speed: 1,
-    features: ["Dung tích 5 lít", "Hẹn giờ 60 phút", "Lòng nồi chống dính"], focus: { x: 0.3, y: 0.5 } } };
+    features: ["Dung tích 5 lít", "Hẹn giờ 60 phút", "Lòng nồi chống dính"], focus: { x: 0.3, y: 0.5 }, ...(run.spec ?? {}) } };
 }
 function previewProductRuns() {
   return [...productRuns.entries()].reverse().map(([dir, run]) => ({

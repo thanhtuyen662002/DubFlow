@@ -1,4 +1,5 @@
 import { formatFeatures, parseFeatures, SPEEDS, type Focus, type MediaItem } from "./model.ts";
+import { DEFAULT_ACCENT, DEFAULT_PANEL, hexColour, isCtaPosition, type CtaPosition } from "./sound_look.ts";
 
 /**
  * Bán hàng SKU projects (ADR-0065): what the page holds for one product, kept in `product.json` in the project's folder
@@ -67,6 +68,9 @@ export type PageState = {
   music: string | null; volumePercent: number; mastering: string;
   /** "Làm sạch hình" (#1110): off, cover or crop. */
   cleanMode: string;
+  /** #1113: "Tự giảm nhạc khi có giọng đọc", "Tiếng gốc của clip" (0–30 %), Bản tin's colours and the CTA label. */
+  ducking: boolean; clipSound: number; panelColor: string; accentColor: string;
+  cta: { enabled: boolean; text: string; position: CtaPosition };
 };
 
 const BOOKKEEPING = new Set(["schema_version", "id", "revision", "created_at", "updated_at", "updated_by", "renders"]);
@@ -119,7 +123,10 @@ export function pageToProject(base: ProjectDoc | null, page: PageState, origins:
     .map((item) => [pathKey(item.path as string), item]));
   const footage = page.media.map((item) => {
     const previous = known.get(pathKey(item.path));
-    return { ...(previous ?? { origin: origins.get(pathKey(item.path)) ?? "local" }), path: item.path, use: item.video, clean: item.clean === true };
+    return {
+      ...(previous ?? { origin: origins.get(pathKey(item.path)) ?? "local" }), path: item.path, use: item.video, clean: item.clean === true,
+      sfx: typeof item.sfx === "number" ? item.sfx : null,
+    };
   });
   return {
     invalid,
@@ -136,6 +143,9 @@ export function pageToProject(base: ProjectDoc | null, page: PageState, origins:
       voice_id: page.voiceId, speed: page.speed, template: page.template, background: page.background,
       background_focus: { x: page.focus.x, y: page.focus.y }, music: page.music, music_volume: Math.round(page.volumePercent) / 100,
       mastering_level: page.mastering, clean_footage_mode: page.cleanMode,
+      audio_options: { auto_ducking: page.ducking, clip_sfx_volume: Math.round(page.clipSound) / 100 },
+      look_options: { panel_color: page.panelColor, accent_color: page.accentColor },
+      cta_options: { enabled: page.cta.enabled, text: page.cta.text, position: page.cta.position },
     },
   };
 }
@@ -143,6 +153,7 @@ export function pageToProject(base: ProjectDoc | null, page: PageState, origins:
 /** The page's fields from a stored project. */
 export function projectToPage(doc: Record<string, unknown>): PageState {
   const focus = record(doc.background_focus);
+  const [audio, look, cta] = [record(doc.audio_options), record(doc.look_options), record(doc.cta_options)];
   const number = (value: unknown, fallback: number): number => (typeof value === "number" && Number.isFinite(value) ? value : fallback);
   const platform = PLATFORMS.find((item) => item.id === doc.source_platform)?.id ?? "manual";
   const speed = number(doc.speed, 1);
@@ -152,7 +163,10 @@ export function projectToPage(doc: Record<string, unknown>): PageState {
     sku: text(doc.sku_id), platform, productUrl: text(doc.product_url), affiliateLink: text(doc.affiliate_link), shopName: text(doc.shop_name),
     commission: text(doc.commission_rate),
     media: list(doc.footage_items).map(record).filter((item) => typeof item.path === "string" && item.path)
-      .map((item) => ({ path: item.path as string, video: item.use !== false, clean: item.clean === true })),
+      .map((item) => ({
+        path: item.path as string, video: item.use !== false, clean: item.clean === true,
+        sfx: typeof item.sfx === "number" && Number.isFinite(item.sfx) ? Math.min(0.3, Math.max(0, item.sfx)) : null,
+      })),
     scripts: list(doc.scripts).map(record).map((item) => ({ text: text(item.text), use: item.use !== false })),
     voiceId: text(doc.voice_id), speed: SPEEDS.reduce((best, item) => (Math.abs(item - speed) < Math.abs(best - speed) ? item : best), 1),
     template: text(doc.template) || "ban-tin", background: typeof doc.background === "string" && /^[0-9a-f]{64}$/.test(doc.background) ? doc.background : null,
@@ -160,6 +174,10 @@ export function projectToPage(doc: Record<string, unknown>): PageState {
     music: typeof doc.music === "string" && doc.music ? doc.music : null, volumePercent: Math.round(number(doc.music_volume, 0.15) * 100),
     mastering: text(doc.mastering_level) || "off",
     cleanMode: ["cover", "crop"].includes(text(doc.clean_footage_mode)) ? text(doc.clean_footage_mode) : "off",
+    ducking: audio.auto_ducking === true,
+    clipSound: Math.round(Math.min(0.3, Math.max(0, number(audio.clip_sfx_volume, 0))) * 100),
+    panelColor: hexColour(look.panel_color) ?? DEFAULT_PANEL, accentColor: hexColour(look.accent_color) ?? DEFAULT_ACCENT,
+    cta: { enabled: cta.enabled === true, text: text(cta.text), position: isCtaPosition(cta.position) ? cta.position : "bottom" },
   };
 }
 

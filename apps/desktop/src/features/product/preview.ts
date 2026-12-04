@@ -5,6 +5,7 @@
  */
 import { anchorStyle, cardTexts, cardTimes, inkStyle, LAYOUT, type TextPlace } from "./layout.ts";
 import type { Focus, Template } from "./model.ts";
+import { banTinPlaces, ctaPlace, ctaShown, ctaText, type CtaPosition, type Look } from "./sound_look.ts";
 
 export type PreviewState = {
   template: Template;
@@ -20,6 +21,10 @@ export type PreviewState = {
   /** Where the mock playback is, for the card on screen. */
   timeMs: number;
   totalMs: number;
+  /** Bản tin's colours (#1113); absent or null, its own. */
+  look?: Look | null;
+  /** The CTA label (#1113); absent or null when it is off. */
+  cta?: { text: string; position: CtaPosition } | null;
 };
 
 export type PreviewLayers = { base: string; card: string; caption: string };
@@ -77,17 +82,26 @@ function cardLayer(state: PreviewState): string {
     + `${counter}${text(layout.card, cards[index])}</div>`;
 }
 
+/** The CTA label over everything, like the render's layer 4, while it shows. */
+function ctaLayer(state: PreviewState): string {
+  const cta = state.cta;
+  if (!cta || !ctaText(cta.text) || !ctaShown(cta.position, state.timeMs, state.totalMs)) return "";
+  const look = state.template === "ban-tin" ? state.look ?? null : null;
+  return text(ctaPlace(cta.position, state.template, look), ctaText(cta.text), `pv-cta pv-cta-${cta.position}`);
+}
+
 /** The preview as three layers, so a new card or caption does not redraw (and re-animate) the rest. */
 export function previewLayers(state: PreviewState): PreviewLayers {
   const parts: string[] = [];
   let caption: TextPlace;
   if (state.template === "ban-tin") {
     const layout = LAYOUT.templates["ban-tin"];
-    const outlined = state.background ? layout.outlined : layout;
-    parts.push(`<div class="pv-fill" style="background: ${layout.panel}"></div>`, backgroundLayer(state), mediaLayer(state, layout.media),
-      `<div class="pv-fill" style="top: ${layout.strip.y}px; height: ${layout.strip.height}px; background: ${layout.strip.colour}"></div>`,
-      text(outlined.title, state.name), text(layout.price, state.price));
-    caption = outlined.caption;
+    const look = state.look ?? null;
+    const places = banTinPlaces(look, Boolean(state.background));
+    parts.push(`<div class="pv-fill" style="background: ${look?.panel ?? layout.panel}"></div>`, backgroundLayer(state), mediaLayer(state, layout.media),
+      `<div class="pv-fill" style="top: ${layout.strip.y}px; height: ${layout.strip.height}px; background: ${look?.accent ?? layout.strip.colour}"></div>`,
+      text(places.title, state.name), text(layout.price, state.price));
+    caption = places.caption;
   } else if (state.template === "toan-man-hinh") {
     const layout = LAYOUT.templates["toan-man-hinh"];
     parts.push(mediaLayer(state, layout.media), text(layout.title, state.name), text(layout.price, state.price));
@@ -99,5 +113,5 @@ export function previewLayers(state: PreviewState): PreviewLayers {
     parts.push(text(layout.title, cardTexts(state.name, state.features).title), text(layout.price, state.price));
     caption = layout.caption;
   }
-  return { base: parts.join(""), card: cardLayer(state), caption: text(caption, state.caption, "pv-caption") };
+  return { base: parts.join(""), card: cardLayer(state), caption: text(caption, state.caption, "pv-caption") + ctaLayer(state) };
 }

@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import sys
 
-from .job import ProductError, Status, load_spec, probe_duration_ms, probe_size, run
+from .job import ProductError, Status, load_spec, probe_duration_ms, probe_has_sound, probe_size, run
 from .speaker import cached_vieneu
 from engine.dubflow.support import engine_lock
 
@@ -70,7 +70,8 @@ def _main(argv: list[str] | None = None) -> int:
         vision = vision_factory(spec.editorial, ai_key)
     scanner, identity = text_detector(args.app_root, args.model_root, args.ffmpeg) if spec.clean is not None else (None, None)
     result = run(spec, output, speaker=speaker, probe=lambda path: probe_duration_ms(args.ffprobe, path),
-                 measure=lambda path: probe_size(args.ffprobe, path), ffmpeg=args.ffmpeg, inspect=inspect, vision=vision,
+                 measure=lambda path: probe_size(args.ffprobe, path), has_sound=lambda path: probe_has_sound(args.ffprobe, path),
+                 ffmpeg=args.ffmpeg, inspect=inspect, vision=vision,
                  scanner=scanner, ocr_identity=identity)
     print(json.dumps(result))
     return 0 if result["state"] == "COMPLETED" else 1

@@ -25,9 +25,10 @@ assert.ok(hostAllowed("a.tiktok.com", ["*.tiktok.com"]) && !hostAllowed("tiktok.
 const page = {
   name: "Nồi chiên 5L", price: "1.290.000đ", features: "• Dung tích 5L\n- Dễ rửa\n", audience: "Gia đình", notes: "Bảo hành 12 tháng", source: "Mô tả",
   sku: "NC-5L", platform: "shopee", productUrl: "https://shopee.vn/p", affiliateLink: "https://evil.com/x", shopName: "Shop", commission: "12%",
-  media: [{ path: "C:\\a\\clip.mp4", video: true }, { path: "C:\\a\\new.jpg", video: false, clean: true }], scripts: [{ text: "Một", use: true }],
+  media: [{ path: "C:\\a\\clip.mp4", video: true, sfx: 0.2 }, { path: "C:\\a\\new.jpg", video: false, clean: true }], scripts: [{ text: "Một", use: true }],
   voiceId: "vi-a", speed: 1.1, template: "toan-man-hinh", background: null, focus: { x: 0.5, y: 0.5 }, music: "D:\\m.mp3", volumePercent: 20,
   mastering: "balanced", cleanMode: "crop",
+  ducking: true, clipSound: 10, panelColor: "#14213D", accentColor: "#FF6600", cta: { enabled: true, text: "Link mua ở bình luận", position: "end" },
 };
 const stored = {
   revision: 3, id: "sku-0a1b2c3d4e5f", affiliate_link: "https://s.shopee.vn/old", reference_images: [{ file: "reference/a.jpg" }],
@@ -43,16 +44,26 @@ assert.deepEqual(project.reference_images, stored.reference_images, "a field the
 assert.deepEqual(project.features, ["Dung tích 5L", "Dễ rửa"]);
 assert.deepEqual(project.footage_items, [
   { id: "f-1a2b3c4d", path: "C:\\a\\clip.mp4", origin: "discover", page_url: "https://www.douyin.com/video/1", match: { status: "MISMATCH", override: false }, use: true,
-    clean: false },
-  { origin: "queue", path: "C:\\a\\new.jpg", use: false, clean: true },
+    clean: false, sfx: 0.2 },
+  { origin: "queue", path: "C:\\a\\new.jpg", use: false, clean: true, sfx: null },
 ]);
 assert.equal(project.clean_footage_mode, "crop");
+// #1113: the sound, Bản tin's colours and the CTA label, in product.json's names (ADR-0065)
+assert.deepEqual(project.audio_options, { auto_ducking: true, clip_sfx_volume: 0.1 });
+assert.deepEqual(project.look_options, { panel_color: "#14213D", accent_color: "#FF6600" });
+assert.deepEqual(project.cta_options, { enabled: true, text: "Link mua ở bình luận", position: "end" });
 assert.equal(project.music_volume, 0.2);
 const back = projectToPage({ ...project, features: ["Dung tích 5L", "Dễ rửa"], speed: 1.13 });
 assert.equal(back.features, "Dung tích 5L\nDễ rửa");
 assert.equal(back.speed, 1.1, "the nearest speed the page offers");
-assert.deepEqual(back.media, [{ path: "C:\\a\\clip.mp4", video: true, clean: false }, { path: "C:\\a\\new.jpg", video: false, clean: true }]);
+assert.deepEqual(back.media, [{ path: "C:\\a\\clip.mp4", video: true, clean: false, sfx: 0.2 }, { path: "C:\\a\\new.jpg", video: false, clean: true, sfx: null }]);
 assert.equal(back.cleanMode, "crop");
+assert.deepEqual([back.ducking, back.clipSound, back.panelColor, back.accentColor, back.cta],
+  [true, 10, "#14213D", "#FF6600", { enabled: true, text: "Link mua ở bình luận", position: "end" }]);
+const plain = projectToPage({ audio_options: { clip_sfx_volume: 0.9 }, look_options: { panel_color: "green" }, cta_options: { position: "top" },
+  footage_items: [{ path: "C:\\b.mp4", sfx: 4 }] });
+assert.deepEqual([plain.ducking, plain.clipSound, plain.panelColor, plain.accentColor, plain.cta, plain.media[0].sfx],
+  [false, 30, "#0E7A3B", "#FFD400", { enabled: false, text: "", position: "bottom" }, 0.3], "out-of-range values are brought back");
 assert.equal(projectToPage({ clean_footage_mode: "blur" }).cleanMode, "off");
 assert.equal(back.affiliateLink, "https://s.shopee.vn/old");
 assert.equal(projectToPage({}).template, "ban-tin");

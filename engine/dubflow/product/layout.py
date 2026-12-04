@@ -6,6 +6,11 @@ price on translucent boxes over it.
 "chi-chu" (Chỉ chữ): no media; the name, one animated card per highlight, the
 price and the captions over the user's background or a plain gradient.
 
+Options (#1113), each absent by default so the subtitles stay exactly as before:
+a ``Look`` (Bản tin's panel and accent colours; a low-contrast choice gets the
+outlined name or captions) and a ``Cta`` label (in a bottom corner for the whole
+video, or centred over its last seconds).
+
 The desktop's live preview draws the same layout: ``preview_layout()`` is the
 source of ``apps/desktop/src/features/product/layout.json`` (print it with
 ``python -m engine.dubflow.product.layout``), and a test keeps the two equal.
@@ -90,6 +95,7 @@ class Style:
             "wrap": WIDTH - 2 * self.margin,
             "box": {"colour": _hex(self.outline_colour), "opacity": round(1 - self.outline_alpha / 255, 3), "pad": self.outline} if self.box else None,
             "outline": 0 if self.box else self.outline,
+            **({"outlineColour": _hex(self.outline_colour)} if self.outline and not self.box else {}),
             "shadow": {"offset": self.shadow, "opacity": round(1 - self.back_alpha / 255, 3)} if self.shadow else None,
         }
 
@@ -138,6 +144,129 @@ CHI_CHU = {
     "caption": Place(Style("Caption", 60, _WHITE, back_alpha=0x64, outline=4, shadow=2, alignment=5), WIDTH // 2, 1580),
 }
 _SHAPE = Style("Shape", 10, _BLACK, bold=False, alignment=7, margin=0)
+
+# ---- Bản tin's colours (#1113) ----------------------------------------------------------------------------------
+
+#: The panel and the accent (the name and the gold strip) Bản tin has by default, as "#RRGGBB".
+DEFAULT_LOOK = (_hex(int(PANEL_COLOR, 16)), _hex(_GOLD))
+#: WCAG's minimum for large text: the name (60 px bold) and the captions (66 px bold) are large text. Below it the
+#: name or the captions get the outline they have over the user's own background (``BAN_TIN_OUTLINED``).
+MIN_CONTRAST = 3.0
+
+
+@dataclass(frozen=True)
+class Look:
+    """Bản tin's panel colour and accent colour (0xRRGGBB)."""
+
+    panel: int
+    accent: int
+
+    @classmethod
+    def parse(cls, panel: str, accent: str) -> "Look | None":
+        """The colours as ``#RRGGBB``; None when they are Bản tin's own (nothing changes), ValueError when malformed."""
+        values = []
+        for value in (panel, accent):
+            if type(value) is not str or len(value) != 7 or value[0] != "#" or any(c not in "0123456789abcdefABCDEF" for c in value[1:]):
+                raise ValueError("colour")
+            values.append(value.upper())
+        return None if tuple(values) == DEFAULT_LOOK else cls(int(values[0][1:], 16), int(values[1][1:], 16))
+
+
+def luminance(rgb: int) -> float:
+    """WCAG relative luminance of 0xRRGGBB."""
+    def channel(value: int) -> float:
+        c = value / 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * channel((rgb >> 16) & 0xFF) + 0.7152 * channel((rgb >> 8) & 0xFF) + 0.0722 * channel(rgb & 0xFF)
+
+
+def contrast(a: int, b: int) -> float:
+    """WCAG contrast ratio of two colours, 1–21."""
+    light, dark = sorted((luminance(a), luminance(b)), reverse=True)
+    return (light + 0.05) / (dark + 0.05)
+
+
+def ink(fill: int) -> int:
+    """Black or white, whichever reads better on ``fill``."""
+    return _BLACK if contrast(fill, _BLACK) >= contrast(fill, _WHITE) else _WHITE
+
+
+def ban_tin_places(look: "Look | None", outlined: bool) -> dict[str, Place]:
+    """Bản tin's name, caption and price, in ``look``'s colours. Over a low-contrast panel the name (accent) or the
+    captions (white) take their outlined form, the outline in black or white, whichever reads better on the text."""
+    places = {**BAN_TIN, **BAN_TIN_OUTLINED} if outlined else dict(BAN_TIN)
+    if look is None:
+        return places
+    title_low = contrast(look.accent, look.panel) < MIN_CONTRAST
+    title = BAN_TIN_OUTLINED["title"] if outlined or title_low else BAN_TIN["title"]
+    style = replace(title.style, colour=look.accent)
+    if style.outline:
+        style = replace(style, outline_colour=ink(look.accent))
+    places["title"] = replace(title, style=style)
+    if contrast(_WHITE, look.panel) < MIN_CONTRAST:
+        places["caption"] = BAN_TIN_OUTLINED["caption"]
+    return places
+
+
+def look_notes(look: "Look | None") -> list[str]:
+    """The low-contrast warnings the page shows for ``look`` (empty when it reads well)."""
+    if look is None:
+        return []
+    notes = []
+    if (ratio := contrast(look.accent, look.panel)) < MIN_CONTRAST:
+        notes.append(f"Màu chữ nổi và màu nền tương phản thấp ({ratio:.1f}:1): tên sản phẩm được thêm viền.")
+    if (ratio := contrast(_WHITE, look.panel)) < MIN_CONTRAST:
+        notes.append(f"Phụ đề trắng trên màu nền tương phản thấp ({ratio:.1f}:1): phụ đề được thêm viền.")
+    return notes
+
+
+# ---- Nhãn CTA (#1113) -----------------------------------------------------------------------------------------
+
+CTA_POSITIONS = ("bottom", "end")
+CTA_MAX_CHARS = 80
+#: The "end" label shows over the video's last CTA_END_MS (all of it when shorter).
+CTA_END_MS = 3000
+CTA_FADE_MS = 300
+
+
+@dataclass(frozen=True)
+class Cta:
+    """A call-to-action label: ``bottom`` (a bottom corner, the whole video) or ``end`` (centred, the last seconds)."""
+
+    text: str
+    position: str
+
+
+# The label is a box in the accent colour (gold, or Bản tin's chosen accent) with black or white text on it.
+_CTA = Style("Cta", 44, _BLACK, outline_colour=_GOLD, box=True, outline=12, alignment=3)
+_CTA_END = Style("CtaEnd", 64, _BLACK, outline_colour=_GOLD, box=True, outline=18, alignment=5)
+CTA_PLACES = {
+    # over the bottom-right corner of the photos; above the captions; under the captions
+    "bottom": {"ban-tin": Place(_CTA, WIDTH - 40, MEDIA_HEIGHT - 40), "toan-man-hinh": Place(_CTA, WIDTH - 40, 1400),
+               TEXT_ONLY: Place(replace(_CTA, alignment=2), WIDTH // 2, HEIGHT - 80)},
+    # centred on the photos; between the price and the captions
+    "end": {"ban-tin": Place(_CTA_END, WIDTH // 2, MEDIA_HEIGHT // 2), "toan-man-hinh": Place(_CTA_END, WIDTH // 2, HEIGHT // 2),
+            TEXT_ONLY: Place(_CTA_END, WIDTH // 2, 1440)},
+}
+
+
+def cta_place(cta: Cta, template: str, look: "Look | None" = None) -> Place:
+    """Where ``cta`` sits in ``template``, filled with the accent and inked in black or white."""
+    place = CTA_PLACES[cta.position][template if template in TEMPLATES else "ban-tin"]
+    fill = look.accent if look is not None and template == "ban-tin" else _GOLD
+    return replace(place, style=replace(place.style, colour=ink(fill), outline_colour=fill))
+
+
+def _cta_event(cta: Cta, template: str, look: "Look | None", duration_ms: int) -> str:
+    place = cta_place(cta, template, look)
+    if cta.position == "end":
+        start = max(0, duration_ms - CTA_END_MS)
+        pop = f"\\fad({CTA_FADE_MS},0)\\fscx80\\fscy80\\t(0,{CTA_FADE_MS},\\fscx100\\fscy100)"
+    else:
+        start = 0
+        pop = f"\\fad({CTA_FADE_MS},0)"
+    return (f"Dialogue: 4,{_time(start, ass=True)},{_time(duration_ms, ass=True)},{place.style.name},,0,0,0,,"
+            f"{{{place.tag()}{pop}}}{_text(cta.text)}")
 
 
 def media_height(template: str) -> int:
@@ -210,8 +339,9 @@ def _text_only_events(name: str, price: str, features: Sequence[str], duration_m
 
 
 def ass_document(name: str, price: str, captions: Sequence[Caption], duration_ms: int, *, outlined: bool = False,
-                 template: str = "ban-tin", features: Sequence[str] = ()) -> str:
-    """The template's ASS subtitles; ``outlined`` means the user's background is behind the text."""
+                 template: str = "ban-tin", features: Sequence[str] = (), look: Look | None = None, cta: Cta | None = None) -> str:
+    """The template's ASS subtitles; ``outlined`` means the user's background is behind the text. ``look`` (Bản tin
+    only) and ``cta`` (#1113) are None by default, which leaves the document exactly as before."""
     whole = f"0:00:00.00,{_time(duration_ms, ass=True)}"
     if template == TEXT_ONLY:
         places = CHI_CHU
@@ -223,9 +353,9 @@ def ass_document(name: str, price: str, captions: Sequence[Caption], duration_ms
             events = []
             extra: tuple[Style, ...] = ()
         else:
-            places = {**BAN_TIN, **BAN_TIN_OUTLINED} if outlined else BAN_TIN
+            places = ban_tin_places(look, outlined)
             events = [f"Dialogue: 0,{whole},Strip,,0,0,0,,{{\\an7\\pos(0,{MEDIA_HEIGHT})\\p1}}m 0 0 l {WIDTH} 0 {WIDTH} {STRIP_HEIGHT} 0 {STRIP_HEIGHT}{{\\p0}}"]
-            extra = (_STRIP,)
+            extra = (_STRIP if look is None else replace(_STRIP, colour=look.accent),)
         styles = tuple(places[key].style.line() for key in ("title", "caption", "price")) + tuple(style.line() for style in extra)
         if name.strip():
             events.append(f"Dialogue: 0,{whole},Title,,0,0,0,,{{{places['title'].tag()}}}{_text(name)}")
@@ -235,6 +365,9 @@ def ass_document(name: str, price: str, captions: Sequence[Caption], duration_ms
     events.extend(
         f"Dialogue: 1,{_time(caption.start_ms, ass=True)},{_time(caption.end_ms, ass=True)},Caption,,0,0,0,,{{{caption_at}}}{_text(caption.text)}"
         for caption in captions)
+    if cta is not None and _text(cta.text):
+        styles = styles + (cta_place(cta, template, look if template == "ban-tin" else None).style.line(),)
+        events.append(_cta_event(cta, template, look if template == "ban-tin" else None, duration_ms))
     return "\n".join((
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {WIDTH}", f"PlayResY: {HEIGHT}", "WrapStyle: 0", "",
         "[V4+ Styles]",
@@ -259,7 +392,7 @@ def preview_layout() -> dict[str, Any]:
         "width": WIDTH, "height": HEIGHT, "font": FONT, "fullFrameRatio": FULL_FRAME_RATIO,
         "templates": {
             "ban-tin": {
-                "media": MEDIA_HEIGHT, "panel": _hex(int(PANEL_COLOR, 16)),
+                "media": MEDIA_HEIGHT, "panel": _hex(int(PANEL_COLOR, 16)), "accent": _hex(_GOLD), "minContrast": MIN_CONTRAST,
                 "strip": {"y": MEDIA_HEIGHT, "height": STRIP_HEIGHT, "colour": _hex(_GOLD)},
                 "background": {"panel": [WIDTH, HEIGHT - MEDIA_HEIGHT], "frame": [WIDTH, HEIGHT]},
                 **places(BAN_TIN), "outlined": places(BAN_TIN_OUTLINED),
@@ -275,6 +408,8 @@ def preview_layout() -> dict[str, Any]:
                 **places(CHI_CHU),
             },
         },
+        "cta": {"endMs": CTA_END_MS, "fadeMs": CTA_FADE_MS, "maxChars": CTA_MAX_CHARS,
+                **{position: places(group) for position, group in CTA_PLACES.items()}},
     }
 
 

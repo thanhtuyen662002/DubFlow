@@ -305,6 +305,92 @@ pub struct ProductRequest {
     /// carries nothing new and the render is the one before.
     #[serde(default)]
     clean_footage: Option<CleanFootage>,
+    /// "Âm thanh" (#1113): music lowered under the voice, each photo or clip's own sound. Absent or all off: the spec
+    /// carries nothing new and the render is the one before.
+    #[serde(default)]
+    audio: Option<AudioOptions>,
+    /// Bản tin's panel and accent colours (#1113); absent, Bản tin's own or another template: nothing new.
+    #[serde(default)]
+    look: Option<LookOptions>,
+    /// A CTA label on the video (#1113); absent when it is off.
+    #[serde(default)]
+    cta: Option<CtaOptions>,
+}
+
+/// "Tự giảm nhạc khi có giọng đọc" and "Tiếng gốc của clip" (0–30 %, one level per photo or clip of `visuals`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AudioOptions {
+    #[serde(default)]
+    ducking: bool,
+    #[serde(default)]
+    clip_volumes: Vec<f64>,
+}
+
+/// Bản tin's colours, "#RRGGBB".
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LookOptions {
+    panel_color: String,
+    accent_color: String,
+}
+
+/// The CTA label: its text and where it shows ("bottom": all along under the media; "end": the last 3 s).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CtaOptions {
+    text: String,
+    position: String,
+}
+
+/// A clip's own sound is at most 30 % (`render.MAX_CLIP_SOUND` in the engine).
+pub(crate) const MAX_CLIP_SOUND: f64 = 0.3;
+/// Bản tin's own panel and accent colours (`layout.DEFAULT_LOOK`).
+pub(crate) const DEFAULT_LOOK: (&str, &str) = ("#0E7A3B", "#FFD400");
+pub(crate) const CTA_POSITIONS: [&str; 2] = ["bottom", "end"];
+pub(crate) const CTA_MAX_CHARS: usize = 80;
+
+/// The spec's `audio`, or None when ducking is off and no clip is heard. `visuals` counts the request's photos and
+/// clips; "Chỉ chữ" has none, so it is heard from nothing but the voice and the music.
+fn audio_options(choice: Option<AudioOptions>, visuals: usize, template: &str) -> Result<Option<Value>, String> {
+    let Some(choice) = choice else { return Ok(None) };
+    let levels = choice.clip_volumes;
+    if !(levels.is_empty() || levels.len() == visuals) || levels.iter().any(|level| !(0.0..=MAX_CLIP_SOUND).contains(level)) {
+        return Err(fail("Âm lượng tiếng clip không hợp lệ (0–30%)"));
+    }
+    let heard = template != TEXT_ONLY && levels.iter().any(|level| *level > 0.0);
+    if !choice.ducking && !heard {
+        return Ok(None);
+    }
+    Ok(Some(json!({"ducking": choice.ducking, "clip_volumes": if heard { levels } else { Vec::new() }})))
+}
+
+fn colour(value: &str) -> Option<String> {
+    let digits = value.strip_prefix('#').filter(|digits| digits.len() == 6 && digits.chars().all(|c| c.is_ascii_hexdigit()))?;
+    Some(format!("#{}", digits.to_ascii_uppercase()))
+}
+
+/// The spec's `look`, or None for Bản tin's own colours or another template.
+fn look_options(choice: Option<LookOptions>, template: &str) -> Result<Option<Value>, String> {
+    let Some(choice) = choice else { return Ok(None) };
+    let (Some(panel), Some(accent)) = (colour(&choice.panel_color), colour(&choice.accent_color)) else {
+        return Err(fail("Màu mẫu Bản tin không hợp lệ"));
+    };
+    if template != "ban-tin" || (panel.as_str(), accent.as_str()) == DEFAULT_LOOK {
+        return Ok(None);
+    }
+    Ok(Some(json!({"panel_color": panel, "accent_color": accent})))
+}
+
+/// The spec's `cta`: one line of at most 80 characters, spaces collapsed.
+fn cta_options(choice: Option<CtaOptions>) -> Result<Option<Value>, String> {
+    let Some(choice) = choice else { return Ok(None) };
+    let text = choice.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() || text.chars().count() > CTA_MAX_CHARS || text.chars().any(char::is_control)
+        || !CTA_POSITIONS.contains(&choice.position.as_str()) {
+        return Err(fail("Nhãn CTA không hợp lệ"));
+    }
+    Ok(Some(json!({"text": text, "position": choice.position})))
 }
 
 /// The page's "Làm sạch hình" choice: the mode, the profile's cover style (Che) and the photos to cover too.
@@ -419,6 +505,10 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
     if !TEMPLATES.contains(&template.as_str()) {
         return Err(fail("Mẫu video không hợp lệ"));
     }
+    // #1113: the clip levels follow the page's photos and clips, before "Chỉ chữ" drops them
+    let audio = audio_options(request.audio, request.visuals.len(), &template)?;
+    let look = look_options(request.look, &template)?;
+    let cta = cta_options(request.cta)?;
     // "Chỉ chữ" uses no photos or clips.
     let visuals = if template == TEXT_ONLY { Vec::new() } else { request.visuals };
     if (template != TEXT_ONLY && visuals.is_empty()) || visuals.len() > 30 || request.variants.is_empty() || request.variants.len() > 5 {
@@ -482,6 +572,12 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
     });
     if let Some(clean) = clean {
         spec["clean_footage"] = clean;
+    }
+    // Each #1113 option off sends nothing new either.
+    for (key, value) in [("audio", audio), ("look", look), ("cta", cta)] {
+        if let Some(value) = value {
+            spec[key] = value;
+        }
     }
     // Mastering off sends nothing new: the spec is the one the old render read.
     let mut key = None;
@@ -901,6 +997,40 @@ pub fn product_background_delete(id: String) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn sound_look_and_cta_are_checked_and_off_sends_nothing() {
+        let audio = |value: Value| serde_json::from_value::<AudioOptions>(value).unwrap();
+        assert_eq!(audio_options(None, 2, "ban-tin").unwrap(), None);
+        assert_eq!(audio_options(Some(audio(json!({"ducking": false, "clipVolumes": [0, 0]}))), 2, "ban-tin").unwrap(), None);
+        assert_eq!(audio_options(Some(audio(json!({"ducking": true}))), 2, "ban-tin").unwrap(), Some(json!({"ducking": true, "clip_volumes": []})));
+        assert_eq!(audio_options(Some(audio(json!({"clipVolumes": [0.3, 0]}))), 2, "toan-man-hinh").unwrap(),
+                   Some(json!({"ducking": false, "clip_volumes": [0.3, 0.0]})));
+        assert_eq!(audio_options(Some(audio(json!({"clipVolumes": [0.2]}))), 1, TEXT_ONLY).unwrap(), None, "Chỉ chữ has no clips");
+        for bad in [json!({"clipVolumes": [0.31, 0]}), json!({"clipVolumes": [-0.1, 0]}), json!({"clipVolumes": [0.1]})] {
+            assert_eq!(audio_options(Some(audio(bad)), 2, "ban-tin").unwrap_err(), fail("Âm lượng tiếng clip không hợp lệ (0–30%)"));
+        }
+        assert!(serde_json::from_value::<AudioOptions>(json!({"ducking": true, "fade": 1})).is_err());
+
+        let look = |panel: &str, accent: &str| Some(LookOptions { panel_color: panel.to_owned(), accent_color: accent.to_owned() });
+        assert_eq!(look_options(look("#14213d", "#ff6600"), "ban-tin").unwrap(), Some(json!({"panel_color": "#14213D", "accent_color": "#FF6600"})));
+        assert_eq!(look_options(look("#0e7a3b", "#FFD400"), "ban-tin").unwrap(), None, "Bản tin's own colours");
+        assert_eq!(look_options(look("#14213D", "#FF6600"), "chi-chu").unwrap(), None, "only Bản tin has a panel");
+        for (panel, accent) in [("14213D", "#FF6600"), ("#14213", "#FF6600"), ("#14213D", "#GG6600"), ("#14213D", "#FF66001")] {
+            assert_eq!(look_options(look(panel, accent), "ban-tin").unwrap_err(), fail("Màu mẫu Bản tin không hợp lệ"), "{panel} {accent}");
+        }
+        assert!(serde_json::from_value::<LookOptions>(json!({"panelColor": "#14213D"})).is_err());
+
+        let cta = |text: &str, position: &str| Some(CtaOptions { text: text.to_owned(), position: position.to_owned() });
+        assert_eq!(cta_options(cta("  Link   mua\tở bình luận ", "bottom")).unwrap(), Some(json!({"text": "Link mua ở bình luận", "position": "bottom"})));
+        let longest = cta_options(cta(&"ữ".repeat(CTA_MAX_CHARS), "end")).unwrap().unwrap();
+        assert_eq!(longest["text"].as_str().map(|text| text.chars().count()), Some(80));
+        let too_long = "x".repeat(81);
+        for (text, position) in [("", "end"), ("   ", "end"), (too_long.as_str(), "end"), ("Mua\u{7}", "end"), ("Mua", "top")] {
+            assert_eq!(cta_options(cta(text, position)).unwrap_err(), fail("Nhãn CTA không hợp lệ"), "{text:?} {position}");
+        }
+        assert_eq!(cta_options(None).unwrap(), None);
+    }
 
     #[test]
     fn clean_footage_is_checked_and_off_sends_nothing() {
