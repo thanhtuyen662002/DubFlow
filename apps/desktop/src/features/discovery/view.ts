@@ -27,6 +27,8 @@ const NO_TITLE = "(không có tiêu đề)";
 const HOVER_KEY = "dubflow.discoverHover.v1";
 const AUTO_ZH_KEY = "dubflow.discoverAutoZh.v1";
 const YOUTUBE_FILTER_KEY = "dubflow.discoverYoutubeFilter.v1";
+/** Vietnamese glosses of hot keywords and card titles: one choice, remembered, shown in both tabs. */
+const GLOSS_KEY = "dubflow.discoverGloss.v1";
 const HOVER_DELAY_MS = 450;
 const ADDED_NOTE = " Xem tiến độ tải ở Hàng đợi.";
 
@@ -159,7 +161,10 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
   let suggestRequest = 0;
   let trendRequest = 0;
   const trendCache = new Map<Platform, { at: number; items: Trend[] }>();
+  // "Dịch nghĩa sang tiếng Việt" (Đề tài hot) and "Dịch tiêu đề sang tiếng Việt" (Tìm video) are one switch.
   const glossToggle = $<HTMLInputElement>("#trend-gloss");
+  const titleGlossToggle = $<HTMLInputElement>("#discover-title-gloss");
+  glossToggle.checked = titleGlossToggle.checked = readStorage(GLOSS_KEY) === "1";
   const glosses = new Map<string, string>();
   let shownTrends: Trend[] = [];
   let glossRequest = 0;
@@ -1040,9 +1045,10 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
       if (forPlatform !== platform) return;
       const result = parseVideos(value);
       if (!result.ok) {
-        state.textContent = discoveryError(result.code, platform);
         // Search pages work in the real site even when the API is blocked.
-        if (info().page && next.action !== "popular" && (result.code === "BLOCKED" || result.code === "LOGIN_REQUIRED")) await openPage();
+        const opens = info().page && next.action !== "popular" && (result.code === "BLOCKED" || result.code === "LOGIN_REQUIRED");
+        state.textContent = discoveryError(result.code, platform, opens ? "opening" : null);
+        if (opens) await openPage();
         return;
       }
       if (!append && forPlatform === "youtube" && !result.items.length && next.fallback && next.fallback !== next.query) {
@@ -1094,7 +1100,7 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
           if (result.ok && result.items.length) translatedNote.append(translatedNote.textContent ? " · " : "", `YouTube tìm lại không hậu tố: “${fallback}”`);
         }
         if (!result.ok) {
-          sources.set(source, { ...entry, status: "error", message: discoveryError(result.code, source), next: append ? entry.next : null });
+          sources.set(source, { ...entry, status: "error", message: discoveryError(result.code, source, "chip"), next: append ? entry.next : null });
         } else {
           const found = result.items.map((video) => ({ ...video, source }));
           const next = result.nextPage !== null || result.nextCursor ? { page: result.nextPage, cursor: result.nextCursor ?? null } : null;
@@ -1436,13 +1442,17 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
     renderResults();
   });
 
-  glossToggle.addEventListener("change", () => {
+  const glossChanged = (from: HTMLInputElement): void => {
+    glossToggle.checked = titleGlossToggle.checked = from.checked;
+    writeStorage(GLOSS_KEY, from.checked ? "1" : "0");
     renderTrends(shownTrends);
     void loadGlosses(shownTrends);
     if (glossToggle.checked) titleFailed.clear();
     paintTitles();
     void translateTitles();
-  });
+  };
+  glossToggle.addEventListener("change", () => glossChanged(glossToggle));
+  titleGlossToggle.addEventListener("change", () => glossChanged(titleGlossToggle));
 
   autoChinese.checked = readStorage(AUTO_ZH_KEY) !== "0";
   autoChinese.addEventListener("change", () => {

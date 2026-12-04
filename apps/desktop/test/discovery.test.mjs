@@ -75,11 +75,24 @@ assert.equal(pageAddress(`https://a.example/${"x".repeat(400)}`).length, 300);
 assert.equal(formatCount(null), "");
 assert.equal(formatCount(9999), "9999");
 assert.equal(formatCount(12_000), "1,2 vạn");
-assert.equal(formatCount(9_800_000), "980 vạn");
-assert.equal(formatCount(250_000_000), "2,5 tỷ");
+assert.equal(formatCount(9_800_000), "9,8 triệu");
+assert.equal(formatCount(980_000), "98 vạn");
+// 亿 (10⁸) is 100 triệu: 250 million views is "250 triệu", and only 10⁹ is a tỷ.
+assert.equal(formatCount(250_000_000), "250 triệu");
+assert.equal(formatCount(1_500_000), "1,5 triệu");
+assert.equal(formatCount(150_000_000), "150 triệu");
+assert.equal(formatCount(2_300_000_000), "2,3 tỷ");
 assert.equal(formatDuration(95), "1:35");
 assert.equal(formatDuration(null), "");
-assert.match(discoveryError("BLOCKED", "bilibili"), /Mở trang/);
+// The message names a control that exists: the tab opening the site's page, or "Tất cả nguồn"'s "(mở trang)" chip.
+assert.doesNotMatch(discoveryError("BLOCKED", "bilibili"), /Mở trang|mở trang/, "nothing opens for trends or Thịnh hành");
+assert.match(discoveryError("BLOCKED", "bilibili", "opening"), /Đang mở trang Bilibili ngay trong DubFlow/);
+assert.match(discoveryError("LOGIN_REQUIRED", "bilibili", "chip"), /Bấm “Bilibili \(mở trang\)”/);
+assert.match(discoveryError("BLOCKED", "bilibili"), /Thử lại sau ít phút/);
+const view = (await import("node:fs")).readFileSync(new URL("../src/features/discovery/view.ts", import.meta.url), "utf8");
+assert.match(view, /discoveryError\(result\.code, platform, opens \? "opening" : null\)/);
+assert.match(view, /discoveryError\(result\.code, source, "chip"\)/);
+assert.doesNotMatch(view + (await import("node:fs")).readFileSync(new URL("../src/features/discovery/model.ts", import.meta.url), "utf8"), /“Mở trang”/, "no message names a “Mở trang” button");
 assert.match(discoveryError("UNSUPPORTED", "kuaishou"), /Kuaishou/);
 
 console.log("desktop discovery model tests passed");
@@ -240,7 +253,7 @@ assert.equal(parseChinese(null), null);
   assert.deepEqual(previewSource({ pageUrl: "https://www.skypixel.com/videos/a", fetchUrl: "https://cn-videos.dji.net/v/1080.mp4" }, { muted: false }),
     { kind: "video", vertical: false, src: "https://cn-videos.dji.net/v/1080.mp4" });
   // Sources without a page say so instead of offering "Mở trang".
-  assert.doesNotMatch(discoveryError("BLOCKED", "youtube"), /Mở trang/);
+  assert.doesNotMatch(discoveryError("BLOCKED", "youtube", "chip"), /mở trang/i);
 }
 console.log("discovery multi-source tests passed");
 
@@ -250,7 +263,7 @@ console.log("discovery multi-source tests passed");
   const xpc = PLATFORMS.find((entry) => entry.id === "xinpianchang");
   assert.deepEqual([xpc?.page, xpc?.apiSearch, xpc?.trends], [true, false, false]);
   assert.ok(PAGE_ONLY_SOURCES.includes("xinpianchang"));
-  assert.match(discoveryError("BLOCKED", "xinpianchang"), /Mở trang/);
+  assert.match(discoveryError("BLOCKED", "xinpianchang", "opening"), /Đang mở trang Xinpianchang/);
   assert.deepEqual(parseXinpianchangMedia({ url: "https://us-xpc5.xpccdn.com/a.mp4?e=1&s=2", width: 1280, height: 720, hd_locked: true }),
     { url: "https://us-xpc5.xpccdn.com/a.mp4?e=1&s=2", quality: "720p", hdLocked: true });
   assert.equal(parseXinpianchangMedia({ url: "https://us-xpc5.xpccdn.com/b.mp4", width: 3840, height: 2160 }).quality, "4K");
@@ -277,3 +290,21 @@ console.log("discovery xinpianchang tests passed");
   assert.equal(youtubeQuery("", [broll], "4k"), "B-roll");
 }
 console.log("discovery youtube query tests passed");
+
+// The Vietnamese glosses are one remembered switch shown in both tabs, and "Đề tài hot" is a tab, not a foldable side
+// panel (a fold saved by an older version hid the whole tab).
+{
+  const { readFileSync } = await import("node:fs");
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const view = readFileSync(new URL("../src/features/discovery/view.ts", import.meta.url), "utf8");
+  const panels = readFileSync(new URL("../src/shell/layout_panels.ts", import.meta.url), "utf8");
+  assert.match(html, /<input id="trend-gloss" type="checkbox" \/> Dịch nghĩa sang tiếng Việt/);
+  const results = html.slice(html.indexOf('id="result-tools"'), html.indexOf('id="discover-results"'));
+  assert.match(results, /<input id="discover-title-gloss" class="switch" type="checkbox" role="switch" \/> Dịch tiêu đề sang tiếng Việt/);
+  assert.match(view, /const GLOSS_KEY = "dubflow\.discoverGloss\.v1";/);
+  assert.match(view, /glossToggle\.checked = titleGlossToggle\.checked = readStorage\(GLOSS_KEY\) === "1";/);
+  assert.match(view, /glossToggle\.checked = titleGlossToggle\.checked = from\.checked;\s*writeStorage\(GLOSS_KEY/);
+  assert.match(view, /titleGlossToggle\.addEventListener\("change", \(\) => glossChanged\(titleGlossToggle\)\)/);
+  assert.doesNotMatch(panels, /discover\.trends|\.trend-panel/, "no resize handle or fold button on the trends tab");
+}
+console.log("discovery gloss and trends tab tests passed");

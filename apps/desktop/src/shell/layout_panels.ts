@@ -90,15 +90,8 @@ export function mountLayoutPanels(): void {
     });
   }
 
-  // Khám phá: the trend list beside the results.
-  const trends = document.querySelector<HTMLElement>(".trend-panel");
-  const discoverBody = trends?.parentElement;
-  if (trends && discoverBody) {
-    mountPanel({
-      key: "discover.trends", panel: trends, host: discoverBody, cssVar: "--trend-w", edge: "right", label: "xu hướng",
-      min: 180, max: () => Math.min(520, discoverBody.getBoundingClientRect().width - 420), fallback: () => 290, outset: 13,
-    });
-  }
+  // Khám phá's trend list is its own tab ("Đề tài hot"), never a side panel beside the results: it gets no resize
+  // handle or fold button (a fold saved by an older version would hide the whole tab behind "Mở xu hướng").
 
   // Bán hàng: the template and preview column beside the form (side by side from 1200 px and a 900 px page).
   const productSide = document.querySelector<HTMLElement>(".product-side");

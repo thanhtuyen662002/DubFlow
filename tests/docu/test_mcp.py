@@ -432,3 +432,60 @@ class ActivityTests(unittest.TestCase):
             self.assertEqual(len(Activity(path).recent), 2)
         self.assertEqual(default_path(Path("data") / "models"), Path("data") / "control" / "mcp-activity.json")
         self.assertEqual(label("narrate", {"voice": "am_michael"}), "Tạo lời đọc (giọng am_michael)")
+
+
+class AgreementTests(unittest.TestCase):
+    """What the MCP tools say and default to matches what the app does (the description file's appendix)."""
+
+    def test_create_project_defaults_like_the_page(self):
+        """The page's Tạo dự án starts with framing "Không" and no end-credits card; an agent's project does too."""
+        from unittest import mock
+        from engine.dubflow.mcp import server as server_module
+        with TemporaryDirectory() as temp:
+            models = Path(temp) / "models"
+            models.mkdir()
+            run = Path(temp) / "DubFlow Output" / "Phim tai lieu - T" / "run-0123456789ab"
+            run.mkdir(parents=True)
+            server = Server(mcp_tools.Install(models, Path("ffmpeg"), Path("ffprobe"), models), roots=lambda: [run.parent.parent],
+                            activity=False)
+            seen: dict = {}
+
+            def create(**kwargs):
+                seen.update(kwargs)
+                return {"project": str(run)}
+
+            with mock.patch.object(server_module.intake, "create_project", create), \
+                    mock.patch.object(server_module.intake, "record_run", lambda *args: None):
+                reply = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                    "name": "create_project", "arguments": {"title": "T", "target_minutes": 6, "sources": []}}})
+            self.assertFalse(reply["result"]["isError"], reply)
+            self.assertEqual((seen["framing"], seen["burn_end_credits"]), ("none", False))
+            with mock.patch.object(server_module.intake, "create_project", create), \
+                    mock.patch.object(server_module.intake, "record_run", lambda *args: None):
+                server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "create_project", "arguments": {
+                    "title": "T", "target_minutes": 6, "sources": [], "framing": "clean", "burn_end_credits": True}}})
+            self.assertEqual((seen["framing"], seen["burn_end_credits"]), ("clean", True), "an explicit choice is kept")
+        schema = next(tool for tool in TOOLS if tool["name"] == "create_project")["inputSchema"]["properties"]
+        self.assertIn("Default none", schema["framing"]["description"])
+        self.assertIn("default false", schema["burn_end_credits"]["description"])
+
+    def test_tools_describe_what_they_do(self):
+        by_name = {tool["name"]: tool for tool in TOOLS}
+        # check_film writes check.json and contact sheets, so it is not read-only.
+        self.assertFalse(by_name["check_film"]["annotations"]["readOnlyHint"])
+        # Bán hàng: the real layouts, and highlights shown by chi-chu only.
+        product = by_name["create_product_video"]["inputSchema"]["properties"]
+        self.assertIn("ban-tin: Bản tin: ảnh/clip ở trên, bảng xanh ở dưới", product["template"]["description"])
+        self.assertNotIn("dải bên", product["template"]["description"])
+        self.assertIn("chi-chu only", product["features"]["description"])
+        self.assertIn("ban-tin", product["background"]["description"])
+        self.assertEqual(product["speed"]["maximum"], 1.3)
+        # The Khám phá setting is the search-phrase translation, not a title translation.
+        from engine.dubflow.mcp import profiles
+        described = profiles.BY_NAME["translate_chinese_titles"].description
+        self.assertIn("Tự dịch tiếng Việt sang tiếng Trung khi tìm", described)
+        self.assertNotIn("show Chinese titles", described)
+        # discover_videos points at the button that exists.
+        intake_source = (Path(__file__).resolve().parents[2] / "engine" / "dubflow" / "docu" / "intake.py").read_text(encoding="utf-8")
+        self.assertIn("Thu thập video trên trang", intake_source)
+        self.assertNotIn("Lấy video từ trang", intake_source)

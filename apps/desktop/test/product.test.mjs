@@ -195,4 +195,28 @@ assert.equal(escapeHtml(`<a href="x">'&`), "&lt;a href=&quot;x&quot;&gt;&#39;&am
   assert.equal(runRow({ dir: "d", name: "x", template: "ban-tin", created: 0, status: null }).state, null);
 }
 
+// The page says what the app does: Hàng đợi's picker takes as many clips as the page (30), every speed the host and MCP
+// accept (1.0–1.3) is offered on the page and in Chỉnh sửa › Mẫu, and the heading names more than Claude and Gemini.
+{
+  const { MAX_VISUALS, SPEEDS } = await import("../src/features/product/model.ts");
+  const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  const template = readFileSync(new URL("../src/features/edit/template_view.ts", import.meta.url), "utf8");
+  const host = readFileSync(new URL("../src-tauri/src/product.rs", import.meta.url), "utf8");
+  assert.equal(MAX_VISUALS, 30);
+  const picker = main.slice(main.indexOf("async function pickForProduct"), main.indexOf("async function pickForCompilation"));
+  assert.match(picker, /max: MAX_VISUALS/);
+  assert.doesNotMatch(picker, /\b12\b/, "no leftover limit of 12");
+  assert.deepEqual([...SPEEDS], [1, 1.1, 1.2, 1.3]);
+  assert.match(host, /\(1\.0\.\.=1\.3\)\.contains\(&speed\)/, "the host's own range");
+  const speedSelect = html.match(/<select id="product-speed">([\s\S]*?)<\/select>/)?.[1] ?? "";
+  const tplSelect = template.match(/<select id="tpl-speed">([\s\S]*?)<\/select>/)?.[1] ?? "";
+  for (const select of [speedSelect, tplSelect]) {
+    assert.deepEqual([...select.matchAll(/value="([\d.]+)"/g)].map(([, value]) => Number(value)), [...SPEEDS]);
+    assert.match(select, /<option value="1\.3">Rất nhanh<\/option>/);
+  }
+  assert.doesNotMatch(html, /AI \(Claude hoặc Gemini\)/);
+  assert.match(html, /AI bạn chọn \(Claude, Gemini, ChatGPT…\) viết kịch bản/);
+}
+
 console.log("product tests passed");

@@ -164,7 +164,9 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("youtube_filter", "dubflow.discoverYoutubeFilter.v1", "enum", "Khám phá: YouTube quality filter.", "4k",
             {"enum": ["4k", "hd", "any", "cc"]}),
     Setting("translate_chinese_titles", "dubflow.discoverAutoZh.v1", "flag",
-            "Khám phá: show Chinese titles translated.", True, {"type": "boolean"}, on="1", off="0"),
+            "Khám phá › “Tự dịch tiếng Việt sang tiếng Trung khi tìm”: translate a Vietnamese search phrase to Chinese "
+            "(to English for YouTube) before searching. The name is historical: it never translates video titles.", True,
+            {"type": "boolean"}, on="1", off="0"),
     Setting("product_backgrounds", "dubflow.product.backgrounds.v1", "json",
             "Bán hàng: the background chosen per template and the focus per photo (sha256 ids from the app).", None,
             {"type": "object", "additionalProperties": False,

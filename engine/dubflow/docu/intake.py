@@ -396,7 +396,8 @@ def discover(platform: str, query: str, page: int = 1) -> dict[str, Any]:
     try:
         found = adapters[platform]().search(query.strip(), max(1, int(page)))
     except DiscoveryError as error:
-        hint = (" Nền tảng yêu cầu xác minh trong trình duyệt: mở Khám phá trong DubFlow, tìm ở cửa sổ trình duyệt rồi bấm "
-                "\"Lấy video từ trang\"." if error.code in ("BLOCKED", "LOGIN_REQUIRED", "UNSUPPORTED") else "")
+        hint = (" Nền tảng yêu cầu xác minh trong trình duyệt: mở Khám phá trong DubFlow, tìm trên trang của nền tảng mở "
+                "ngay trong app rồi bấm \"Thu thập video trên trang\"." if error.code in ("BLOCKED", "LOGIN_REQUIRED", "UNSUPPORTED")
+                else "")
         raise DocuError(f"{platform}: {error.message}{hint}") from error
     return found.to_dict()
