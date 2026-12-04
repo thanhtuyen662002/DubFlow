@@ -72,7 +72,7 @@ pub(crate) fn is_redirect(metadata: &fs::Metadata) -> bool {
 
 /// An absolute path made only of a prefix, a root and plain names: no `.` or `..` part, read on the text itself
 /// (`Path::components` hides an inner `.`).
-fn plain_path(path: &Path) -> bool {
+pub(crate) fn plain_path(path: &Path) -> bool {
     use std::path::Component;
     let text = path.as_os_str().to_string_lossy();
     path.is_absolute()
@@ -293,6 +293,10 @@ pub struct ProductRequest {
     /// The AI route that may look at keyframes when mastering is on; its key goes in the job's environment.
     #[serde(default)]
     vision_ai: Option<crate::AiTranslation>,
+    /// The SKU project (ADR-0065) the run belongs to: the run is made inside its folder and recorded in its
+    /// `product.json`. Absent: a run of its own, as before.
+    #[serde(default)]
+    project_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -312,9 +316,13 @@ pub(super) fn folder_title(name: &str) -> String {
 }
 
 fn product_output(base: &Path, name: &str, seed: &str) -> PathBuf {
+    base.join("DubFlow Output").join(format!("Ban hang - {}", folder_title(name))).join(run_name(seed))
+}
+
+/// `run-<12 hex>` from a seed (the start time and the product name).
+fn run_name(seed: &str) -> String {
     let digest = Sha256::digest(seed.as_bytes());
-    let run: String = digest.iter().take(6).map(|byte| format!("{byte:02x}")).collect();
-    base.join("DubFlow Output").join(format!("Ban hang - {}", folder_title(name))).join(format!("run-{run}"))
+    format!("run-{}", digest.iter().take(6).map(|byte| format!("{byte:02x}")).collect::<String>())
 }
 
 /// A plain folder: there, a folder, and not a symlink, junction or other reparse point.
@@ -324,7 +332,7 @@ pub(crate) fn plain_dir(path: &Path) -> bool {
 
 /// The save folder the user chose: an existing absolute folder that is not a link. Like Tổng hợp, a link or junction
 /// is refused, since it could lead outside (rc8 P2-N7).
-fn chosen_base(value: &str) -> Result<PathBuf, String> {
+pub(crate) fn chosen_base(value: &str) -> Result<PathBuf, String> {
     let base = PathBuf::from(value);
     if !base.is_absolute() || !base.is_dir() {
         return Err(fail("Thư mục lưu kết quả không tồn tại; hãy chọn lại"));
@@ -392,20 +400,28 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
     let (visuals, music, background) =
         product_sources(&visuals, request.music.as_deref(), request.background.as_deref(), library_dir().ok().as_deref())?;
     let reuse = request.reuse_audio_from.as_deref().map(product_dir).transpose()?;
+    let project = request.project_dir.as_deref().map(crate::product_project::project_dir).transpose()?;
     let beside_reuse = reuse.as_deref().and_then(|dir| dir.ancestors().find(|part| part.file_name().is_some_and(|name| name == "DubFlow Output")))
         .and_then(Path::parent).map(Path::to_path_buf);
-    let base = match request.output_root {
-        Some(value) => chosen_base(&value)?,
-        // Beside the run it is made again from; else next to the first photo or
-        // clip; "Chỉ chữ" has none, so the Videos folder.
-        None if beside_reuse.is_some() => beside_reuse.unwrap_or_default(),
-        None => match visuals.first() {
-            Some(first) => first.parent().ok_or_else(|| fail("Không xác định được thư mục lưu"))?.to_path_buf(),
-            None => default_download_folder()?.parent().ok_or_else(|| fail("Không xác định được thư mục lưu"))?.to_path_buf(),
-        },
-    };
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let output = product_output(&base, &request.name, &format!("{started}:{}", request.name));
+    let seed = format!("{started}:{}", request.name);
+    // A project's runs sit in the project's folder (ADR-0065): its folder is the save folder.
+    let output = match &project {
+        Some(dir) => dir.join(run_name(&seed)),
+        None => {
+            let base = match request.output_root {
+                Some(value) => chosen_base(&value)?,
+                // Beside the run it is made again from; else next to the first photo or
+                // clip; "Chỉ chữ" has none, so the Videos folder.
+                None if beside_reuse.is_some() => beside_reuse.unwrap_or_default(),
+                None => match visuals.first() {
+                    Some(first) => first.parent().ok_or_else(|| fail("Không xác định được thư mục lưu"))?.to_path_buf(),
+                    None => default_download_folder()?.parent().ok_or_else(|| fail("Không xác định được thư mục lưu"))?.to_path_buf(),
+                },
+            };
+            product_output(&base, &request.name, &seed)
+        }
+    };
     let work = output.join(".dubflow-work");
     fs::create_dir_all(&work).map_err(|error| fail(format!("Không tạo được thư mục kết quả: {error}")))?;
     crate::edit::record_run("product", &output);
@@ -431,7 +447,15 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
     fs::write(work.join("status.json"), r#"{"schema_version":1,"state":"RUNNING","done":0,"total":0,"message":"Đang khởi động…","videos":[]}"#)
         .map_err(|error| fail(format!("Không ghi được trạng thái: {error}")))?;
     spawn_product(&root, &spec_path, &output, request.cpu_only, key)?;
+    if let Some(dir) = &project {
+        // The run is in the project's folder whatever happens here; the list in product.json is its history.
+        let _ = crate::product_project::record_render(dir, &run_folder_name(&output), spec["variants"].as_array().map_or(0, Vec::len), "RUNNING");
+    }
     Ok(display_path(&output))
+}
+
+fn run_folder_name(run: &Path) -> String {
+    run.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned()
 }
 
 /// `python -m engine.dubflow.product` on a written spec; the AI key (if any) only in its environment.
@@ -471,9 +495,16 @@ fn spawn_product(root: &Path, spec_path: &Path, output: &Path, cpu_only: bool, k
         }
     };
     // a job that ends without writing its last state (a status file held open, a crash) is settled, never left RUNNING
+    let run = output.to_path_buf();
     std::thread::spawn(move || {
         let exited_ok = child.wait().is_ok_and(|status| status.success());
         crate::engine_run::settle_tracked(&work, exited_ok, "Bộ tạo video đã dừng. Hãy thử lại.");
+        // a project's run: its final state goes into product.json's render list
+        if let Some(project) = crate::product_project::project_of_run(&run) {
+            let status = read_small_json(&work.join("status.json"), SPEC_LIMIT).unwrap_or_default();
+            let variants = read_small_json(&work.join("spec.json"), SPEC_LIMIT).and_then(|spec| spec["variants"].as_array().map(Vec::len)).unwrap_or(0);
+            let _ = crate::product_project::record_render(&project, &run_folder_name(&run), variants, status["state"].as_str().unwrap_or("UNKNOWN"));
+        }
     });
     Ok(())
 }
@@ -604,10 +635,9 @@ pub fn product_spec(output_path: String) -> Result<Value, String> {
         "narration": work.join(format!("narration-{number}.wav")).is_file()}))
 }
 
-/// Run folders `<root>\DubFlow Output\<prefix><title>\run-*` that kept their
-/// request, newest first. Each root is a folder the user saves to (or any
-/// folder inside "DubFlow Output"); the Videos folder is always looked at.
-pub(crate) fn find_runs(roots: &[String], prefix: &str, limit: usize) -> Vec<PathBuf> {
+/// The "DubFlow Output" folders of the given roots (a folder the user saves to, or any folder inside "DubFlow Output"),
+/// and of the Videos folder, each once, resolved.
+pub(crate) fn output_roots(roots: &[String]) -> Vec<PathBuf> {
     let mut outputs: Vec<PathBuf> = Vec::new();
     let videos = default_download_folder().ok().and_then(|folder| folder.parent().map(Path::to_path_buf));
     for root in roots.iter().take(64).map(PathBuf::from).chain(videos) {
@@ -621,8 +651,15 @@ pub(crate) fn find_runs(roots: &[String], prefix: &str, limit: usize) -> Vec<Pat
             outputs.push(output);
         }
     }
+    outputs
+}
+
+/// Run folders `<root>\DubFlow Output\<prefix><title>\run-*` that kept their
+/// request, newest first. Each root is a folder the user saves to (or any
+/// folder inside "DubFlow Output"); the Videos folder is always looked at.
+pub(crate) fn find_runs(roots: &[String], prefix: &str, limit: usize) -> Vec<PathBuf> {
     let mut runs: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-    for output in outputs {
+    for output in output_roots(roots) {
         let Ok(titles) = fs::read_dir(&output) else { continue };
         for title in titles.flatten().take(2000) {
             if !title.file_name().to_str().is_some_and(|name| name.starts_with(prefix)) || !title.path().is_dir() {
@@ -657,8 +694,10 @@ pub fn product_runs(roots: Vec<String>) -> Vec<Value> {
         let work = dir.join(".dubflow-work");
         let spec = read_small_json(&work.join("spec.json"), SPEC_LIMIT)?;
         crate::engine_run::settle_if_abandoned(&work, INTERRUPTED);
+        // ADR-0065: a run inside a SKU project names it; an older run has no project ("Tạo dự án từ lần tạo này").
+        let project = crate::product_project::project_of_run(&dir).map(|project| display_path(&project));
         Some(json!({"dir": display_path(&dir), "name": spec["name"], "template": spec["template"], "created": created_seconds(&dir),
-            "status": read_small_json(&work.join("status.json"), SPEC_LIMIT)}))
+            "status": read_small_json(&work.join("status.json"), SPEC_LIMIT), "project": project}))
     }).collect()
 }
 

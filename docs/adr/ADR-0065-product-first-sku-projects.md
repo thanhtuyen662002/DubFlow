@@ -1,0 +1,221 @@
+# ADR-0065: Bán hàng SKU projects (Product-First)
+
+Status: Accepted. Epic #1116; this record lands with #1108 (PR1) and each later Product-First change (#1109–#1115)
+adds its part under "Later changes". Follows ADR-0041 (product videos).
+
+## Context
+
+Bán hàng kept the product form, scripts, photos and clips, voice, speed, music and mastering only in the page's memory.
+They were lost when the app closed. A product sold through Shopee or TikTok Shop affiliate links is worked on over
+days: the link, the commission, the reference photos, the footage found for it and its renders belong together. The
+owner approved a product-first flow on 2026-12-04:
+
+1. pick the product and its affiliate link;
+2. find footage of exactly that product;
+3. check each clip against the product;
+4. render clean videos;
+5. get a post package carrying the link.
+
+UI, engine, MCP and docs must agree on every field and limit (the lesson of #1101).
+
+## Decision
+
+### The project on disk
+
+A SKU project is the folder `<base>\DubFlow Output\Ban hang - <name> [<sku>]`.
+
+- `<name>` is the product name as Windows accepts it (`folder_title`, 40 characters).
+- `<sku>` is the SKU's ASCII letters and digits (12 at most), or the first 8 hex digits of the project id when there is
+  no SKU. A clash gets ` (2)`, ` (3)`…
+
+It holds:
+
+- `product.json`: the project.
+- `reference\`: the SKU's reference photos (filled from #1109/#1111).
+- `footage\`: footage downloaded for it (from #1111/#1112).
+- `run-<12 hex>\`: the renders, laid out exactly as before, so the run list, Mẫu, the review and Chỉnh sửa keep
+  working unchanged.
+- `.product.lock`: present only while a writer holds it.
+
+`<base>` is the profile's Thư mục kết quả when set, else Videos. A render started from an open project is made inside
+the project's folder (`product_render` takes `projectDir`) and is recorded in its `renders`. Without a project a render
+is made as before.
+
+### product.json (schema_version 1)
+
+Every field is always present. `product_project.rs::normalize` and `engine/dubflow/product/project.py::normalize` apply
+the same rules and are held to the same fixtures (`tests/product/fixtures/project_{full,messy}_{in,out}.json`):
+
+| Field | Rule |
+| --- | --- |
+| `schema_version` | 1; a file of another version is refused ("hãy cập nhật DubFlow") |
+| `id` | `sku-` + 12 hex, set at creation |
+| `revision`, `created_at`, `updated_at` | integers set by the writer (ms since 1970) |
+| `updated_by` | `app` or `mcp` |
+| `sku_id` | text, 64 characters |
+| `source_platform` | `shopee`, `tiktok_shop` or `manual` |
+| `product_url` | https on the Shopee, TikTok or 1688/Taobao/Tmall list, or "" |
+| `affiliate_link` | https on the Shopee or TikTok list, or "" |
+| `shop_name` | 120 characters |
+| `commission_rate` | 20 characters |
+| `price` | 60 characters |
+| `name` | 120 characters |
+| `features` | up to 8, 200 characters each, empty ones dropped |
+| `target_audience` | 200 characters |
+| `extra_notes` | 500 characters, line breaks kept |
+| `source_text` | 12000 characters, line breaks kept |
+| `reference_images` | up to 10 of `{file: "reference/<name>.<jpg/jpeg/png/webp/bmp>", sha256, from_url (CDN list), w, h ≤ 20000}` |
+| `source_keywords_zh` | up to 10, 100 characters each |
+| `footage_items` | up to 200 photos and clips (see below) |
+| `scripts` | up to 10 of `{text (3000), use}` |
+| `voice_id` | letters, digits, `.`, `_`, `-` (96) |
+| `speed` | 1.0–1.3 |
+| `template` | `ban-tin`, `toan-man-hinh` or `chi-chu` |
+| `background` | a library background id (64 hex) or null |
+| `background_focus` | `{x, y}`, 0–1 |
+| `music` | a plain absolute path to MP3/M4A/AAC/WAV/OGG/FLAC, or null |
+| `music_volume` | 0–1, default 0.15 |
+| `mastering_level` | `off`, `light`, `balanced` or `dynamic` (`strong` is read as `dynamic`) |
+| `clean_footage_mode` | `off`, `cover` or `crop` (used from #1110) |
+| `audio_options` | `{auto_ducking, clip_sfx_volume 0–0.3}` (used from #1113) |
+| `look_options` | `{panel_color "#0E7A3B", accent_color "#FFD400"}`, `#RRGGBB` (used from #1113) |
+| `cta_options` | `{enabled, text (80), position bottom/end}` (used from #1113) |
+| `renders` | up to 200 of `{run, created_at, variants ≤ 5, state, post_package}` |
+
+Text loses control characters (line breaks and tabs stay where noted) and surrounding whitespace, then is cut to its
+limit. Numbers are clamped and rounded to 3 decimals. An unknown value falls back to its default. Unknown fields are
+dropped, so a key, cookie or token sent by mistake is never stored. The only refusal is a link off the allowlist.
+
+**Footage items.** Each item is:
+
+- `id`: `f-` + 8 hex, from the path's FNV-1a so a file keeps its id.
+- `path`: a plain absolute Windows path, no `.` or `..` part.
+- `kind`: `photo` or `clip`.
+- `origin`: `local`, `discover`, `1688`, `taobao` or `queue`.
+- `page_url`: an allowlisted page, or "".
+- `use`.
+- `order`: renumbered from 0.
+- `sfx`: 0–0.3 or null.
+- `match`: `{status UNCHECKED/MATCH/WARNING/MISMATCH/ERROR/SKIPPED, reason_vi (300), confidence 0–1000, override,
+  checked_at, cache_key (64 hex)}`.
+
+Paths repeated without regard to case are dropped.
+
+**Links.** A link is read on its text, the same way on all three sides (Rust, Python, TypeScript):
+
+- `https://`, then a host of ASCII letters, digits, dots and hyphens, then `/`, `?`, `#` or the end;
+- so no user, password, port, percent-encoding or IP literal;
+- no whitespace, control character or backslash anywhere;
+- at most 2048 bytes.
+
+The owner's lists (`*.x` is a subdomain of `x`, never `x` itself):
+
+- Shopee: shopee.vn, *.shopee.vn, s.shopee.vn, shope.ee, shp.ee, vn.shp.ee, coll.shopee.vn, affiliate.shopee.vn,
+  shopee.com.vn.
+- TikTok: *.tiktok.com, vt.tiktok.com, vm.tiktok.com, shop.tiktok.com, seller-vn.tiktok.com, affiliate.tiktok.com,
+  affiliate-vn.tiktok.com.
+- Product sources: 1688.com, *.1688.com, taobao.com, *.taobao.com, tmall.com, *.tmall.com.
+- Media CDNs (for `from_url`): *.susercontent.com, cf.shopee.vn, *.tiktokcdn.com, *.tiktokcdn-us.com, *.tiktokcdn-eu.com,
+  *.ibyteimg.com, *.ttwstatic.com, *.alicdn.com, cloud.video.taobao.com.
+- Footage pages (for `page_url`): douyin, bilibili, kuaishou, xinpianchang, youtube (+ youtu.be) and skypixel, each with
+  its subdomains.
+
+### Writing
+
+- **Folder checks.** A project folder must be named `Ban hang - …`, sit directly in a folder named `DubFlow Output`, and
+  both must be plain folders (never a symlink or junction) that resolve to that place. `product.json` must be a regular
+  file of at most 2 MiB. It is written to `product.json.partial`, then replaced (retried while a reader holds it).
+- **Compare and swap.** A save names the revision it was based on. When the project has moved on, nothing is written
+  and the current project is returned (`saved: false`). A save that changes nothing but the bookkeeping keeps the
+  revision.
+- **One writer at a time.** Each read-compare-write holds `.product.lock`: created exclusively, removed after, and
+  taken over when older than 10 s (a stopped writer). The page's autosave, the host recording a render and an MCP
+  client never interleave.
+- **Render history is the host's own.** `renders` is written only by `record_render` (RUNNING when a run starts, its
+  final state when the engine exits) and by "Tạo dự án từ lần tạo này". What the page or a client sends for it is
+  ignored.
+
+### The page
+
+- A **Dự án sản phẩm** card heads the page: a list of the projects found below the saving folders (last changed
+  first), the save state, and "Mở thư mục".
+- **Chi tiết sản phẩm** adds Mã SKU, Nguồn, Link sản phẩm, Link affiliate, Tên shop and Hoa hồng.
+- A link off the allowlist is named under the fields and is not saved (the saved one stays).
+- **Creation.** Nothing is created until the page holds a name, SKU, link, description, photo/clip or non-empty
+  script. Then the project is made, and every change is saved 800 ms after the last edit. Hiding or closing the app
+  saves at once.
+- **Reopening.** The open project is remembered (`dubflow.product.openProject.v1`) and reopens when the app starts.
+- **Thêm mới** saves and closes the project and blanks the form; voice, template and music stay.
+- **Saved elsewhere.** When an MCP client saved in between, the page's own changes win field by field, the rest is
+  taken from the newer project and shown, and the page saves again. Coming back to the page shows a change made
+  elsewhere when nothing is waiting to be saved.
+- **Old runs.** A run made before projects lists and opens as before. Its results offer "Tạo dự án từ lần tạo này",
+  which writes `product.json` into its `Ban hang - …` folder from the run's request. A run inside a project offers
+  "Mở dự án của video này".
+
+### MCP
+
+Four tools: `list_product_projects`, `get_product_project`, `create_product_project` and `update_product_project`
+(base_revision, compare and swap). Total 71 tools.
+
+**Allowed folders.** A project is opened only in a DubFlow Output folder the server knows: the profile's results
+folder, Videos, or one passed as `root` or just created.
+
+**What a client may set** (`EDITABLE`): the product and link fields, features, audience, notes, source text, Chinese
+keywords, footage (path, origin, page, use), scripts, voice, speed, template, background, focus, music, volume and
+mastering level.
+
+**What a client never sets:**
+
+- reference photos, which come from the app's download or picker;
+- match checks and overrides: a file already in the project keeps its check, and a new one is UNCHECKED;
+- clean, audio, look and CTA options;
+- renders.
+
+Each later change adds its field to `EDITABLE` when the render uses it.
+
+## Owner's answers (2026-12-04)
+
+- **Q1.** One epic and eight leaf issues (#1108–#1115) on `agent/issue-<n>-product-first-*` branches. Each passes the
+  four CI lanes and merges in order. No release until the owner approves `docs/reports/upgrade-report-product-first.md`.
+- **Q2.** Reference photos are the images the page shows, downloaded from the CDN allowlist only: no cookies, magic
+  bytes checked, size capped.
+- **Q3.** For 1688/Taobao image search the user clicks the camera button and picks the photo. The app opens the
+  project's `reference\` folder, and drag-drop into the embedded page where WebView2 supports it reliably.
+- **Q4.** The match gate is required only for external clips (`discover`, `1688`, `taobao`, `queue`) when the project
+  has reference photos. Local files can be checked by hand.
+- **Q5.** Shopee/TikTok login by password or QR on the page first; Google/Facebook pop-ups later.
+- **Q6.** The domain lists above.
+
+Adjustments:
+
+1. Keyframes: 3 (20/50/80%) for a clip of 15 s or less, 5 (10/30/50/70/90%) above, or mid-shot frames when a scene
+   analysis exists.
+2. An explicit override "Tôi đã tự kiểm tra khớp mẫu, vẫn dựng".
+3. "Dán link Affiliate từ Clipboard", allowlist-checked, beside "Lưu sản phẩm vào dự án".
+4. Bản tin colours with a contrast check and an exact preview.
+5. Facebook Reels puts no affiliate link in the description, only in `pinned_comment.txt`. YouTube Shorts gets no
+   "link below" call to action.
+
+Standing rules for every Product-First change:
+
+- No hidden API calls, background scraping or automatic clicks on Shopee/TikTok. The page is read only when the user
+  presses a button.
+- Keys stay in Windows Credential Manager, never in `product.json` or MCP.
+- Every path is checked against symlinks and junctions.
+- The 71 MCP tools and every existing flow keep working.
+
+## Consequences
+
+- **Projects vs. plain runs.** A product's work survives restarts and is shared with MCP clients without either
+  overwriting the other. Renders started from the page now land in the project's folder under the results folder
+  (or Videos), no longer next to the first photo. Renders made without a project (MCP `create_product_video`, which
+  gains `product_project` in #1115) are unchanged.
+- **Schema changes.** `product.json` is a durable schema: a new field needs a schema_version bump or a default that
+  older readers drop safely. A file of a newer version is refused rather than rewritten.
+- **Three normalisers.** They must stay in step. The shared fixtures fail the Rust and Python tests when they differ,
+  and the TypeScript link check has its own copy of the cases.
+
+## Later changes
+
+(Each Product-First change adds its part here.)

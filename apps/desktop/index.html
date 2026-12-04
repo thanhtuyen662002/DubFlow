@@ -208,6 +208,16 @@
             </header>
             <div class="product-body product-studio">
               <div class="product-col">
+                <section id="product-project-bar" class="product-card product-project-bar" aria-labelledby="product-project-title">
+                  <div class="product-card-head">
+                    <h2 id="product-project-title">Dự án sản phẩm</h2>
+                    <button id="product-project-folder" class="btn" type="button" hidden title="Mở thư mục của dự án: product.json, ảnh mẫu, footage và các lần tạo">Mở thư mục</button>
+                  </div>
+                  <label class="product-project-pick">Dự án
+                    <select id="product-project-select" aria-describedby="product-project-state"><option value="">Sản phẩm mới (chưa lưu)</option></select>
+                  </label>
+                  <p id="product-project-state" class="hint product-project-state" role="status" aria-live="polite">Dự án được tạo và tự lưu khi bạn nhập tên, mã SKU, link, mô tả hoặc thêm ảnh/clip.</p>
+                </section>
                 <section class="product-card" aria-labelledby="product-media-title">
                   <div class="product-card-head">
                     <h2 id="product-media-title"><b>1</b> Ảnh và clip</h2>
@@ -249,6 +259,13 @@
                     <label class="wide">Điểm nổi bật (mỗi dòng một ý)<textarea id="product-features" rows="4"></textarea></label>
                     <label>Dành cho<input id="product-audience" type="text" maxlength="200" /></label>
                     <label>Thông tin thêm<input id="product-notes" type="text" maxlength="500" /></label>
+                    <label>Mã SKU<input id="product-sku" type="text" maxlength="64" autocomplete="off" /></label>
+                    <label>Nguồn<select id="product-platform"><option value="manual">Tự nhập</option><option value="shopee">Shopee</option><option value="tiktok_shop">TikTok Shop</option></select></label>
+                    <label class="wide">Link sản phẩm<input id="product-url" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://shopee.vn/… · TikTok Shop · 1688 · Taobao" /></label>
+                    <label class="wide">Link affiliate<input id="product-affiliate" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://s.shopee.vn/… hoặc link TikTok Shop của bạn" /></label>
+                    <label>Tên shop<input id="product-shop" type="text" maxlength="120" /></label>
+                    <label>Hoa hồng<input id="product-commission" type="text" maxlength="20" placeholder="Ví dụ 12%" /></label>
+                    <p id="product-link-state" class="hint wide product-link-state" role="status"></p>
                   </div>
                 </section>
                 <section class="product-card">

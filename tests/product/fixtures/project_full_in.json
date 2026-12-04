@@ -1,0 +1,55 @@
+{
+ "schema_version": 1,
+ "id": "sku-0a1b2c3d4e5f",
+ "revision": 7,
+ "created_at": 1764835200000,
+ "updated_at": 1764838800000,
+ "updated_by": "mcp",
+ "sku_id": "NC-5L-2026",
+ "source_platform": "shopee",
+ "product_url": "https://shopee.vn/Noi-chien-khong-dau-5L-i.123.456",
+ "affiliate_link": "https://s.shopee.vn/AbCdEf123",
+ "shop_name": "Gia Dụng Xanh",
+ "commission_rate": "12%",
+ "price": "1.290.000đ",
+ "name": "Nồi chiên không dầu 5L",
+ "features": ["Dung tích 5 lít cho cả nhà", "Lòng nồi chống dính, dễ rửa", "Hẹn giờ 60 phút"],
+ "target_audience": "Gia đình 3-5 người",
+ "extra_notes": "Bảo hành 12 tháng.\nTặng kèm giấy nến.",
+ "source_text": "Tên: Nồi chiên không dầu 5L\nGiá: 1.290.000đ\tCòn hàng",
+ "reference_images": [
+  {"file": "reference/main-01.jpg", "sha256": "ABCDEF0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789",
+   "from_url": "https://down-vn.img.susercontent.com/file/vn-11134207-abc", "w": 800, "h": 800},
+  {"file": "reference/side_02.webp", "sha256": "", "from_url": "", "w": 1080, "h": 1440}
+ ],
+ "source_keywords_zh": ["空气炸锅 5L", "无油炸锅"],
+ "footage_items": [
+  {"id": "f-1a2b3c4d", "path": "C:\\Users\\Shop\\Videos\\DubFlow Output\\Ban hang - Noi chien [NC5L2026]\\footage\\douyin-01.mp4",
+   "kind": "clip", "origin": "discover", "page_url": "https://www.douyin.com/video/7300000000000000000", "use": true, "order": 0, "sfx": 0.12,
+   "match": {"status": "MATCH", "reason_vi": "Cùng kiểu nồi, cùng màu đen", "confidence": 910, "override": false,
+             "checked_at": 1764838000000, "cache_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
+  {"path": "D:\\Hang\\noi-chien\\anh 1.PNG", "origin": "local", "use": false},
+  {"path": "C:\\Users\\Shop\\Videos\\1688\\intro.mov", "origin": "1688", "page_url": "https://detail.1688.com/offer/123.html",
+   "match": {"status": "MISMATCH", "reason_vi": "Nắp màu trắng, mẫu là màu đen", "confidence": 840, "override": true}}
+ ],
+ "scripts": [
+  {"text": "Nhà đông người mà nồi chiên bé tí?\nThử ngay nồi chiên 5 lít này.", "use": true},
+  {"text": "Chiên gà giòn rụm không cần một giọt dầu.", "use": false}
+ ],
+ "voice_id": "vieneu-ngoc-huyen",
+ "speed": 1.1,
+ "template": "toan-man-hinh",
+ "background": "FEDCBA9876543210fedcba9876543210FEDCBA9876543210fedcba9876543210",
+ "background_focus": {"x": 0.25, "y": 0.8},
+ "music": "D:\\Nhac\\vui-tuoi.mp3",
+ "music_volume": 0.2,
+ "mastering_level": "balanced",
+ "clean_footage_mode": "cover",
+ "audio_options": {"auto_ducking": true, "clip_sfx_volume": 0.15},
+ "look_options": {"panel_color": "#1a2b3c", "accent_color": "#ffcc00"},
+ "cta_options": {"enabled": true, "text": "Bấm giỏ hàng để mua", "position": "end"},
+ "renders": [
+  {"run": "run-0123456789ab", "created_at": 1764836000000, "variants": 2, "state": "COMPLETED", "post_package": "post_package/run-0123456789ab"},
+  {"run": "run-abcdef012345", "created_at": 1764837000000, "variants": 1, "state": "RUNNING", "post_package": ""}
+ ]
+}

@@ -1101,9 +1101,54 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       if (index >= 0) previewBackgrounds.splice(index, 1);
       return null as T;
     }
+    // ADR-0065: SKU projects kept in memory, saved by revision like product_project.rs.
+    case "product_project_create": {
+      const project = { ...(args.project as Record<string, unknown>) };
+      const sku = String(project.sku_id ?? "").replace(/[^A-Za-z0-9]/g, "").slice(0, 12) || (previewProjects.size + 1).toString(16).padStart(8, "0");
+      const dir = `D:\\Videos\\DubFlow Output\\Ban hang - ${String(project.name ?? "").trim() || "san pham"} [${sku}]`;
+      const now = Date.now();
+      const stored = { ...project, schema_version: 1, id: `sku-${sku.toLowerCase().padStart(12, "0").slice(0, 12)}`, revision: 1, created_at: now,
+        updated_at: now, updated_by: "app", renders: [] };
+      previewProjects.set(dir, stored);
+      return { dir, project: stored } as T;
+    }
+    case "product_project_read": {
+      const stored = previewProjects.get(String(args.dir));
+      if (!stored) throw new Error("Thư mục này chưa có dự án sản phẩm (product.json)");
+      return { dir: String(args.dir), project: stored } as T;
+    }
+    case "product_project_save": {
+      const dir = String(args.dir);
+      const stored = previewProjects.get(dir);
+      if (!stored) throw new Error("Thư mục này chưa có dự án sản phẩm (product.json)");
+      if (stored.revision !== args.baseRevision) return { saved: false, project: stored } as T;
+      const revision = Number(stored.revision) + 1;
+      previewProjects.set(dir, { ...(args.project as Record<string, unknown>), id: stored.id, created_at: stored.created_at, renders: stored.renders,
+        revision, updated_at: Date.now(), updated_by: "app" });
+      return { saved: true, revision } as T;
+    }
+    case "product_project_from_run": {
+      const run = String(args.runDir);
+      const dir = run.replace(/[\\/]run-[0-9a-f]+$/i, "");
+      const spec = previewSpec(run).spec;
+      const now = Date.now();
+      const stored = { schema_version: 1, id: "sku-00000000aaaa", revision: 1, created_at: now, updated_at: now, updated_by: "app", name: spec.name,
+        price: spec.price, scripts: spec.variants.map((text: string) => ({ text, use: true })), footage_items: spec.visuals.map((path: string) => ({ path, use: true, origin: "local" })),
+        voice_id: spec.voice_id, speed: spec.speed, template: spec.template, renders: [{ run: run.split(/[\\/]/).pop(), state: "COMPLETED" }] };
+      previewProjects.set(dir, stored);
+      return { dir, project: stored } as T;
+    }
+    case "product_projects": return [...previewProjects.entries()].sort((a, b) => Number(b[1].updated_at) - Number(a[1].updated_at)).map(([dir, project]) => ({
+      dir, id: project.id, name: project.name ?? "", sku_id: project.sku_id ?? "", source_platform: project.source_platform ?? "manual",
+      updated_at: project.updated_at, footage: Array.isArray(project.footage_items) ? project.footage_items.length : 0, references: 0,
+      renders: Array.isArray(project.renders) ? project.renders.length : 0,
+    })) as T;
     case "product_render": {
-      const request = args.request as { variants: string[]; reuseAudioFrom?: string; name: string };
-      const dir = `D:\\Videos\\DubFlow Output\\Ban hang - ${request.name || "san pham"}\\run-${productRuns.size.toString(16).padStart(12, "0")}`;
+      const request = args.request as { variants: string[]; reuseAudioFrom?: string; name: string; projectDir?: string };
+      const run = `run-${productRuns.size.toString(16).padStart(12, "0")}`;
+      const dir = request.projectDir ? `${request.projectDir}\\${run}` : `D:\\Videos\\DubFlow Output\\Ban hang - ${request.name || "san pham"}\\${run}`;
+      const project = request.projectDir ? previewProjects.get(request.projectDir) : undefined;
+      if (project) project.renders = [...(project.renders as unknown[]), { run, state: "RUNNING", variants: request.variants.length }];
       const before = request.reuseAudioFrom ? previewSpec(request.reuseAudioFrom) : null;
       const reused = !!before && before.spec.variants.includes(request.variants[0]);
       productRuns.set(dir, { started: Date.now(), cancelled: 0, count: request.variants.length, reused, name: request.name,
@@ -1266,6 +1311,8 @@ const previewKeys = new Map<string, string>();
 /** Several voice keys per service in the preview (#1042); the first is also the service's key above. */
 const previewVoiceKeys = new Map<string, string[]>();
 /** Product runs: one video every 3 s (1.5 s when the narration is reused), cancellable. */
+/** ADR-0065 SKU projects in the browser preview, by folder. */
+const previewProjects = new Map<string, Record<string, unknown>>();
 type PreviewProductRun = { started: number; cancelled: number; count: number; reused: boolean; name: string; durationMs: number; variants: string[] };
 const PREVIEW_PRODUCT_RUN = "D:\\Videos\\DubFlow Output\\Ban hang - Nồi chiên không dầu 5L\\run-0a1b2c3d4e5f";
 const productRuns = new Map<string, PreviewProductRun>([[PREVIEW_PRODUCT_RUN, {
@@ -1330,6 +1377,7 @@ function previewSpec(dir: string) {
 function previewProductRuns() {
   return [...productRuns.entries()].reverse().map(([dir, run]) => ({
     dir, name: run.name, template: "ban-tin", created: Math.floor((run.started || Date.now() - 86_400_000) / 1000), status: previewProductStatus(dir),
+    project: [...previewProjects.keys()].find((folder) => dir.startsWith(`${folder}\\`)) ?? null,
   }));
 }
 /** Earlier compilations in the output folders, and the ones started in the preview. */

@@ -4,7 +4,8 @@
  */
 const PAGES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ["nav-discover", ["search_sources", "list_footage_suffixes", "get_trends", "suggest_keywords", "discover_videos", "download_video"]],
-  ["nav-product", ["list_vietnamese_voices", "create_product_video", "get_product_video", "list_product_videos"]],
+  ["nav-product", ["list_vietnamese_voices", "create_product_video", "get_product_video", "list_product_videos", "list_product_projects",
+    "get_product_project", "create_product_project", "update_product_project"]],
   ["nav-queue", ["queue_dubbing_job", "get_dubbing_job", "list_dubbing_jobs", "list_dubbed_videos", "get_dubbed_video", "make_shorts",
     "make_landscape_16x9", "package_video", "get_video_job", "cancel_video_job", "suggest_post"]],
   ["nav-compilation", ["create_compilation", "get_compilation", "list_compilations"]],
