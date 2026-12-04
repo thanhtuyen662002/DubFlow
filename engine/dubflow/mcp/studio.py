@@ -25,6 +25,15 @@ VOICE_MANIFEST = Path("models") / "manifests" / "production-vieneu-v1.json"
 TEMPLATES = {"ban-tin": "Bản tin: ảnh/clip ở trên, bảng xanh ở dưới với tên, phụ đề và giá trên ô đỏ",
              "toan-man-hinh": "Toàn màn hình: ảnh/clip phủ kín khung dọc",
              "chi-chu": "Chỉ chữ: không ảnh, chữ trên nền màu hoặc ảnh nền"}
+# The page's choices (#1115), as product.rs checks them: product/project.py LEVELS and CLEAN_MODES, product.rs
+# MAX_CLIP_SOUND and CTA_MAX_CHARS.
+MASTERING_LEVELS = ("off", "light", "balanced", "dynamic")
+# "strong" (the name in the Product-First brief) is "dynamic" (Mạnh), as product.json reads it
+LEVEL_ALIASES = {"strong": "dynamic"}
+CLEAN_MODES = ("off", "cover", "crop")
+MAX_CLIP_SOUND = 0.3
+CTA_MAX_CHARS = 80
+CLIP_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
 
 
 def _tool(name: str, description: str, properties: dict[str, Any], required: list[str], *, read_only: bool = False) -> dict[str, Any]:
@@ -71,7 +80,8 @@ def project_schema() -> dict[str, Any]:
             "x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1}}},
         "music": {"type": "string", "description": "Absolute path of a music file (MP3, M4A, AAC, WAV, OGG, FLAC)"},
         "music_volume": {"type": "number", "minimum": 0, "maximum": 1},
-        "mastering_level": {"type": "string", "enum": list(sku.LEVELS), "description": "Tối ưu hậu kỳ tự động for the page's next render"},
+        "mastering_level": {"type": "string", "enum": [*sku.LEVELS, "strong"],
+                            "description": "Tối ưu hậu kỳ tự động for the page's next render; strong is dynamic (Mạnh)"},
     }
     assert set(properties) == set(sku.EDITABLE), "the schema lists exactly the editable fields"
     return {"type": "object", "additionalProperties": False, "properties": properties}
@@ -102,10 +112,38 @@ TOOLS = [
                           "ban-tin (an image at least 1.2× taller than wide fills the whole frame), the whole frame for chi-chu; "
                           "toan-man-hinh uses none"},
            "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output'; default the active profile's "
-                           "output_folder (Thư mục kết quả), else next to the first visual, or Videos"}},
+                           "output_folder (Thư mục kết quả), else next to the first visual, or Videos"},
+           # Product-First (#1115): each one left out keeps the render exactly as before.
+           "product_project": {"type": "string", "description": "A SKU project (project_dir from list_product_projects or "
+                               "create_product_project): the run is made in its folder and recorded in its renders, and its post "
+                               "package (export_product_post_package) is written when the run finishes. Photos and clips from "
+                               "Khám phá, 1688, Taobao or Hàng đợi must have passed verify_product_match (or been confirmed by the "
+                               "user in the app) when the project has reference photos. output_root is not used with it."},
+           "mastering_level": {"type": "string", "enum": [*MASTERING_LEVELS, *LEVEL_ALIASES], "description": "Tối ưu hậu kỳ tự động; default off; strong is dynamic (Mạnh). "
+                               "Anything but off is handed to the DubFlow app (it must be open), which adds the vision AI chosen in "
+                               "Bán hàng with the user's own key: the answer is a request id, and get_product_video with request "
+                               "gives its run. Not for chi-chu."},
+           "clean_footage_mode": {"type": "string", "enum": list(CLEAN_MODES), "description": "Làm sạch hình; default off. cover: "
+                                  "cover the source's text and logos on each clip; crop: crop a clean frame from each clip. Photos "
+                                  "are left as they are. Not for chi-chu."},
+           "auto_ducking": {"type": "boolean", "description": "Tự giảm nhạc khi có giọng đọc: lower the music under the voice "
+                            "(needs music); default false"},
+           "clip_sfx_volume": {"type": "number", "minimum": 0, "maximum": MAX_CLIP_SOUND, "description": "Tiếng gốc của clip: "
+                               "each clip's own sound under the voice, 0-0.3 (0-30 %); default 0 (silent). Photos have none."},
+           "cta_text": {"type": "string", "maxLength": CTA_MAX_CHARS, "description": "Nhãn CTA: a label at the bottom of the "
+                        "frame for the whole video, e.g. 'Link mua ở bình luận'; default none"},
+           "background_crop": {"type": "object", "additionalProperties": False, "required": ["x", "y"],
+                               "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1},
+                                              "y": {"type": "number", "minimum": 0, "maximum": 1}},
+                               "description": "The part of background kept when it is cropped to the frame (0-1 across and "
+                                              "down); default the centre"}},
           ["name", "scripts", "voice_id"]),
     _tool("get_product_video", "Progress and results of a product video run: state (RUNNING, COMPLETED, FAILED, CANCELLED), how many "
-          "videos are done, the message, and the finished MP4 files.", {"run": _RUN_ARG}, ["run"], read_only=True),
+          "videos are done, the message, and the finished MP4 files. Give run, or request (the id create_product_video returned when "
+          "it handed the render to the app): then request_state is WAITING_FOR_APP, IN_APP, STARTED (with the run), REJECTED or "
+          "FAILED.",
+          {"run": _RUN_ARG, "request": {"type": "string", "description": "An id create_product_video returned (mcp-…)"}}, [],
+          read_only=True),
     _tool("list_product_videos", "Product video runs (Bán hàng), newest first, with their state.",
           {"root": {"type": "string", "description": "A 'DubFlow Output' folder; default the one in the active profile's "
                     "output_folder and the user's Videos\\DubFlow Output"}}, [],
@@ -144,6 +182,27 @@ TOOLS = [
            "footage_ids": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string", "pattern": "^f-[0-9a-f]{8}$"},
                            "description": "Only these footage items (ids from get_product_project); default all"}},
           ["project_dir"]),
+    _tool("export_product_post_package", "Gói đăng bài of a finished run of a SKU project, in <project>\\post_package\\<run>\\: "
+          "titles A and B, a description and hashtags for TikTok, Facebook Reels and YouTube Shorts (tiktok.txt, "
+          "facebook_reels.txt, youtube_shorts.txt), and pinned_comment.txt with the SKU name, price and affiliate link exactly as "
+          "the project has them. A run's package is written when it finishes; this returns it, makes it again (remake), or "
+          "writes your own draft. Every package keeps the rules: no link outside the pinned comment (Facebook Reels' description "
+          "never has one), no call to 'the link below' on YouTube Shorts, no mention of an AI voice or a tool, no medical claim; "
+          "a draft that breaks one is refused with the reason.",
+          {"project_dir": {"type": "string", "description": "From list_product_projects or create_product_project"},
+           "run": {"type": "string", "description": "The run: run-<12 hex> (get_product_project's renders[].run) or its folder"},
+           "draft": {"type": "object", "additionalProperties": False, "required": ["tiktok", "facebook", "youtube"],
+                     "description": "Your own text instead of DubFlow's offline one; the pinned comment is always DubFlow's",
+                     "properties": {platform: {"type": "object", "additionalProperties": False,
+                                               "required": ["titles", "description", "hashtags"],
+                                               "properties": {"titles": {"type": "array", "minItems": 2, "maxItems": 2,
+                                                                         "items": {"type": "string"}},
+                                                              "description": {"type": "string"},
+                                                              "hashtags": {"type": "array", "maxItems": 8, "items": {"type": "string"}}}}
+                                    for platform in ("tiktok", "facebook", "youtube")}},
+           "remake": {"type": "boolean", "description": "Make DubFlow's offline package again (replacing the one there); default "
+                      "false: the package already written is returned as it is"}},
+          ["project_dir", "run"]),
 ]
 
 
@@ -217,8 +276,69 @@ def _spawn(argv: list[str], work: Path, cwd: Path, env: dict[str, str] | None = 
         stderr.close()
 
 
+def _options(args: dict[str, Any], template: str, visuals: list[str], music: str | None) -> dict[str, Any]:
+    """The Product-First options (#1115) as the spec keys product.rs writes; each one left out (or off) adds nothing."""
+    level = args.get("mastering_level", "off")
+    level = LEVEL_ALIASES.get(level, level) if isinstance(level, str) else level
+    if level not in MASTERING_LEVELS:
+        raise DocuError("mastering_level phải là " + ", ".join(MASTERING_LEVELS))
+    clean = args.get("clean_footage_mode", "off")
+    if clean not in CLEAN_MODES:
+        raise DocuError("clean_footage_mode phải là " + ", ".join(CLEAN_MODES))
+    ducking = args.get("auto_ducking", False)
+    if not isinstance(ducking, bool):
+        raise DocuError("auto_ducking phải là true hoặc false")
+    volume = args.get("clip_sfx_volume", 0)
+    if isinstance(volume, bool) or not isinstance(volume, (int, float)) or not 0 <= volume <= MAX_CLIP_SOUND:
+        raise DocuError("Âm lượng tiếng clip không hợp lệ (0–30%)")
+    cta = args.get("cta_text")
+    if cta is not None:
+        if not isinstance(cta, str) or any(ord(ch) < 32 or ord(ch) == 127 for ch in cta):
+            raise DocuError("Nhãn CTA không hợp lệ")
+        cta = " ".join(cta.split())
+        if len(cta) > CTA_MAX_CHARS:
+            raise DocuError(f"Nhãn CTA tối đa {CTA_MAX_CHARS} ký tự")
+    crop = args.get("background_crop")
+    focus = {"x": 0.5, "y": 0.5}
+    if crop is not None:
+        if not isinstance(crop, dict) or set(crop) != {"x", "y"} or not all(
+                isinstance(crop[key], (int, float)) and not isinstance(crop[key], bool) and 0 <= crop[key] <= 1 for key in ("x", "y")):
+            raise DocuError("background_crop phải là {x, y} trong 0–1")
+        focus = {"x": float(crop["x"]), "y": float(crop["y"])}
+    found: dict[str, Any] = {"focus": focus}
+    if level != "off" and template != "chi-chu":
+        found["mastering"] = level
+    if clean != "off" and template != "chi-chu":
+        found["clean_footage"] = {"mode": clean, "cover_style": None, "photos": []}
+    # product.rs::audio_options: one level per visual (photos are silent), ducking only with music
+    levels = [round(float(volume), 3) if Path(path).suffix.lower() in CLIP_EXTENSIONS else 0.0 for path in visuals]
+    heard = template != "chi-chu" and any(levels)
+    ducked = ducking and music is not None
+    if ducked or heard:
+        found["audio"] = {"ducking": ducked, "clip_volumes": levels if heard else []}
+    if cta:
+        found["cta"] = {"text": cta, "position": "bottom"}
+    return found
+
+
+def _app_request(request: dict[str, Any], data_root: Path, now: Any, token: Any) -> dict[str, Any]:
+    """A render with Tối ưu hậu kỳ handed to the running app (the app adds the AI chosen in Bán hàng and its key)."""
+    import secrets
+    when = now()
+    job_id = f"mcp-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(when))}-{(token or (lambda: secrets.token_hex(4)))()}"
+    write_json(data_root / "control" / "inbox" / f"{job_id}.json",
+               {"schema_version": 1, "kind": "product_render", "id": job_id,
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)), "request": request})
+    return {"request": job_id, "state": "WAITING_FOR_APP", "videos_planned": len(request["variants"]), "template": request["template"],
+            "next": "get_product_video with request: this id. DubFlow must be open; it starts the render within seconds with the AI "
+                    "chosen in Bán hàng (the key stays in the app), then request_state is STARTED with the run."}
+
+
 def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any, base_default: Path,
-                         spawn: Any = _spawn) -> dict[str, Any]:
+                         spawn: Any = _spawn, allowed: list[Path] | None = None, data_root: Path | None = None,
+                         now: Any = time.time, token: Any = None) -> dict[str, Any]:
+    """``allowed`` are the DubFlow Output folders a ``product_project`` may be in; ``data_root`` holds the app's inbox
+    (a render with Tối ưu hậu kỳ)."""
     from engine.dubflow.product.job import ProductError, load_spec
 
     name = " ".join(str(args.get("name") or "").split())[:120]
@@ -238,20 +358,56 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
         raise DocuError("Giọng không có trong danh mục; xem list_vietnamese_voices")
     music = _absolute_file(args["music"], "Nhạc nền") if args.get("music") else None
     background = _absolute_file(args["background"], "Ảnh nền") if args.get("background") else None
-    if args.get("output_root"):
+    options = _options(args, template, visuals, music)
+    project_dir = None
+    if args.get("product_project"):
+        from engine.dubflow.product import project as sku
+        project_dir = sku.project_dir(args["product_project"], allowed or [])
+        # the SKU match gate (product_match.rs::gate); only the user confirms in the app
+        stopped = sku.blocked(sku.read_project(project_dir), visuals)
+        if stopped:
+            names = ", ".join(item["name"] for item in stopped[:3]) + (f" và {len(stopped) - 3} mục khác" if len(stopped) > 3 else "")
+            raise DocuError(f"{len(stopped)} ảnh/clip lấy từ nguồn ngoài chưa được xác nhận khớp mẫu SKU ({names}). Hãy chạy "
+                            "verify_product_match, bỏ clip không khớp khỏi visuals, hoặc nhờ người dùng xác nhận trong app.")
+    price = " ".join(str(args.get("price") or "").split())[:60]
+    features = [" ".join(str(item).split()) for item in (args.get("features") or [])]
+    if "mastering" in options:
+        if data_root is None:
+            raise DocuError("Không tìm thấy hộp thư của DubFlow")
+        # product.rs ProductRequest; the app adds cpuOnly and the vision AI chosen in Bán hàng
+        request: dict[str, Any] = {
+            "name": name, "price": price, "voiceId": voice_id, "variants": [text.strip() for text in scripts], "visuals": visuals,
+            "music": music, "musicVolume": float(args.get("music_volume", 0.15)), "background": background, "template": template,
+            "features": features, "focus": options["focus"], "speed": float(args.get("speed") or 1.0),
+            "outputRoot": None if project_dir else args.get("output_root") or None, "mastering": options["mastering"],
+        }
+        if project_dir is not None:
+            request["projectDir"] = str(project_dir)
+        if "clean_footage" in options:
+            request["cleanFootage"] = {"mode": options["clean_footage"]["mode"], "photos": []}
+        if "audio" in options:
+            request["audio"] = {"ducking": options["audio"]["ducking"], "clipVolumes": options["audio"]["clip_volumes"]}
+        if "cta" in options:
+            request["cta"] = options["cta"]
+        return _app_request(request, data_root, now, token)
+    if args.get("output_root") and project_dir is None:
         base = Path(str(args["output_root"]))
         if not base.is_absolute() or not base.is_dir():
             raise DocuError("output_root phải là thư mục có thật (đường dẫn đầy đủ)")
     else:
         base = Path(visuals[0]).parent if visuals else base_default
     seed = f"{time.time_ns()}:{os.getpid()}:{name}"
-    run = base / "DubFlow Output" / f"{PRODUCT_PREFIX}{_folder_title(name)}" / f"run-{hashlib.sha256(seed.encode()).hexdigest()[:12]}"
+    run_name = f"run-{hashlib.sha256(seed.encode()).hexdigest()[:12]}"
+    # A project's runs sit in the project's folder (ADR-0065)
+    run = project_dir / run_name if project_dir is not None else base / "DubFlow Output" / f"{PRODUCT_PREFIX}{_folder_title(name)}" / run_name
     work = run / ".dubflow-work"
-    spec = {"schema_version": 1, "name": name, "price": " ".join(str(args.get("price") or "").split())[:60], "voice_id": voice_id,
+    spec = {"schema_version": 1, "name": name, "price": price, "voice_id": voice_id,
             "variants": [text.strip() for text in scripts], "visuals": visuals, "music": music,
             "music_volume": float(args.get("music_volume", 0.15)), "background": background, "template": template,
-            "speed": float(args.get("speed") or 1.0), "features": [" ".join(str(item).split()) for item in (args.get("features") or [])],
-            "focus": {"x": 0.5, "y": 0.5}, "reuse_audio_from": None}
+            "speed": float(args.get("speed") or 1.0), "features": features, "focus": options["focus"], "reuse_audio_from": None}
+    for key in ("clean_footage", "audio", "cta"):
+        if key in options:
+            spec[key] = options[key]
     work.mkdir(parents=True, exist_ok=False)
     spec_path = work / "spec.json"
     write_json(spec_path, spec)
@@ -266,8 +422,38 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
     spawn([str(_python(install.app_root)), "-B", "-m", "engine.dubflow.product", "--spec", str(spec_path), "--output-dir", str(run),
            "--app-root", str(install.app_root), "--model-root", str(install.model_root), "--ffmpeg", str(install.ffmpeg),
            "--ffprobe", str(install.ffprobe)], work, install.app_root)
-    return {"run": str(run), "videos_planned": len(scripts), "template": template,
+    made = {"run": str(run), "videos_planned": len(scripts), "template": template,
             "next": "get_product_video until state is COMPLETED (about a minute or more per video)"}
+    if project_dir is not None:
+        from engine.dubflow.product import project as sku
+        sku.record_render(project_dir, run.name, len(scripts), "RUNNING", "mcp")
+        made["project_dir"] = str(project_dir)
+        made["next"] += "; its post package is then in export_product_post_package"
+    return made
+
+
+def product_render_request(data_root: Path, value: Any) -> dict[str, Any]:
+    """A render handed to the app (create_product_video with mastering_level): its state, and its run once started."""
+    job_id = str(value or "")
+    if not _REQUEST_ID.fullmatch(job_id):
+        raise DocuError("request phải là mã mcp-… mà create_product_video trả về")
+    inbox = data_root / "control" / "inbox"
+    if (inbox / f"{job_id}.json").is_file():
+        return {"request": job_id, "request_state": "WAITING_FOR_APP", "message": "Chờ DubFlow nhận yêu cầu: hãy mở ứng dụng DubFlow"}
+    if (inbox / "rejected" / f"{job_id}.json").is_file():
+        try:
+            reason = (inbox / "rejected" / f"{job_id}.json.reason.txt").read_text(encoding="utf-8").strip()[:400]
+        except OSError:
+            reason = ""
+        return {"request": job_id, "request_state": "REJECTED", "message": reason or "Ứng dụng không nhận yêu cầu này"}
+    if not (inbox / "accepted" / f"{job_id}.json").is_file():
+        raise DocuError("Không có yêu cầu tạo video này")
+    answer = _small_json(inbox / "results" / f"{job_id}.json") or {}
+    state = answer.get("state") if answer.get("state") in ("STARTED", "REJECTED", "FAILED") else "IN_APP"
+    found = {"request": job_id, "request_state": state, "message": str(answer.get("message") or "DubFlow đang nhận yêu cầu")[:400]}
+    if state == "STARTED" and isinstance(answer.get("run"), str):
+        found.update(product_video(answer["run"]))
+    return found
 
 
 def product_video(run_value: Any) -> dict[str, Any]:
@@ -301,7 +487,7 @@ def record_run(data_root: Path):
 
 
 PROJECT_TOOLS = frozenset({"list_product_projects", "get_product_project", "create_product_project", "update_product_project",
-                           "verify_product_match"})
+                           "verify_product_match", "export_product_post_package"})
 _FOOTAGE_ID = re.compile(r"f-[0-9a-f]{8}")
 _REQUEST_ID = re.compile(r"mcp-[0-9a-z-]{8,64}")  # dubbing.ID: the ids the inbox accepts
 
@@ -369,6 +555,34 @@ def verify_product_match(folder: Path, project: dict[str, Any], ids: Any, *, dat
                     "with the AI chosen in Bán hàng, then match_check shows the progress and footage_items[].match the results."}
 
 
+def export_post_package(folder: Path, args: dict[str, Any]) -> dict[str, Any]:
+    """Gói đăng bài (#1114) of one of the project's runs: the one written, DubFlow's offline one again (remake), or the
+    client's draft held to the same rules."""
+    from engine.dubflow.product import post
+    run = args.get("run")
+    if not isinstance(run, str) or not run.strip():
+        raise DocuError("Cần run: run-<12 ký tự> của dự án")
+    name = run.strip()
+    if "\\" in name or "/" in name:
+        path = Path(name)
+        if not path.is_absolute() or path.resolve().parent != folder:
+            raise DocuError("run phải là thư mục run-… nằm trong dự án này")
+        name = path.name
+    draft, remake = args.get("draft"), args.get("remake", False)
+    if not isinstance(remake, bool):
+        raise DocuError("remake phải là true hoặc false")
+    if draft is not None and remake:
+        raise DocuError("Chọn draft hoặc remake, không dùng cả hai")
+    try:
+        package = post.export(folder, name, draft=draft, keep=draft is None and not remake, by="mcp")
+    except post.PostError as error:
+        raise DocuError(f"{error.code}: {error.message}") from None
+    target = folder / post.PACKAGE_DIR / name
+    files = [*(post.FILES[platform] for platform in post.PLATFORMS), post.PINNED, post.MANIFEST]
+    return {"project_dir": str(folder), "run": name, "folder": str(target), "files": [str(target / file) for file in files],
+            "package": package}
+
+
 def product_projects(name: str, args: dict[str, Any], *, roots: list[Path], allowed: list[Path], base: Path,
                      remember: Any, data_root: Path | None = None) -> Any:
     """The SKU project tools (ADR-0065). ``roots`` are the folders to list, ``allowed`` the DubFlow Output folders a
@@ -393,8 +607,10 @@ def product_projects(name: str, args: dict[str, Any], *, roots: list[Path], allo
         if data_root is None:
             raise DocuError("Không tìm thấy hộp thư của DubFlow")
         return verify_product_match(folder, sku.read_project(folder), args.get("footage_ids"), data_root=data_root)
+    if name == "export_product_post_package":
+        return export_post_package(folder, args)
     return sku.update_in(folder, args.get("changes"), args.get("base_revision"), "mcp")
 
 
-__all__ = ["PROJECT_TOOLS", "TOOLS", "create_product_video", "list_product_videos", "product_projects", "product_video", "project_schema",
-           "record_run", "voices"]
+__all__ = ["PROJECT_TOOLS", "TOOLS", "create_product_video", "export_post_package", "list_product_videos", "product_projects",
+           "product_render_request", "product_video", "project_schema", "record_run", "voices"]

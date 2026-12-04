@@ -1,0 +1,282 @@
+"""MCP Product-First (#1115): export_product_post_package and create_product_video's new options."""
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest import mock
+
+from engine.dubflow.docu import mcp_tools
+from engine.dubflow.docu.project import DocuError
+from engine.dubflow.mcp import studio
+from engine.dubflow.mcp.activity import label
+from engine.dubflow.mcp.server import TOOLS, Server, serve
+from engine.dubflow.product import post, project as sku
+
+VOICES = {"voices": [{"voice_id": "vi-a", "name": "A", "gender": "Nam", "accent": "Bắc", "style": "tự nhiên", "description": "x", "approved": True}]}
+LINK = "https://s.shopee.vn/AbC123"
+FAKE_KEY = "sk-ant-FAKE-KEY-0123456789"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.app = self.root / "versions" / "9.9.9" / "app"
+        (self.app / "models" / "manifests").mkdir(parents=True)
+        (self.app / "models" / "manifests" / "production-vieneu-v1.json").write_text(json.dumps(VOICES), encoding="utf-8")
+        self.data = self.root / "data"
+        self.install = mcp_tools.Install(self.app, self.root / "ffmpeg.exe", self.root / "ffprobe.exe", self.data / "models")
+        self.media = self.root / "media"
+        self.media.mkdir()
+        for name in ("a.png", "b.mp4", "c.mov"):
+            (self.media / name).write_bytes(b"x")
+        self.results = self.root / "Ket qua"
+        (self.results / "DubFlow Output").mkdir(parents=True)
+        self.output = mcp_tools.output_root(str(self.results / "DubFlow Output"))
+        self.spawned = []
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def make(self, **overrides):
+        args = {"name": "Nồi chiên", "price": "299.000đ", "scripts": ["Nồi chiên rất tốt. Mua ngay!"],
+                "visuals": [str(self.media / "a.png"), str(self.media / "b.mp4"), str(self.media / "c.mov")], "voice_id": "vi-a",
+                "output_root": str(self.results)}
+        args.update(overrides)
+        return studio.create_product_video(args, self.install, record_run=lambda kind, run: None, base_default=self.root,
+                                           spawn=lambda argv, work, cwd: self.spawned.append(argv), allowed=[self.output],
+                                           data_root=self.data, now=lambda: 1_764_900_000, token=lambda: "abcd1234")
+
+    def spec(self, made):
+        return json.loads((Path(made["run"]) / ".dubflow-work" / "spec.json").read_text(encoding="utf-8"))
+
+    def project(self, **fields):
+        folder, _ = sku.create_in(self.results, {"name": "Nồi chiên", "price": "299.000đ", "affiliate_link": LINK, **fields}, "mcp")
+        return folder
+
+
+class CreateOptionsTests(Base):
+    def test_without_the_new_options_the_spec_is_the_old_one(self):
+        spec = self.spec(self.make())
+        self.assertEqual(list(spec), ["schema_version", "name", "price", "voice_id", "variants", "visuals", "music", "music_volume",
+                                      "background", "template", "speed", "features", "focus", "reuse_audio_from"])
+        self.assertEqual(spec["focus"], {"x": 0.5, "y": 0.5})
+        same = self.spec(self.make(mastering_level="off", clean_footage_mode="off", auto_ducking=False, clip_sfx_volume=0))
+        self.assertEqual(list(same), list(spec))
+
+    def test_each_option_is_the_spec_key_the_page_sends(self):
+        music = self.media / "nhac.mp3"
+        music.write_bytes(b"x")
+        spec = self.spec(self.make(clean_footage_mode="cover", auto_ducking=True, clip_sfx_volume=0.25, cta_text="  Link mua   ở bình luận ",
+                                   background_crop={"x": 0.2, "y": 0.8}, music=str(music)))
+        self.assertEqual(spec["clean_footage"], {"mode": "cover", "cover_style": None, "photos": []})
+        self.assertEqual(spec["audio"], {"ducking": True, "clip_volumes": [0.0, 0.25, 0.25]})  # the photo is silent
+        self.assertEqual(spec["cta"], {"text": "Link mua ở bình luận", "position": "bottom"})
+        self.assertEqual(spec["focus"], {"x": 0.2, "y": 0.8})
+        self.assertNotIn("mastering", spec)
+        # ducking needs music; chi-chu has no footage to clean or hear
+        self.assertNotIn("audio", self.spec(self.make(auto_ducking=True)))
+        text_only = self.spec(self.make(template="chi-chu", visuals=[], clean_footage_mode="crop", clip_sfx_volume=0.3))
+        self.assertNotIn("clean_footage", text_only)
+        self.assertNotIn("audio", text_only)
+
+    def test_bad_options_start_nothing(self):
+        for overrides in ({"mastering_level": "max"}, {"clean_footage_mode": "blur"}, {"auto_ducking": "yes"}, {"clip_sfx_volume": 0.31},
+                          {"clip_sfx_volume": True}, {"cta_text": "x" * 81}, {"cta_text": "a\u0007b"}, {"background_crop": {"x": 2, "y": 0}},
+                          {"background_crop": {"x": 0.5}}):
+            with self.subTest(overrides), self.assertRaises(DocuError):
+                self.make(**overrides)
+        self.assertEqual(self.spawned, [])
+
+    def test_mastering_goes_through_the_app_inbox_and_never_carries_a_key(self):
+        with mock.patch.dict(os.environ, {"DUBFLOW_AI_KEY": FAKE_KEY}):
+            made = self.make(mastering_level="balanced", cta_text="Link mua ở bình luận", clip_sfx_volume=0.1)
+        self.assertEqual(self.spawned, [], "the app starts it")
+        self.assertEqual((made["request"], made["state"]), ("mcp-20251205-020000-abcd1234", "WAITING_FOR_APP"))
+        written = (self.data / "control" / "inbox" / f"{made['request']}.json").read_text(encoding="utf-8")
+        self.assertNotIn(FAKE_KEY, written)
+        request = json.loads(written)
+        self.assertEqual((request["kind"], request["request"]["mastering"]), ("product_render", "balanced"))
+        self.assertEqual(request["request"]["audio"], {"ducking": False, "clipVolumes": [0.0, 0.1, 0.1]})
+        self.assertEqual(request["request"]["cta"], {"text": "Link mua ở bình luận", "position": "bottom"})
+        for never in ("cpuOnly", "visionAi", "matchConfirmed", "reuseAudioFrom", "look"):
+            self.assertNotIn(never, request["request"])
+        # the inbox.rs keys
+        rust = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src-tauri" / "src" / "inbox.rs").read_text(encoding="utf-8")
+        import re
+        keys = re.search(r"const RENDER_KEYS: \[&str; \d+\] = \[(.*?)\];", rust, re.S).group(1)
+        for key in request["request"]:
+            self.assertIn(f'"{key}"', keys)
+        # chi-chu never asks for mastering
+        self.assertIn("run", self.make(mastering_level="dynamic", template="chi-chu", visuals=[]))
+        # "strong" (the brief's name) is Mạnh, as product.json reads it
+        strong = self.make(mastering_level="strong")
+        written = json.loads((self.data / "control" / "inbox" / f"{strong['request']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["request"]["mastering"], "dynamic")
+
+    def test_the_request_is_followed_to_its_run(self):
+        made = self.make(mastering_level="light")
+        inbox = self.data / "control" / "inbox"
+        state = lambda: studio.product_render_request(self.data, made["request"])  # noqa: E731
+        self.assertEqual(state()["request_state"], "WAITING_FOR_APP")
+        (inbox / "accepted").mkdir()
+        os.replace(inbox / f"{made['request']}.json", inbox / "accepted" / f"{made['request']}.json")
+        self.assertEqual(state()["request_state"], "IN_APP")
+        run = self.make()["run"]
+        (inbox / "results").mkdir()
+        (inbox / "results" / f"{made['request']}.json").write_text(json.dumps({"state": "STARTED", "message": "x", "run": run}), encoding="utf-8")
+        found = state()
+        self.assertEqual((found["request_state"], found["run"], found["state"]), ("STARTED", str(Path(run).resolve()), "RUNNING"))
+        with self.assertRaises(DocuError):
+            studio.product_render_request(self.data, "../x")
+
+
+class ProjectRenderTests(Base):
+    def test_a_project_render_is_made_in_the_project_and_recorded(self):
+        folder = self.project()
+        made = self.make(product_project=str(folder))
+        run = Path(made["run"])
+        self.assertEqual((run.parent, Path(made["project_dir"])), (folder.resolve(), folder.resolve()))
+        renders = sku.read_project(folder)["renders"]
+        self.assertEqual([(item["run"], item["state"], item["variants"]) for item in renders], [(run.name, "RUNNING", 1)])
+        self.assertEqual(sku.read_project(folder)["updated_by"], "mcp")
+        with self.assertRaises(DocuError):
+            self.make(product_project=str(self.results))  # not a project
+
+    def test_the_gate_stops_unconfirmed_outside_footage_only(self):
+        # product_match.rs::blocked on Windows paths (product.json keeps only those), so it runs on every lane
+        project = sku.normalize({"name": "Nồi", "reference_images": [{"file": "reference/a.jpg", "w": 1, "h": 1}], "footage_items": [
+            {"path": "C:\\Hang\\Douyin.mp4", "origin": "discover"},
+            {"path": "C:\\Hang\\1688.mp4", "origin": "1688", "match": {"status": "MISMATCH", "override": True}},
+            {"path": "C:\\Hang\\taobao.mp4", "origin": "taobao", "match": {"status": "WARNING"}},
+            {"path": "C:\\Hang\\queue.mp4", "origin": "queue", "match": {"status": "MISMATCH"}},
+            {"path": "C:\\Hang\\mine.mp4", "origin": "local"}]})
+        # a client's match and override are host fields, so set them as the app would have
+        for item, (status, override) in zip(project["footage_items"], [("UNCHECKED", False), ("MISMATCH", True), ("WARNING", False),
+                                                                      ("MISMATCH", False), ("UNCHECKED", False)]):
+            item["match"].update(status=status, override=override)
+        visuals = ["c:\\hang\\douyin.mp4", "C:\\Hang\\1688.mp4", "C:\\Hang\\taobao.mp4", "C:\\Hang\\queue.mp4", "C:\\Hang\\mine.mp4"]
+        self.assertEqual([item["name"] for item in sku.blocked(project, visuals)], ["Douyin.mp4", "queue.mp4"])
+        self.assertEqual(sku.blocked(project, visuals[2:3]), [], "only the visuals sent count")
+        self.assertEqual(sku.blocked({**project, "reference_images": []}, visuals), [], "no reference photos, no gate")
+
+    @unittest.skipUnless(os.name == "nt", "product.json keeps Windows paths only; the gate above runs on every lane")
+    def test_outside_footage_must_have_passed_the_match_check(self):
+        clip = str(self.media / "b.mp4")
+        folder = self.project(footage_items=[{"path": clip, "origin": "discover"}])
+        current = sku.read_project(folder)
+        current["reference_images"] = [{"file": "reference/a.jpg", "sha256": "", "from_url": "", "w": 1, "h": 1}]
+        sku._write(folder, current)
+        with self.assertRaises(DocuError) as caught:
+            self.make(product_project=str(folder))
+        self.assertIn("b.mp4", str(caught.exception))
+        self.assertIn("verify_product_match", str(caught.exception))
+        self.assertEqual(self.spawned, [])
+        self.make(product_project=str(folder), visuals=[str(self.media / "a.png")])  # local photos pass
+        current = sku.read_project(folder)
+        current["footage_items"][0]["match"]["status"] = "WARNING"
+        sku._write(folder, current)
+        self.make(product_project=str(folder))
+
+
+class ExportTests(Base):
+    def server(self):
+        return Server(mcp_tools.Install(self.root, Path("ffmpeg"), Path("ffprobe"), self.data / "models"),
+                      roots=lambda: [self.results / "DubFlow Output"], activity=False)
+
+    def rpc(self, *calls):
+        lines = [{"jsonrpc": "2.0", "id": index + 1, "method": "tools/call", "params": {"name": name, "arguments": args}}
+                 for index, (name, args) in enumerate(calls)]
+        out = io.StringIO()
+        serve(self.server(), io.StringIO("\n".join(json.dumps(line) for line in lines) + "\n"), out)
+        results = [json.loads(line)["result"] for line in out.getvalue().splitlines()]
+        return [(result["isError"], json.loads(result["content"][0]["text"]) if not result["isError"] else result["content"][0]["text"])
+                for result in results]
+
+    def finished(self, folder, run="run-0123456789ab"):
+        work = folder / run / ".dubflow-work"
+        work.mkdir(parents=True)
+        (work / "status.json").write_text(json.dumps({"state": "COMPLETED", "videos": [{"index": 1, "ok": True}]}), encoding="utf-8")
+        return folder / run
+
+    def test_the_tool_is_listed_and_labelled(self):
+        tools = {tool["name"]: tool for tool in TOOLS}
+        tool = tools["export_product_post_package"]
+        self.assertFalse(tool["annotations"]["readOnlyHint"])
+        self.assertEqual(tool["inputSchema"]["required"], ["project_dir", "run"])
+        self.assertIn("pinned_comment.txt", tool["description"])
+        self.assertEqual(label("export_product_post_package", {"project_dir": "C:\\x\\Ban hang - Nồi [NC5L]"}),
+                         "Xuất gói đăng bài của dự án sản phẩm Nồi [NC5L]")
+        self.assertEqual(label("create_product_video", {"name": "Nồi", "scripts": ["a"], "product_project": "C:\\x\\Ban hang - Nồi [NC5L]",
+                                                        "mastering_level": "light"}),
+                         "Tạo video bán hàng “Nồi” (1 kịch bản) trong dự án Nồi [NC5L] (hậu kỳ, qua app)")
+        properties = tools["create_product_video"]["inputSchema"]["properties"]
+        for name in ("product_project", "mastering_level", "clean_footage_mode", "auto_ducking", "clip_sfx_volume", "cta_text", "background_crop"):
+            self.assertIn(name, properties)
+        self.assertEqual(tools["create_product_video"]["inputSchema"]["required"], ["name", "scripts", "voice_id"], "the old ones")
+        self.assertEqual(properties["mastering_level"]["enum"], [*sku.LEVELS, "strong"])
+        self.assertEqual(properties["clean_footage_mode"]["enum"], list(sku.CLEAN_MODES))
+        self.assertEqual(properties["clip_sfx_volume"]["maximum"], 0.3)
+        self.assertEqual(properties["cta_text"]["maxLength"], 80)
+
+    def test_export_returns_remakes_and_takes_a_draft(self):
+        folder = self.project()
+        run = self.finished(folder)
+        draft = {platform: {"titles": ["Một", "Hai"], "description": "Mô tả hay.", "hashtags": ["#noichien"]} for platform in post.PLATFORMS}
+        bad = {**draft, "youtube": {"titles": ["Một", "Hai"], "description": "Bấm link xanh dưới bình luận", "hashtags": []}}
+        (ok, made), (ok2, again), (ok3, mine), (ok4, kept), (ok5, refused), (ok6, by_path) = self.rpc(
+            ("export_product_post_package", {"project_dir": str(folder), "run": run.name}),
+            ("export_product_post_package", {"project_dir": str(folder), "run": run.name, "remake": True}),
+            ("export_product_post_package", {"project_dir": str(folder), "run": run.name, "draft": draft}),
+            ("export_product_post_package", {"project_dir": str(folder), "run": run.name}),
+            ("export_product_post_package", {"project_dir": str(folder), "run": run.name, "draft": bad}),
+            ("export_product_post_package", {"project_dir": str(folder), "run": str(run)}))
+        self.assertFalse(ok or ok2 or ok3 or ok4 or ok6, (made, again, mine, kept, by_path))
+        self.assertEqual(made["package"]["source"], "offline")
+        self.assertTrue(made["folder"].endswith(f"post_package{os.sep}{run.name}"))
+        self.assertEqual([Path(file).name for file in made["files"]],
+                         ["tiktok.txt", "facebook_reels.txt", "youtube_shorts.txt", "pinned_comment.txt", "post_package.json"])
+        self.assertTrue(all(Path(file).is_file() for file in made["files"]))
+        self.assertIn(f"Link mua: {LINK}", made["package"]["pinned_comment"])
+        self.assertEqual((mine["package"]["source"], kept["package"]["source"]), ("ai", "ai"), "kept until remade")
+        self.assertTrue(ok5)
+        self.assertIn("SHORTS_CTA", refused)
+        self.assertEqual(by_path["run"], run.name)
+        self.assertEqual(sku.read_project(folder)["renders"][0]["post_package"], f"post_package/{run.name}")
+
+    def test_refusals(self):
+        folder = self.project()
+        other = self.project(name="Bình")
+        self.finished(other)
+        unfinished = folder / "run-aaaaaaaaaaaa" / ".dubflow-work"
+        unfinished.mkdir(parents=True)
+        results = self.rpc(
+            ("export_product_post_package", {"project_dir": str(folder), "run": "run-aaaaaaaaaaaa"}),
+            ("export_product_post_package", {"project_dir": str(folder), "run": "run-1"}),
+            ("export_product_post_package", {"project_dir": str(folder), "run": str(other / "run-0123456789ab")}),
+            ("export_product_post_package", {"project_dir": str(folder), "run": "run-0123456789ab", "remake": True,
+                                             "draft": {"tiktok": {}, "facebook": {}, "youtube": {}}}),
+            ("export_product_post_package", {"project_dir": str(self.results), "run": "run-0123456789ab"}))
+        self.assertTrue(all(error for error, _ in results), results)
+        self.assertIn("RUN_NOT_FINISHED", results[0][1])
+        self.assertIn("BAD_RUN", results[1][1])
+        self.assertIn("nằm trong dự án này", results[2][1])
+
+    def test_no_key_ever_reaches_a_package_or_the_project(self):
+        folder = self.project()
+        self.finished(folder)
+        with mock.patch.dict(os.environ, {"DUBFLOW_AI_KEY": FAKE_KEY}):
+            (error, made), = self.rpc(("export_product_post_package", {"project_dir": str(folder), "run": "run-0123456789ab"}))
+        self.assertFalse(error, made)
+        for path in [*(folder / "post_package").rglob("*"), folder / "product.json"]:
+            if path.is_file():
+                self.assertNotIn(FAKE_KEY, path.read_text(encoding="utf-8"), path)
+        self.assertNotIn(FAKE_KEY, json.dumps(made))
+
+
+if __name__ == "__main__":
+    unittest.main()

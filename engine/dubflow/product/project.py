@@ -514,6 +514,33 @@ def save_in(folder: Path, value: Any, base_revision: int, by: str = "mcp") -> di
         return _commit(folder, current, keep_host_fields(normalize(value), current), by)
 
 
+def record_render(folder: Path, run: str, variants: int, state: str, by: str = "app") -> dict[str, Any]:
+    """``product_project.rs::record_render``: adds or updates one render in the history (the newest
+    :data:`MAX_RENDERS` are kept); its post package is kept."""
+    with _Lock(folder):
+        current = read_project(folder)
+        project = json.loads(json.dumps(current))
+        known = next((render for render in project["renders"] if render["run"] == run), None)
+        if known is not None:
+            known.update({"state": state, "variants": variants})
+        else:
+            project["renders"].append({"run": run, "created_at": _now_ms(), "variants": variants, "state": state, "post_package": ""})
+            project["renders"] = project["renders"][-MAX_RENDERS:]
+        return _commit(folder, current, normalize(project), by)
+
+
+def blocked(project: dict[str, Any], visuals: list[str]) -> list[dict[str, str]]:
+    """``product_match.rs::blocked``: with reference photos, the outside footage among ``visuals`` that is neither MATCH
+    nor WARNING and not confirmed by the user (``{id, name}``)."""
+    from .match import EXTERNAL_ORIGINS
+    if not project["reference_images"]:
+        return []
+    wanted = {_trim(path).lower() for path in visuals}
+    return [{"id": item["id"], "name": ntpath.basename(item["path"])} for item in project["footage_items"]
+            if _trim(item["path"]).lower() in wanted and item["origin"] in EXTERNAL_ORIGINS
+            and not item["match"]["override"] and item["match"]["status"] not in ("MATCH", "WARNING")]
+
+
 def record_package(folder: Path, run: str, package: str, by: str = "app") -> dict[str, Any]:
     """A run's post package (``post.py``, #1114) in the render history. A run not in it yet is added as COMPLETED (the
     host's ``record_render`` then sets its state and keeps the package)."""

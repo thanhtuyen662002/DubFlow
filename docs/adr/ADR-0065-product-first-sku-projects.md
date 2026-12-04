@@ -577,3 +577,79 @@ A project without an affiliate link still gets its package. Its pinned comment h
 file left there is removed before writing, never written through. The run must be the project's plain `run-<12 hex>`
 folder. On demand it must have finished with at least one video (`RUN_NOT_FINISHED`). The engine records the package
 under the project lock.
+
+### #1115 — MCP: renders into a project, mastering through the app, post package
+
+**`create_product_video`** keeps every argument it had and gains seven optional ones. Each one left out (or off)
+renders exactly as before:
+
+| Argument | Rule |
+| --- | --- |
+| `product_project` | a `project_dir` from `list_product_projects` / `create_product_project`, opened only in an allowed DubFlow Output folder like the other project tools |
+| `mastering_level` | `off` (default), `light`, `balanced` or `dynamic`; `strong` (the brief's name) is read as `dynamic`, as `product.json` does; nothing for `chi-chu` |
+| `clean_footage_mode` | `off` (default), `cover` or `crop`; photos are not covered (`photos: []`); nothing for `chi-chu` |
+| `auto_ducking` | boolean, default false; used only with `music` |
+| `clip_sfx_volume` | 0–0.3, default 0; one level for every clip, photos stay silent |
+| `cta_text` | at most 80 characters after spaces are collapsed, no control character; shown at the bottom (`bottom`) |
+| `background_crop` | `{x, y}`, each 0–1; the centre when absent (before #1115 it was always the centre) |
+
+**Into a project.** With `product_project`:
+
+- The run is made in the project's folder; `output_root` is not used.
+- It is recorded in `renders` as RUNNING by `mcp` when it starts. When the engine exits, `__main__._record_render`
+  writes its final state (`project.py::record_render`, the same rules as the host's). The engine writes the post
+  package (#1114) before the final status.
+- **The match gate applies.** `project.py::blocked` mirrors `product_match::gate`: when the project has reference
+  photos, a visual whose footage item came from `discover`, `1688`, `taobao` or `queue` must be MATCH or WARNING, or
+  carry the user's override. Otherwise the call is refused before anything is written. The refusal names up to three
+  such items and points to `verify_product_match`. A client can never confirm; only the user can, in the app.
+
+**Mastering goes through the app.** The mastering planner may send keyframes to the user's vision AI, and the key
+never leaves the app. So a level other than off renders nothing in the MCP process:
+
+1. MCP writes an inbox request of kind `product_render`. It holds the page's request in the host's camelCase keys,
+   limited to `inbox.rs::RENDER_KEYS` (18 keys: name, price, voiceId, variants, visuals, music, musicVolume,
+   background, template, features, focus, speed, outputRoot, mastering, projectDir, cleanFootage, audio, cta). It
+   returns `{request, state: WAITING_FOR_APP}`.
+2. `inbox.rs::parse_render` accepts only those keys, at the top level only `schema_version`, `kind`, `id`,
+   `created_at` and `request`, and a mastering of `light`, `balanced` or `dynamic`. So `cpuOnly`, `visionAi`,
+   `matchConfirmed`, `look` and `reuseAudioFrom` can never come from a client.
+3. The open app's inbox loop (`main.ts` → `productStudio.agentRender`) adds the app's own choices:
+   - CPU only;
+   - the Bán hàng page's AI provider;
+   - for `cleanFootage`, the profile's cover style (Che).
+
+   It then calls `product_render`, which checks the request exactly as it checks the page's, the match gate included.
+4. The app answers STARTED with the run, or REJECTED with the host's message. On STARTED it shows "Agent đã gửi yêu
+   cầu tạo video bán hàng. DubFlow đang tạo video bán hàng có tối ưu hậu kỳ (AI xem cảnh: <AI>)." and the run joins
+   the page's list.
+5. `get_product_video(request: <id>)` reports `request_state`: WAITING_FOR_APP, IN_APP, STARTED (merged with the run's
+   progress), REJECTED or FAILED.
+
+Without the app, `clean_footage_mode: cover` uses DubFlow's default cover style (edge stretch).
+
+**`export_product_post_package(project_dir, run, draft?, remake?)`.**
+
+- `run` is `run-<12 hex>`, or its absolute folder inside that project. Anything else is refused.
+- **Plain call.** Without `draft` or `remake`, it returns the package written when the run finished. When there is
+  none, it writes the offline one.
+- **`remake`** writes DubFlow's offline package again.
+- **`draft`** writes the client's own text, held to every rule of #1114. A refusal comes back as `CODE: reason`.
+  - Shape: `{tiktok, facebook, youtube}`, each `{titles[2], description, hashtags ≤ 8}`.
+  - The pinned comment is always DubFlow's, made from `product.json`.
+- `draft` and `remake` together are refused.
+- The run must have finished with at least one video.
+- **Answer:** `{project_dir, run, folder, files (the five files), package}`. The project records it with
+  `updated_by: "mcp"`.
+
+**Activity labels.**
+
+- "Xuất gói đăng bài của dự án sản phẩm <folder>".
+- `create_product_video` adds " trong dự án <folder>" and " (hậu kỳ, qua app)".
+
+**Count.** 73 tools:
+
+- 67 before Product-First;
+- four project tools (#1108);
+- `verify_product_match` (#1109);
+- `export_product_post_package`.

@@ -94,6 +94,22 @@ export function parseMatchRequests(value: unknown): MatchRequest[] {
     }));
 }
 
+/** An agent's product render with Tối ưu hậu kỳ (#1115, MCP create_product_video through the inbox): the page's request
+ * as `product.rs` reads it, without the app's own choices (inbox.rs::RENDER_KEYS). */
+export type RenderRequest = { id: string; request: Record<string, unknown> };
+
+/** The request keys an agent may send (inbox.rs::RENDER_KEYS). */
+export const RENDER_KEYS: readonly string[] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background",
+  "template", "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta"];
+
+/** take_inbox's product render requests (inbox.rs already checked them), checked again. */
+export function parseRenderRequests(value: unknown): RenderRequest[] {
+  return list(value).map(record).filter((item) => item.kind === "product_render" && /^mcp-[0-9a-z-]{8,64}$/.test(text(item.id))
+    && !!item.request && typeof item.request === "object" && !Array.isArray(item.request)
+    && Object.keys(item.request as object).every((key) => RENDER_KEYS.includes(key)))
+    .map((item) => ({ id: text(item.id), request: item.request as Record<string, unknown> }));
+}
+
 /** "2/5 ảnh và clip" while a check runs. */
 export function progressText(progress: MatchProgress): string {
   return progress.state === "RUNNING" && progress.total ? `${progress.message} (${progress.done}/${progress.total})` : progress.message;

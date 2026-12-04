@@ -54,3 +54,14 @@ Points 1, 3 and 5 above describe the first version. They have since changed:
 - **Chỉnh sửa › Mẫu** re-renders a product video with another template, text, background, script, voice or speed into a new run beside the old one. It reuses the narration when the script, voice and speed are unchanged.
 - **MCP** (`create_product_video`, #996): an agent writes the scripts itself and starts a run without the AI step or mastering.
 - **SKU projects** (ADR-0065, #1108): the page keeps one product in `product.json` in its own `Ban hang - <name> [<sku>]` folder (SKU, links, scripts, photos and clips, voice, music, mastering) and saves as the user works. A render started from it is made in that folder. MCP reads and changes the same file (`list_product_projects`, `get_product_project`, `create_product_project`, `update_product_project`).
+- **Product-First** (ADR-0065, #1109–#1115). Each of these is off by default and leaves the render as before:
+  - reference photos and an AI match check that gates outside footage ("Kiểm định khớp mẫu");
+  - Làm sạch hình (cover or crop the source's text);
+  - Nguồn sản phẩm (Shopee / TikTok Shop / 1688 / Taobao pages read only on the user's press);
+  - Âm thanh (ducking, clip sound);
+  - Bản tin colours with a contrast check;
+  - a CTA label;
+  - a post package per run (TikTok, Facebook Reels, YouTube Shorts, pinned comment with the affiliate link).
+- **MCP after #1115.** `create_product_video` takes the same options, and `product_project` to render into a SKU
+  project. A mastering level other than off now goes through the open app, which adds the vision AI and its key.
+  `export_product_post_package` returns or remakes a run's package.
