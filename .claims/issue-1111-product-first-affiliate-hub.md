@@ -2,7 +2,7 @@ DUBFLOW_PR_V1
 Issue: #1111
 Lease-Owner: Claude/issue-1111-product-first-affiliate-hub
 Lease-Heartbeat: 2026-12-05T08:00:00Z
-Tested-Base-SHA: 26cc9166755ca8406982a2942c4df9aaeb7d98c4
+Tested-Base-SHA: 0ba7cfc9dd610f9bc37b79555bcde2fb68e48973
 Conflict-Domains: desktop-product, desktop-embedded-views, product-engine, adr
 Expected-Paths:
 - .claims/issue-1111-product-first-affiliate-hub.md
