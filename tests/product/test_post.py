@@ -45,7 +45,7 @@ class SharedTests(unittest.TestCase):
         source = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src" / "features" / "seo" / "platforms.ts").read_text(encoding="utf-8")
         import re
         for platform in post.PLATFORMS:
-            block = re.search(platform + r": \{\s*name: [^\n]*\n\s*[^\n]*titleMax: (\d+), descriptionMax: (\d+), hashtagMin: (\d+), hashtagMax: (\d+)", source)
+            block = re.search(platform + r": \{\s*name: [^\n]*?titleMax: (\d+), descriptionMax: (\d+), hashtagMin: (\d+), hashtagMax: (\d+)", source)
             self.assertIsNotNone(block, platform)
             self.assertEqual(post.RULES[platform], tuple(int(value) for value in block.groups()), platform)
         view = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src" / "features" / "product" / "post.ts").read_text(encoding="utf-8")
