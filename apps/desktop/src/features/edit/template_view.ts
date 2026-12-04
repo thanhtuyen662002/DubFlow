@@ -18,6 +18,7 @@ import {
 import {
   CTA_DEFAULT_TEXT, CTA_MAX_CHARS, CTA_POSITIONS, ctaRequest, DEFAULT_ACCENT, DEFAULT_PANEL, isCtaPosition, lookNotes, lookOf, rerenderOptions,
 } from "../product/sound_look.ts";
+import { showSubtitleControls, subtitleControlsHtml, wireSubtitleControls } from "../product/subtitles.ts";
 import { isLevel } from "../mastering/model.ts";
 import { parseVoiceCatalog, voiceOptionGroups } from "../voices/model.ts";
 import { formatClock, outputDuration, retargetEdit, serializeProject, type Edit, type Media } from "./model.ts";
@@ -103,6 +104,7 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
         <input id="tpl-cta-text" type="text" maxlength="${CTA_MAX_CHARS}" placeholder="${CTA_DEFAULT_TEXT}" aria-label="Chữ của nhãn CTA" hidden />
         <select id="tpl-cta-position" aria-label="Vị trí nhãn CTA" hidden>${CTA_POSITIONS.map((item) => `<option value="${item.id}">${item.label}</option>`).join("")}</select>
       </div>
+      <div id="tpl-subtitles" class="edit-field product-subtitles">${subtitleControlsHtml("tpl-subtitle")}</div>
       <label class="edit-field">Kịch bản <span id="tpl-words" class="edit-note"></span><textarea id="tpl-script" rows="6" maxlength="3000"></textarea></label>
       <div class="tpl-pair">
         <label class="edit-field">Giọng đọc<select id="tpl-voice"></select></label>
@@ -183,6 +185,7 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
         timeMs: time, totalMs: total,
         look: spec.template === "ban-tin" && spec.look ? lookOf(spec.look.panel, spec.look.accent) : null,
         cta: spec.cta ? ctaRequest({ enabled: true, ...spec.cta }) ?? null : null,
+        subtitles: spec.subtitles, script: spec.script,
       };
     },
     background: () => {
@@ -333,6 +336,7 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
       if (document.activeElement !== text) text.value = form.cta.text;
       position.value = form.cta.position;
     }
+    showSubtitleControls("tpl-subtitle", form.subtitles, form.template, form.look?.panel ?? DEFAULT_PANEL, root);
   }
 
   function renderFoot(): void {
@@ -628,6 +632,14 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
   };
   for (const name of ["cta", "cta-position"]) field(name).addEventListener("change", ctaChanged);
   field("cta-text").addEventListener("input", ctaChanged);
+  // Hiệu ứng phụ đề (#1141): another style, colour, place or size keeps the voice
+  wireSubtitleControls("tpl-subtitle", (next) => {
+    if (!form) return;
+    form.subtitles = next;
+    renderLook();
+    renderFoot();
+    card.update();
+  }, root);
   field("apply").addEventListener("click", () => void apply());
   field("cancel").addEventListener("click", () => void cancel());
   field("reset").addEventListener("click", () => {

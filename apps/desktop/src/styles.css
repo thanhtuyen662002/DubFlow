@@ -961,6 +961,29 @@ button.job.selected { background: var(--select); }
 .product-colors input[type="color"] { width: 36px; height: 26px; padding: 0 2px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--canvas); cursor: pointer; }
 .product-cta input[type="text"] { flex: 1 1 200px; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); }
 .product-cta select { max-width: 100%; height: 34px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); }
+/* "Hiệu ứng phụ đề" (#1141): the five styles, the colours, the place and the size, on Bán hàng and the Mẫu card. */
+.product-subtitles { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; color: var(--text-2); font-size: 12.5px; }
+.product-subtitles > .hint, .product-subtitles > .product-check { margin: 0; }
+.product-subtitles .hint:empty { display: none; }
+.product-subtitle-styles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; }
+.product-subtitle-styles button { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; padding: 8px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.product-subtitle-styles button:hover { border-color: var(--accent); }
+.product-subtitle-styles button[aria-checked="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); background: oklch(0.66 0.15 var(--accent-h) / .10); }
+.product-subtitle-styles button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.product-subtitle-styles b { font-size: 12.5px; }
+.product-subtitle-styles .hint { margin: 0; font-size: 11.5px; line-height: 1.35; }
+.product-subtitle-sample { display: block; width: 100%; padding: 4px 0; border-radius: 6px; background: oklch(0.22 0.02 250); color: #fff; font: 700 13px/1.2 Arial, sans-serif; text-align: center; text-shadow: 0 1px 2px #000; }
+.product-subtitle-sample i { display: inline-block; padding: 0 2px; border-radius: 4px; font-style: normal; }
+.product-subtitle-sample[data-sample="karaoke_pop"] i:nth-child(2) { color: #ffd400; transform: scale(1.12); }
+.product-subtitle-sample[data-sample="word_box"] i:nth-child(2) { background: #ffd400; color: #111; text-shadow: none; }
+.product-subtitle-sample[data-sample="pop_chunk"] { font-size: 14px; }
+.product-subtitle-sample[data-sample="pop_chunk"] i:nth-child(3), .product-subtitle-sample[data-sample="slide_fade"] i:nth-child(3) { color: #ffd400; }
+.product-subtitle-sample[data-sample="slide_fade"] { font-size: 12px; }
+.product-subtitle-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.product-subtitle-row label { display: flex; align-items: center; gap: 6px; }
+.product-subtitle-row input[type="color"] { width: 36px; height: 26px; padding: 0 2px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--canvas); cursor: pointer; }
+.product-subtitle-row select, .tpl-fields .product-subtitle-row select { width: auto; max-width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); }
+.product-subtitle-row select:disabled { opacity: .55; }
 .product-range { display: flex; align-items: center; gap: 8px; font-weight: 400; }
 .product-range output { min-width: 3ch; color: var(--text); font-variant-numeric: tabular-nums; }
 .product-scripts { display: grid; gap: 12px; margin: 10px 0 0; padding: 0; list-style: none; }
@@ -1045,7 +1068,7 @@ button.job.selected { background: var(--select); }
 .product-preview:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .product-stage { position: absolute; top: 0; left: 0; width: 1080px; height: 1920px; transform-origin: 0 0; }
 .pv-layer, .pv-fill, .pv-bg, .pv-media { position: absolute; inset: 0; }
-.pv-layer, .pv-text, .pv-card { pointer-events: none; }
+.pv-layer, .pv-text, .pv-card, .pv-kline, .pv-kinetic, .pv-kw, .pv-kbox { pointer-events: none; }
 .pv-bg, .pv-media { overflow: hidden; }
 .pv-media { background: oklch(0.30 0.02 250); pointer-events: none; }
 .pv-bg img, .pv-media img { display: block; width: 100%; height: 100%; object-fit: cover; }
@@ -1055,6 +1078,20 @@ button.job.selected { background: var(--select); }
 .pv-card { position: absolute; inset: 0; animation: pv-slide var(--slide-ms, 300ms) ease-out both; }
 .pv-card-box { position: absolute; }
 @keyframes pv-slide { from { opacity: 0; transform: translateX(var(--slide, 60px)); } }
+/* The dynamic subtitle styles (#1141), at the engine's ASS sizes and times (subtitles.py). */
+.pv-kline { position: absolute; left: 100px; width: 880px; text-align: center; white-space: nowrap; transform: translateY(-50%); }
+.pv-kinetic { position: absolute; inset: 0; }
+.pv-kw { position: absolute; white-space: nowrap; transform: translate(-50%, -50%); }
+.pv-kw.on { animation: pv-pop 130ms ease-out both; }
+.pv-kbox { position: absolute; transform-origin: 0 50%; animation: pv-box 90ms linear both; }
+.pv-k-word_box .pv-kw.on { animation: none; }
+.pv-k-pop_chunk { animation: pv-bounce 160ms linear both; }
+.pv-k-slide_fade { animation: pv-rise 200ms ease-out both; }
+@keyframes pv-pop { 0% { transform: translate(-50%, -50%) scale(1); } 46% { transform: translate(-50%, -50%) scale(var(--pop, 1.12)); } 100% { transform: translate(-50%, -50%) scale(1); } }
+@keyframes pv-box { from { transform: translateX(var(--dx, 0px)) scaleX(var(--sx, 1)); } }
+@keyframes pv-bounce { 0% { transform: translateY(-50%) scale(.85); } 56% { transform: translateY(-50%) scale(1.08); } 100% { transform: translateY(-50%) scale(1); } }
+@keyframes pv-rise { 0% { opacity: 0; transform: translateY(calc(-50% + 22px)); } 45% { opacity: 1; } 100% { opacity: 1; transform: translateY(-50%); } }
+@media (prefers-reduced-motion: reduce) { .pv-kw.on, .pv-kbox, .pv-k-pop_chunk, .pv-k-slide_fade { animation: none; } }
 .product-progress { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--text-3); font-size: 11.5px; font-variant-numeric: tabular-nums; }
 .product-progress-track { position: relative; flex: 1; height: 4px; overflow: hidden; border-radius: 2px; background: var(--raised); }
 .product-progress-fill, #product-progress-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); }

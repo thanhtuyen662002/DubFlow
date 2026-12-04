@@ -1,5 +1,6 @@
 import { formatFeatures, parseFeatures, SPEEDS, type Focus, type MediaItem } from "./model.ts";
 import { DEFAULT_ACCENT, DEFAULT_PANEL, hexColour, isCtaPosition, type CtaPosition } from "./sound_look.ts";
+import { normalizeSubtitleOptions, type SubtitleOptions } from "./subtitles.ts";
 
 /**
  * Bán hàng SKU projects (ADR-0065): what the page holds for one product, kept in `product.json` in the project's folder
@@ -71,6 +72,8 @@ export type PageState = {
   /** #1113: "Tự giảm nhạc khi có giọng đọc", "Tiếng gốc của clip" (0–30 %), Bản tin's colours and the CTA label. */
   ducking: boolean; clipSound: number; panelColor: string; accentColor: string;
   cta: { enabled: boolean; text: string; position: CtaPosition };
+  /** "Hiệu ứng phụ đề" (#1141), `subtitle_options` as stored. */
+  subtitles: SubtitleOptions;
 };
 
 const BOOKKEEPING = new Set(["schema_version", "id", "revision", "created_at", "updated_at", "updated_by", "renders"]);
@@ -146,6 +149,7 @@ export function pageToProject(base: ProjectDoc | null, page: PageState, origins:
       audio_options: { auto_ducking: page.ducking, clip_sfx_volume: Math.round(page.clipSound) / 100 },
       look_options: { panel_color: page.panelColor, accent_color: page.accentColor },
       cta_options: { enabled: page.cta.enabled, text: page.cta.text, position: page.cta.position },
+      subtitle_options: normalizeSubtitleOptions(page.subtitles),
     },
   };
 }
@@ -178,6 +182,7 @@ export function projectToPage(doc: Record<string, unknown>): PageState {
     clipSound: Math.round(Math.min(0.3, Math.max(0, number(audio.clip_sfx_volume, 0))) * 100),
     panelColor: hexColour(look.panel_color) ?? DEFAULT_PANEL, accentColor: hexColour(look.accent_color) ?? DEFAULT_ACCENT,
     cta: { enabled: cta.enabled === true, text: text(cta.text), position: isCtaPosition(cta.position) ? cta.position : "bottom" },
+    subtitles: normalizeSubtitleOptions(doc.subtitle_options),
   };
 }
 

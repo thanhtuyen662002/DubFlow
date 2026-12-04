@@ -56,6 +56,10 @@ const ORIGINS: [&str; 5] = ["local", "discover", "1688", "taobao", "queue"];
 const MATCH_STATES: [&str; 6] = ["UNCHECKED", "MATCH", "WARNING", "MISMATCH", "ERROR", "SKIPPED"];
 const RENDER_STATES: [&str; 5] = ["RUNNING", "COMPLETED", "FAILED", "CANCELLED", "UNKNOWN"];
 const CTA_POSITIONS: [&str; 2] = ["bottom", "end"];
+/// "Hiệu ứng phụ đề" (#1141), `engine/dubflow/product/subtitles.py`.
+pub(crate) const SUBTITLE_STYLES: [&str; 5] = ["classic", "karaoke_pop", "word_box", "pop_chunk", "slide_fade"];
+pub(crate) const SUBTITLE_POSITIONS: [&str; 4] = ["auto", "lower", "center", "upper"];
+pub(crate) const SUBTITLE_SCALE: (f64, f64) = (0.85, 1.3);
 const IMAGE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "bmp"];
 const CLIP_EXTENSIONS: [&str; 6] = ["mp4", "mov", "mkv", "webm", "avi", "m4v"];
 const MUSIC_EXTENSIONS: [&str; 6] = ["mp3", "m4a", "aac", "wav", "ogg", "flac"];
@@ -127,6 +131,22 @@ fn hex(value: &Value, length: usize) -> Option<String> {
 fn colour(value: &Value, fallback: &str) -> String {
     value.as_str().filter(|text| text.len() == 7 && text.starts_with('#') && text[1..].bytes().all(|byte| byte.is_ascii_hexdigit()))
         .map_or_else(|| fallback.to_owned(), str::to_ascii_uppercase)
+}
+
+/// `subtitle_options` as stored (`subtitles.py::normalize`, `subtitles.ts::normalizeSubtitleOptions`): every key present;
+/// an unknown style or position, a colour that is not `#RRGGBB` or a scale that is not a number falls back to the default;
+/// the scale is clamped to 0.85–1.3 and rounded to 2 decimals.
+pub(crate) fn subtitle_options(value: &Value) -> Value {
+    let scale = value["font_scale"].as_f64().filter(|number| number.is_finite())
+        .map_or(1.0, |number| (number.clamp(SUBTITLE_SCALE.0, SUBTITLE_SCALE.1) * 100.0).round() / 100.0);
+    json!({
+        "style": choice(&value["style"], &SUBTITLE_STYLES, "classic"),
+        "text_color": colour(&value["text_color"], "#FFFFFF"),
+        "highlight_color": colour(&value["highlight_color"], "#FFD400"),
+        "position": choice(&value["position"], &SUBTITLE_POSITIONS, "auto"),
+        "font_scale": scale,
+        "emphasize_keywords": value["emphasize_keywords"].as_bool().unwrap_or(true),
+    })
 }
 
 fn link(value: &Value, patterns: &[&str], what: &str) -> Result<String, String> {
@@ -247,6 +267,7 @@ pub(crate) fn normalize(value: &Value) -> Result<Value, String> {
         "look_options": {"panel_color": colour(&look["panel_color"], "#0E7A3B"), "accent_color": colour(&look["accent_color"], "#FFD400")},
         "cta_options": {"enabled": cta["enabled"].as_bool().unwrap_or(false), "text": clean_text(&cta["text"], 80, false),
                         "position": choice(&cta["position"], &CTA_POSITIONS, "bottom")},
+        "subtitle_options": subtitle_options(&value["subtitle_options"]),
         "renders": list(&value["renders"], MAX_RENDERS, render),
     }))
 }
@@ -573,6 +594,18 @@ mod tests {
     fn the_shared_fixtures_normalize_the_same_as_python() {
         assert_eq!(normalize(&fixture("full_in")).unwrap(), fixture("full_out"));
         assert_eq!(normalize(&fixture("messy_in")).unwrap(), fixture("messy_out"));
+    }
+
+    #[test]
+    fn subtitle_options_normalize_the_same_as_python() {
+        let cases: Value = serde_json::from_str(include_str!("../../../../tests/product/fixtures/subtitle_options.json")).unwrap();
+        let cases = cases["cases"].as_array().unwrap();
+        assert!(cases.len() >= 10);
+        for case in cases {
+            assert_eq!(subtitle_options(&case["in"]), case["out"], "{}", case["in"]);
+        }
+        // a project from before #1141 reads with the classic captions
+        assert_eq!(normalize(&json!({"name": "Nồi"})).unwrap()["subtitle_options"]["style"], "classic");
     }
 
     #[test]

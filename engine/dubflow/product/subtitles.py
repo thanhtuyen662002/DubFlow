@@ -232,26 +232,24 @@ class Marks:
     their mark from it."""
 
     def __init__(self, text: str) -> None:
+        text = unicodedata.normalize("NFC", text)
         spans = set(_mark_spans(text))
         self.chars: list[tuple[str, bool]] = []
         inside, at = False, 0
-        text_nfc = text
-        while at < len(text_nfc):
+        while at < len(text):
             if at in spans:
                 inside = not inside
                 at += len(MARK)
                 continue
-            ch = text_nfc[at]
-            if not ch.isspace():
-                for part in unicodedata.normalize("NFC", ch):
-                    self.chars.append((part, inside))
+            if not text[at].isspace():
+                self.chars.append((text[at], inside))
             at += 1
         self.at = 0
 
     def take(self, word: str) -> bool:
         """Whether ``word`` (the next spoken word) was marked; moves past it."""
         hit = False
-        for ch in word:
+        for ch in "".join(unicodedata.normalize("NFC", word).split()):
             look = self.at
             while look < len(self.chars) and self.chars[look][0] != ch and look - self.at < 12:
                 look += 1
@@ -349,6 +347,7 @@ def _number_word_syllables(core: str) -> float:
                 count += number_syllables(grouped)
             else:
                 whole, _, fraction = run.replace(",", ".").partition(".")
+                fraction = fraction.replace(".", "")
                 count += number_syllables(whole) + (1 + number_syllables(fraction) if fraction else 0)
             at = end
             continue
@@ -478,7 +477,7 @@ def spoken_words(text: str, spoken: Sequence[tuple[str, int]], voiced: Sequence[
     out = []
     for (sentence, _), (start, end) in zip(spoken, spans):
         words = sentence_words(sentence)
-        out.append([Word(word, begin, finish, marks.take(unicodedata.normalize("NFC", word).replace(" ", "")))
+        out.append([Word(word, begin, finish, marks.take(word))
                     for word, (begin, finish) in zip(words, time_words(words, start, end))])
     return out
 
@@ -661,6 +660,11 @@ def _classic_track(options: Options, captions: Sequence[script.Caption], text: s
         place = layout.CHI_CHU["caption"]
     else:
         place = layout.ban_tin_places(look, outlined)["caption"]
+        panel = look.panel if look is not None else int(layout.PANEL_COLOR, 16)
+        if not place.style.outline and layout.contrast(options.text_color, panel) < layout.MIN_CONTRAST:
+            # a text colour close to the panel's takes the outlined caption, the outline black or white against it
+            outlined_place = layout.BAN_TIN_OUTLINED["caption"]
+            place = replace(outlined_place, style=replace(outlined_place.style, outline_colour=layout.ink(options.text_color)))
     style = replace(place.style, colour=options.text_color, size=_half_up(place.style.size * options.font_scale))
     place = replace(place, style=style)
     marks = Marks(text)
@@ -675,8 +679,9 @@ def _classic_track(options: Options, captions: Sequence[script.Caption], text: s
 
 
 def _style(name: str, size: int, colour: int, outline: int, shadow: int, *, box: bool = False) -> str:
-    return layout.Style(name, size, colour, back_alpha=SHADOW_ALPHA, outline=outline, shadow=shadow, alignment=7 if box else 5,
-                        margin=0 if box else SIDE, bold=not box).line()
+    """The outline is black, or white around a dark text colour."""
+    return layout.Style(name, size, colour, outline_colour=layout.ink(colour) if not box else layout._BLACK, back_alpha=SHADOW_ALPHA,
+                        outline=outline, shadow=shadow, alignment=7 if box else 5, margin=0 if box else SIDE, bold=not box).line()
 
 
 def _chunk_times(sentences: Sequence[Sequence[Word]], parts: Sequence[Sequence[list[int]]], total_ms: int) -> list[list[tuple[int, int]]]:
@@ -804,5 +809,7 @@ def preview_data() -> dict[str, Any]:
                   for name, item in LOOKS.items()},
         "y": KINETIC_Y, "classicY": CLASSIC_Y, "holdMs": HOLD_MS, "popMs": list(POP_MS), "colourMs": COLOUR_MS,
         "bounce": list(BOUNCE), "slide": list(SLIDE), "boxMoveMs": BOX_MOVE_MS, "boxHeight": BOX_HEIGHT, "shadowAlpha": SHADOW_ALPHA,
-        "pauses": PAUSES, "units": sorted(UNITS), "maxKeywordShare": MAX_KEYWORD_SHARE,
+        "pauses": PAUSES, "units": sorted(UNITS), "maxKeywordShare": MAX_KEYWORD_SHARE, "maxMarkedRun": MAX_MARKED_RUN,
+        "chunkCost": {"chunk": CHUNK_COST, "missing": MISSING_COST, "lone": LONE_COST, "insideClause": INSIDE_CLAUSE_COST},
+        "clauseEnd": _CLAUSE_END, "strip": _STRIP, "lead": script.LEAD_MS, "gap": script.GAP_MS, "tail": script.TAIL_MS,
     }

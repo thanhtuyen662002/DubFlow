@@ -73,6 +73,19 @@ class ProductProjectToolTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in listed], ["Nồi chiên 5L"])
         self.assertNotIn("api", json.dumps(json.loads((folder / "product.json").read_text(encoding="utf-8"))).lower().replace("updated", ""))
 
+    def test_subtitle_options_change_key_by_key(self):
+        (_, made), = self.rpc(("create_product_project", {"output_root": str(self.results), "project": {"name": "Nồi chiên"}}))
+        folder = Path(made["project_dir"])
+        self.assertEqual(made["project"]["subtitle_options"]["style"], "classic")
+        (first_error, _), (second_error, _), (_, got) = self.rpc(
+            ("update_product_project", {"project_dir": str(folder), "base_revision": 1, "changes": {"subtitle_options": {"style": "pop_chunk"}}}),
+            ("update_product_project", {"project_dir": str(folder), "base_revision": 2,
+                                        "changes": {"subtitle_options": {"font_scale": 1.234, "highlight_color": "#00e5ff"}}}),
+            ("get_product_project", {"project_dir": str(folder)}))
+        self.assertFalse(first_error or second_error)
+        self.assertEqual(got["project"]["subtitle_options"], {"style": "pop_chunk", "text_color": "#FFFFFF", "highlight_color": "#00E5FF",
+                                                             "position": "auto", "font_scale": 1.23, "emphasize_keywords": True})
+
     def test_a_project_outside_the_known_output_folders_is_refused(self):
         elsewhere = self.root / "Khac" / "DubFlow Output"
         elsewhere.mkdir(parents=True)

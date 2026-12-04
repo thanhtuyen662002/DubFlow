@@ -36,6 +36,9 @@ import {
 import { hubValues, mergeSource, type HubFields, type PageFields, type PageKey } from "../affiliate/model.ts";
 import { mountAffiliateHub } from "../affiliate/view.ts";
 import { mountPostPackage } from "./post_view.ts";
+import {
+  DEFAULT_SUBTITLES, showSubtitleControls, subtitleControlsHtml, subtitleRequest, wireSubtitleControls, type SubtitleOptions,
+} from "./subtitles.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Script = { text: string; use: boolean };
@@ -159,6 +162,12 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   /** Bản tin's colours as the render uses them (null: its own). */
   const look = (): Look | null => lookOf(panelInput.value, accentInput.value);
   const ctaChoice = (): CtaChoice => ({ enabled: ctaBox.checked, text: ctaInput.value, position: isCtaPosition(ctaSelect.value) ? ctaSelect.value : "bottom" });
+  // Hiệu ứng phụ đề (#1141): the classic captions by default, which render exactly as before
+  $("#product-subtitles").innerHTML = subtitleControlsHtml("product-subtitle");
+  let subtitles: SubtitleOptions = { ...DEFAULT_SUBTITLES };
+  function showSubtitles(): void {
+    showSubtitleControls("product-subtitle", subtitles, template, look()?.panel ?? DEFAULT_PANEL);
+  }
   function showSound(): void {
     $("#product-clip-sound-value").textContent = `${clipSound.value}%`;
     $("#product-ducking-row").hidden = !music;
@@ -170,6 +179,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     $("#product-colors-hint").textContent = lookNotes(chosen).join(" ")
       || (chosen ? "Chữ đọc rõ trên màu nền đã chọn." : "Màu mặc định của mẫu Bản tin.");
     $("#product-colors-reset").hidden = !chosen;
+    showSubtitles();
   }
   function showCta(): void {
     const choice = ctaChoice();
@@ -864,6 +874,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       timeMs: time, totalMs: total,
       look: template === "ban-tin" ? look() : null,
       cta: ctaRequest(ctaChoice()) ?? null,
+      subtitles, script: selectedScript(),
     };
   }
 
@@ -1302,9 +1313,10 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       const audio = audioRequest(duckingBox.checked && music !== null, Number(clipSound.value), media, request.template);
       const chosenLook = lookRequest(request.template, look());
       const cta = ctaRequest(ctaChoice());
+      const subtitleChoice = subtitleRequest(subtitles);
       const full = {
         ...request, ...(cleanFootage ? { cleanFootage } : {}), ...(audio ? { audio } : {}), ...(chosenLook ? { look: chosenLook } : {}),
-        ...(cta ? { cta } : {}),
+        ...(cta ? { cta } : {}), ...(subtitleChoice ? { subtitles: subtitleChoice } : {}),
       };
       follow(await invoke<string>("product_render", { request: projectDir ? { ...full, projectDir, matchConfirmed } : full }));
     } catch (error) {
@@ -1348,6 +1360,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       ducking: duckingBox.checked, clipSound: Number(clipSound.value),
       panelColor: panelInput.value.toUpperCase(), accentColor: accentInput.value.toUpperCase(),
       cta: ctaChoice(),
+      subtitles: { ...subtitles },
     };
   }
 
@@ -1407,6 +1420,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       ctaBox.checked = page.cta.enabled;
       if (ctaInput.value !== page.cta.text) ctaInput.value = page.cta.text;
       ctaSelect.value = page.cta.position;
+      subtitles = { ...page.subtitles };
       showSound();
       showLook();
       showCta();
@@ -1564,6 +1578,12 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       touched();
     });
   }
+  wireSubtitleControls("product-subtitle", (next) => {
+    subtitles = next;
+    showSubtitles();
+    updatePreview();
+    touched();
+  });
   showSound();
   showLook();
   showCta();

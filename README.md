@@ -107,12 +107,23 @@ Trang tự lưu sau mỗi thay đổi và mở lại dự án khi bạn mở app
   - **Tiếng gốc của clip** (0–30 %);
   - màu nền / màu chữ nổi của mẫu Bản tin, kèm cảnh báo tương phản;
   - **Nhãn CTA trên video**.
+- **Hiệu ứng phụ đề.** Mặc định là **Cổ điển** (phụ đề như trước). Có thêm 4 kiểu động:
+  - **Nảy sáng từng chữ:** 3–5 chữ một dòng; chữ đang đọc đổi màu và nảy nhẹ.
+  - **Khung nổi từng chữ:** một khung màu chạy theo chữ đang đọc.
+  - **Bật nảy từng cụm:** mỗi cụm 3–5 chữ bật nảy vào.
+  - **Trượt mượt:** cụm 4–6 chữ trượt lên và hiện dần.
+  - Chọn được màu chữ, màu tô sáng, vị trí (mẫu Toàn màn hình) và cỡ chữ 85–130 %. **Tự động tô màu con số & từ khóa** tô giá, con số và đơn vị.
+  - Viết `**giảm 50%**` trong kịch bản để tô sáng cụm đó. Giọng đọc và file `.srt` bỏ dấu sao.
+  - Phụ đề động bám theo giọng đọc (đo khoảng lặng trên file giọng) và không cần thêm mô hình AI. Bản xem trước chạy đúng kiểu đã chọn.
+  - Đổi kiểu phụ đề trong **Chỉnh sửa → Mẫu** thì giữ nguyên giọng đọc.
 - **Gói đăng bài.** Mỗi lần tạo trong dự án có thư mục `post_package\run-…`:
   - tiêu đề A/B, mô tả và hashtag cho TikTok, Facebook Reels, YouTube Shorts;
   - `pinned_comment.txt` mang link affiliate. Link chỉ nằm ở bình luận ghim, không nằm trong mô tả.
   - **Viết bằng AI** viết lại bằng AI bạn chọn và không gửi link đi.
 
-Agent AI (MCP, 73 công cụ) làm được cùng việc: `list_product_projects`, `get_product_project`, `create_product_project`, `update_product_project`, `verify_product_match`, `create_product_video` (với `product_project`) và `export_product_post_package`.
+Agent AI (MCP, 75 công cụ) làm được cùng việc: `list_product_projects`, `get_product_project`, `create_product_project`, `update_product_project`, `verify_product_match`, `create_product_video` (với `product_project`) và `export_product_post_package`.
+
+- `create_product_video` nhận `subtitle_style`, `subtitle_text_color`, `subtitle_highlight_color`, `subtitle_position`, `subtitle_font_scale` (0.85–1.3) và `emphasize_keywords`. Tham số nào bỏ trống thì lấy `subtitle_options` của dự án, nếu không có thì dùng mặc định.
 
 - Khi bật tối ưu hậu kỳ, việc dựng đi qua app đang mở, nên khóa AI không bao giờ lộ cho agent.
 - Xem [ADR-0065](docs/adr/ADR-0065-product-first-sku-projects.md).

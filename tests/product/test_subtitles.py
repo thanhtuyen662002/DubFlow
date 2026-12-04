@@ -62,7 +62,7 @@ CHUNK_SCRIPTS = [
     ("slide_fade", 1.3, "Ổn định, bền bỉ, đẹp như ý, Đừng bỏ lỡ ưu đãi hôm nay."),
 ]
 SYLLABLE_WORDS = ["Nồi", "chiên", "189", "189.000", "₫189.000", "1500", "1.500.000", "105", "2026", "0", "1,5", "12.5", "50%", "5L",
-                  "1500W", "10k", "USB", "USB-C", "Bluetooth", "nghiêng", "a", "–", "IP68", "3-5"]
+                  "1500W", "10k", "USB", "USB-C", "Bluetooth", "nghiêng", "a", "–", "IP68", "3-5", "1.50.000", "0,05", "ớ", "(19)"]
 
 
 def chunk_cases() -> dict:

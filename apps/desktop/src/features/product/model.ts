@@ -1,5 +1,6 @@
 import { MAX_SCRIPT_CHARS, type ProductInfo } from "./ai.ts";
 import { isLevel } from "../mastering/model.ts";
+import { specSubtitles, unmarked, type SubtitleOptions } from "./subtitles.ts";
 
 /** What `product_render` takes; the host and the engine check it again. */
 export type ProductRequest = {
@@ -33,6 +34,8 @@ export type ProductRequest = {
   audio?: import("./sound_look.ts").AudioRequest;
   look?: import("./sound_look.ts").LookRequest;
   cta?: import("./sound_look.ts").CtaRequest;
+  /** "Hiệu ứng phụ đề" (#1141, `subtitles.ts`): absent is the classic captions. */
+  subtitles?: import("./subtitles.ts").SubtitleRequest;
 };
 
 /** `.dubflow-work/status.json`, written by `engine.dubflow.product`. */
@@ -296,6 +299,8 @@ export type ProductSpec = {
   cta: { text: string; position: "bottom" | "end" } | null;
   /** "Làm sạch hình" (#1110): the mode, the cover style the render used (as the spec has it) and the photos covered, by path. */
   clean: { mode: "cover" | "crop"; coverStyle: Record<string, unknown> | null; photos: string[] } | null;
+  /** "Hiệu ứng phụ đề" (#1141): the classic default when the spec has none. */
+  subtitles: SubtitleOptions;
 };
 export type SpecInfo = { spec: ProductSpec; variant: number; run: string; durationMs: number | null; narration: boolean };
 
@@ -345,6 +350,7 @@ export function parseProductSpec(value: unknown): SpecInfo | null {
         mode: clean.mode, coverStyle: Object.keys(record(clean.cover_style)).length ? record(clean.cover_style) : null,
         photos: photos.filter((index): index is number => Number.isInteger(index) && index >= 0 && index < visuals.length).map((index) => visuals[index]),
       } : null,
+      subtitles: specSubtitles(raw.subtitles),
     },
     variant, run: object.run,
     durationMs: typeof object.duration_ms === "number" && object.duration_ms > 0 ? object.duration_ms : null,
@@ -352,9 +358,10 @@ export function parseProductSpec(value: unknown): SpecInfo | null {
   };
 }
 
-/** Whether a new render can reuse the earlier narration: the same words, voice and speed. */
+/** Whether a new render can reuse the earlier narration: the same words (a `**mark**` is not read), voice and speed. */
 export function keepsVoice(before: SpecInfo, after: { script: string; voiceId: string; speed: number }): boolean {
-  return before.narration && before.spec.script.trim() === after.script.trim() && before.spec.voiceId === after.voiceId && before.spec.speed === after.speed;
+  return before.narration && unmarked(before.spec.script).trim() === unmarked(after.script).trim() && before.spec.voiceId === after.voiceId
+    && before.spec.speed === after.speed;
 }
 
 /** Where the page remembers the folders of the runs it started, so a run saved beside its clips is listed again

@@ -670,6 +670,18 @@
       "độ",
       "₫"
     ],
-    "maxKeywordShare": 0.4
+    "maxKeywordShare": 0.4,
+    "maxMarkedRun": 3,
+    "chunkCost": {
+      "chunk": 4,
+      "missing": 3,
+      "lone": 30,
+      "insideClause": 10
+    },
+    "clauseEnd": ",;:—–…",
+    "strip": ".,;:!?…—–\"'“”‘’()[]",
+    "lead": 300,
+    "gap": 250,
+    "tail": 700
   }
 }

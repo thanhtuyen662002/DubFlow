@@ -6,6 +6,7 @@ import { LAYOUT, type TextPlace } from "./layout.ts";
 import type { CoverStyle } from "../edit/cover.ts";
 import type { CleanFootage } from "./clean.ts";
 import { isImage, type MediaItem, type ProductSpec, type Template } from "./model.ts";
+import { subtitleRequest, type SubtitleRequest } from "./subtitles.ts";
 
 /** A clip's own sound is at most 30 % (`render.MAX_CLIP_SOUND`). */
 export const MAX_CLIP_SOUND_PERCENT = 30;
@@ -139,7 +140,9 @@ export function ctaRequest(choice: CtaChoice): CtaRequest | undefined {
  * the photos and clips it now has: a clip keeps its sound and a photo its cover, whatever its new place; one added is
  * silent and not covered.
  */
-export function rerenderOptions(spec: ProductSpec): { audio?: AudioRequest; look?: LookRequest; cta?: CtaRequest; cleanFootage?: CleanFootage } {
+export function rerenderOptions(spec: ProductSpec): {
+  audio?: AudioRequest; look?: LookRequest; cta?: CtaRequest; cleanFootage?: CleanFootage; subtitles?: SubtitleRequest;
+} {
   const visuals = spec.template === "chi-chu" ? [] : spec.visuals;
   const levels = visuals.map((path) => (isImage(path) ? 0 : Math.min(MAX_CLIP_SOUND_PERCENT / 100, Math.max(0, spec.sounds[path] ?? 0))));
   const heard = levels.some((level) => level > 0);
@@ -150,9 +153,10 @@ export function rerenderOptions(spec: ProductSpec): { audio?: AudioRequest; look
     mode: spec.clean.mode, ...(spec.clean.coverStyle ? { coverStyle: spec.clean.coverStyle as unknown as CoverStyle } : {}),
     photos: visuals.flatMap((path, index) => (isImage(path) && spec.clean!.photos.includes(path) ? [index] : [])),
   } as CleanFootage : undefined;
+  const subtitles = subtitleRequest(spec.subtitles);
   return {
     ...(ducking || heard ? { audio: { ducking, clipVolumes: heard ? levels : [] } } : {}),
-    ...(look ? { look } : {}), ...(cta ? { cta } : {}), ...(clean ? { cleanFootage: clean } : {}),
+    ...(look ? { look } : {}), ...(cta ? { cta } : {}), ...(clean ? { cleanFootage: clean } : {}), ...(subtitles ? { subtitles } : {}),
   };
 }
 

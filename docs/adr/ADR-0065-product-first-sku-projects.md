@@ -938,3 +938,112 @@ the project's note field is `extra_notes`.
 
 **Not verified on live pages.** As in #1133, Xtra and badge reading are tested on synthetic cards; live Shopee markup was
 not checked. A badge shown only as a picture without text reads as `normal`.
+
+### #1141 — Hiệu ứng phụ đề (kinetic subtitles)
+
+**Classic is the old render.** `subtitle_options.style` defaults to `classic`. With every option at its default and no
+`**mark**` in the script, the request carries no `subtitles`, the spec gets none, and the FFmpeg command and
+`captions.ass` are byte-identical to before. `tests/product/test_subtitles.py` checks this against the six cases of
+`tests/product/fixtures/before_1113.json`, both with no options and with `Options()` passed explicitly. No new model:
+everything is ASS override tags timed from the narration.
+
+**`**từ khóa**` marks.** A phrase between two `**` is highlighted on screen in every style. The marks are stripped
+(`subtitles.unmarked`) before VieNeu reads the script and before `captions-N.srt`, `script-N.txt`, the narration
+sidecar and the narration reuse key. So a script that only gains or loses marks, or another style, colour, place or
+size, reuses the narration (`model.ts::keepsVoice` compares unmarked text). A last `**` left open is not a mark. A run
+of marked words stays in one chunk (up to `MAX_MARKED_RUN` 3 words).
+
+**The five styles** (`subtitles.py::LOOKS`; sizes are the ASS font size at `font_scale` 1, Arial Bold):
+
+| Style | Page label | Words a line | Size | Outline / shadow | Animation |
+| --- | --- | --- | --- | --- | --- |
+| `classic` | Cổ điển | as before (up to 2 lines) | as before | as before | none |
+| `karaoke_pop` | Nảy sáng từng chữ | 3–5 | 84 | 6 / 3 | the spoken word turns `highlight_color` over 40 ms and grows to 112 % over 60 ms, back to 100 % by 130 ms; every word has its own fixed `\pos`, so nothing shifts |
+| `word_box` | Khung nổi từng chữ | 3–5 | 80 | 5 / 2 | a rounded box in `highlight_color` (1.15 × size high, 0.20 em padding) under the spoken word; it moves and resizes from the word before over 90 ms; the word on it turns black or white, whichever reads better on the box (`layout.ink`), and drops its outline |
+| `pop_chunk` | Bật nảy từng cụm | 3–5 | 86 | 6 / 4 | each chunk: `\fscx85\fscy85\t(0,90,\fscx108\fscy108)\t(90,160,\fscx100\fscy100)` |
+| `slide_fade` | Trượt mượt | 4–6 | 72 | 3 / 2 | each chunk slides up 22 px over 200 ms (`\move`) with `\fad(90,40)` |
+
+The outline is black or white against `text_color` (`layout.ink`), and the shadow is black at alpha `&H50&`.
+
+**Timing.** VieNeu gives no word timestamps, so:
+- `voiced_spans` measures each sentence on the narration WAV (10 ms RMS frames; a frame is voiced at ≥ max(10 % of
+  the sentence's loudest, 60)). It cuts the silence at the sentence's ends, keeping 20 ms before and 40 ms after. A
+  sentence that cannot be measured keeps its whole span.
+- Each word's share of its sentence is its syllables plus the pause after its punctuation (`PAUSES`, e.g. "," 0.55,
+  "." 0.8). Numbers count as read in Vietnamese ("189" = "một trăm tám mươi chín", 7; "50%" = 4), and other words by
+  their vowel groups.
+- A chunk shows from its first word until 400 ms after its last word (`HOLD_MS`), or until the next chunk starts if
+  that is sooner.
+
+**Chunks** (`chunks`, the cheapest split by `chunk_cost`):
+- **Limits.** A chunk has at most the style's word count, and is at most one line of `SAFE_WIDTH` 880 px at its size.
+  Widths come from Arial Bold advance widths (`ADVANCE`, horned ơ ư measured with libass).
+- **Kept together.** A number is never apart from its unit (`UNITS`: "5 lít", "189 nghìn", "50 phần trăm"…).
+- **Cost.** The fewest chunks, as even as the style's middle count, preferring breaks after a clause's end (`, ; : — …`).
+  A single word alone in a chunk is the costliest. On a tie the last chunk is the shorter.
+
+**Keywords** (`emphasize_keywords`, default on). In each chunk, numbers with their units are coloured in
+`highlight_color`, at most 40 % of the chunk's words (floor). A number whose unit would go over is coloured alone. Marked
+words are coloured whatever this says.
+
+**Place** (`kinetic_y`, the line's middle; side margins 100 px):
+- **Bản tin:** in the panel between the name and the price, y 1530.
+- **Toàn màn hình**, by `position`: `auto` / `lower` 1600 (above the price box), `center` 1180, `upper` 430.
+- **Chỉ chữ:** under the price box, y 1590.
+
+Classic captions keep their place; on Toàn màn hình `center` and `upper` centre them on 1180 / 430. Classic captions
+take `text_color`, `font_scale` and the marks' `highlight_color` too. On Bản tin a text colour below 3:1 against the
+panel takes the outlined caption, its outline black or white against the text. Under the controls the page warns
+(`subtitleNotes`, Bản tin only):
+- "Màu chữ phụ đề và màu nền Bản tin tương phản thấp (r:1): …" when `text_color` is below 3:1 against the panel;
+- "Màu tô sáng và màu nền Bản tin tương phản thấp (r:1): từ được tô sáng sẽ khó thấy." when `highlight_color` is,
+  and something is highlighted (a dynamic style or `emphasize_keywords`).
+
+**Diacritics.** `RenderTests` renders the four dynamic styles with FFmpeg + libass at the largest size (1.3). The text
+is "Đệ nhất sự lựa chọn, dẫn đầu ổn định. Ưu đãi Ở ĐÂY: giảm 150 nghìn!" on Toàn màn hình `lower`. The test reads
+back a frame of each chunk and checks that:
+- the ink is there;
+- the marks above and below are not cut;
+- the line stays within the 100 px margins (40 px allowed for the outline and a pop).
+
+**Schema.** `product.json` gets `subtitle_options {style, text_color, highlight_color, position, font_scale,
+emphasize_keywords}`, read by `project.py::normalize`, `product_project.rs::subtitle_options` and
+`subtitles.ts::normalizeSubtitleOptions`. The three agree on the shared fixtures `tests/product/fixtures/
+subtitle_options.json` and `project_{full,messy}_{in,out}.json`.
+- Defaults: `classic`, `#FFFFFF`, `#FFD400`, `auto`, 1.0, true.
+- An unknown style or position, or a colour that is not `#RRGGBB`, falls back to its default.
+- A scale is clamped to 0.85–1.3 and rounded to 2 decimals.
+- An old product.json without the key reads as the defaults.
+- `update_in` merges it key by key.
+
+Chunking and keyword parity (Python and TS) is held by `subtitle_chunks.json`.
+
+**Request and spec.**
+- Request: `subtitles {style, textColor, highlightColor, position, fontScale, emphasizeKeywords}`.
+- `product.rs::subtitle_options` refuses an unknown value ("Tùy chọn phụ đề không hợp lệ"), rounds the scale, and
+  sends nothing for the classic default.
+- Spec: `subtitles {style, text_color, highlight_color, position, font_scale, emphasize_keywords}`. `job.py` reads it
+  strictly (`subtitles.from_spec`).
+- `inbox.rs` and `match.ts` add `subtitles` to `RENDER_KEYS`.
+
+**The page.** Bán hàng step 5 (Mẫu video) has "Hiệu ứng phụ đề":
+- the five styles as cards, each with a sample and its Vietnamese description;
+- "Màu chữ", "Màu tô sáng", "Vị trí" (Toàn màn hình only) and "Cỡ chữ" (85 / 100 / 115 / 130 %), and "Mặc định";
+- "Tự động tô màu con số & từ khóa";
+- the `**giảm 50%**` note.
+
+It autosaves with the page (800 ms). The live preview plays the style on the selected script:
+- `subtitles.ts::kineticFrame` is the same chunks, times, places and colours as the engine;
+- CSS keyframes play the engine's animation times;
+- `prefers-reduced-motion` turns the animation off.
+
+Chỉnh sửa → Mẫu has the same controls (`template_view.ts`). "Áp dụng mẫu" sends them with `reuseAudioFrom`, so
+changing only the subtitles never reads the script again.
+
+**MCP: still 75 tools.**
+- `create_product_video` gains `subtitle_style`, `subtitle_text_color`, `subtitle_highlight_color`,
+  `subtitle_position`, `subtitle_font_scale` (0.85–1.3) and `emphasize_keywords`.
+  - Each one left out takes the `product_project`'s `subtitle_options`, else its default.
+  - A wrong value starts nothing.
+  - With `mastering_level` the request to the app carries them in the camelCase form above.
+- `update_product_project` / `create_product_project` accept `subtitle_options`, key by key.

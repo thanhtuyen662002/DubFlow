@@ -24,8 +24,8 @@ const QUALITIES: [&str; 3] = ["source", "1080p", "720p"];
 const REPORT_STATES: [&str; 5] = ["SAVED", "EXPORTING", "REJECTED", "FAILED", "STARTED"];
 /// What a product render request may ask (`product.rs::ProductRequest`, camelCase). Never `cpuOnly`, `visionAi`
 /// (the app's own choices), `matchConfirmed` (only the user confirms), `reuseAudioFrom` or `look`.
-const RENDER_KEYS: [&str; 18] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background", "template",
-    "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta"];
+const RENDER_KEYS: [&str; 19] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background", "template",
+    "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta", "subtitles"];
 const OPTION_KEYS: [&str; 8] = ["dub", "voice_id", "source_language", "burn_in", "blur_auto", "separate_background", "multi_voice", "translation_engine"];
 
 /// The options of a request; `None` keeps the user's own default for that option.
@@ -574,7 +574,8 @@ mod tests {
             "created_at": "2026-12-05T10:00:00Z", "request": body});
         let good = "mcp-20261205-100000-aaaaaaaa";
         let body = json!({"name": "Nồi", "voiceId": "vi-a", "variants": ["Mua ngay."], "visuals": [], "template": "ban-tin",
-            "mastering": "balanced", "cta": {"text": "Link mua ở bình luận", "position": "bottom"}});
+            "mastering": "balanced", "cta": {"text": "Link mua ở bình luận", "position": "bottom"},
+            "subtitles": {"style": "karaoke_pop", "highlightColor": "#00E5FF", "fontScale": 1.2}});
         fs::write(inbox.join(format!("{good}.json")), request(good, body.clone()).to_string()).unwrap();
         let cases = [
             ("mcp-20261205-100000-00000001", request("mcp-20261205-100000-00000001", { let mut v = body.clone(); v["matchConfirmed"] = json!(true); v }), "matchConfirmed"),
