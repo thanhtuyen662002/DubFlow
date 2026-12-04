@@ -475,7 +475,7 @@ pub(crate) fn chosen_base(value: &str) -> Result<PathBuf, String> {
 /// A product run's folder: below "DubFlow Output", with a work folder. Every folder from "DubFlow Output" down to
 /// the run, and the work folder, is a plain folder (never a link that could lead outside), and the run resolves to a
 /// place inside "DubFlow Output".
-fn product_dir(value: &str) -> Result<PathBuf, String> {
+pub(crate) fn product_dir(value: &str) -> Result<PathBuf, String> {
     use std::path::Component;
     let bad = || fail("Thư mục video bán hàng không hợp lệ");
     let dir = PathBuf::from(value);
