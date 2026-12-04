@@ -339,9 +339,11 @@ def _text_only_events(name: str, price: str, features: Sequence[str], duration_m
 
 
 def ass_document(name: str, price: str, captions: Sequence[Caption], duration_ms: int, *, outlined: bool = False,
-                 template: str = "ban-tin", features: Sequence[str] = (), look: Look | None = None, cta: Cta | None = None) -> str:
+                 template: str = "ban-tin", features: Sequence[str] = (), look: Look | None = None, cta: Cta | None = None,
+                 kinetic: Any = None) -> str:
     """The template's ASS subtitles; ``outlined`` means the user's background is behind the text. ``look`` (Bản tin
-    only) and ``cta`` (#1113) are None by default, which leaves the document exactly as before."""
+    only), ``cta`` (#1113) and ``kinetic`` (#1141, a ``subtitles.Track`` that takes the captions' place) are None by
+    default, which leaves the document exactly as before."""
     whole = f"0:00:00.00,{_time(duration_ms, ass=True)}"
     if template == TEXT_ONLY:
         places = CHI_CHU
@@ -361,10 +363,16 @@ def ass_document(name: str, price: str, captions: Sequence[Caption], duration_ms
             events.append(f"Dialogue: 0,{whole},Title,,0,0,0,,{{{places['title'].tag()}}}{_text(name)}")
         if price.strip():
             events.append(f"Dialogue: 0,{whole},Price,,0,0,0,,{{{places['price'].tag()}}}{_text(price)}")
-    caption_at = places["caption"].tag()
-    events.extend(
-        f"Dialogue: 1,{_time(caption.start_ms, ass=True)},{_time(caption.end_ms, ass=True)},Caption,,0,0,0,,{{{caption_at}}}{_text(caption.text)}"
-        for caption in captions)
+    if kinetic is None:
+        caption_at = places["caption"].tag()
+        events.extend(
+            f"Dialogue: 1,{_time(caption.start_ms, ass=True)},{_time(caption.end_ms, ass=True)},Caption,,0,0,0,,{{{caption_at}}}{_text(caption.text)}"
+            for caption in captions)
+    else:
+        if kinetic.caption_style is not None:
+            styles = tuple(kinetic.caption_style if line.startswith("Style: Caption,") else line for line in styles)
+        styles = styles + tuple(kinetic.styles)
+        events.extend(kinetic.events)
     if cta is not None and _text(cta.text):
         styles = styles + (cta_place(cta, template, look if template == "ban-tin" else None).style.line(),)
         events.append(_cta_event(cta, template, look if template == "ban-tin" else None, duration_ms))
@@ -386,6 +394,7 @@ def srt_document(captions: Sequence[Caption]) -> str:
 
 def preview_layout() -> dict[str, Any]:
     """Every position, size and colour the desktop's live preview draws, in frame pixels."""
+    from . import subtitles  # subtitles builds on this module
     def places(group: dict[str, Place]) -> dict[str, Any]:
         return {key: place.preview() for key, place in group.items()}
     return {
@@ -410,6 +419,7 @@ def preview_layout() -> dict[str, Any]:
         },
         "cta": {"endMs": CTA_END_MS, "fadeMs": CTA_FADE_MS, "maxChars": CTA_MAX_CHARS,
                 **{position: places(group) for position, group in CTA_PLACES.items()}},
+        "subtitles": subtitles.preview_data(),
     }
 
 

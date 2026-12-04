@@ -34,6 +34,17 @@ CLEAN_MODES = ("off", "cover", "crop")
 MAX_CLIP_SOUND = 0.3
 CTA_MAX_CHARS = 80
 CLIP_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
+# Hiệu ứng phụ đề (#1141): create_product_video's arguments and the subtitle_options key each one sets (product/subtitles.py)
+SUBTITLE_ARGS = {"subtitle_style": "style", "subtitle_text_color": "text_color", "subtitle_highlight_color": "highlight_color",
+                 "subtitle_position": "position", "subtitle_font_scale": "font_scale", "emphasize_keywords": "emphasize_keywords"}
+_COLOUR = re.compile(r"^#[0-9A-Fa-f]{6}$")
+_STYLE_TEXT = ("classic: the captions of before (up to 2 lines, no animation); karaoke_pop: 3-5 words a line, the spoken word "
+               "turns the highlight colour and pops a little; word_box: a box in the highlight colour moves under the spoken word; "
+               "pop_chunk: each 3-5 word group bounces in, numbers coloured; slide_fade: 4-6 word groups slide up and fade in")
+_POSITION_TEXT = ("Toàn màn hình only (Bản tin keeps them in its panel between the name and the price, Chỉ chữ under the price): "
+                  "auto and lower above the price box, center, upper")
+_KEYWORD_TEXT = ("Colour numbers, prices and units (at most 40 % of a line) in the highlight colour; words written **like this** in a "
+                 "script are coloured anyway (the voice and the .srt never see the stars)")
 
 
 def _tool(name: str, description: str, properties: dict[str, Any], required: list[str], *, read_only: bool = False) -> dict[str, Any]:
@@ -82,17 +93,53 @@ def project_schema() -> dict[str, Any]:
         "music_volume": {"type": "number", "minimum": 0, "maximum": 1},
         "mastering_level": {"type": "string", "enum": [*sku.LEVELS, "strong"],
                             "description": "Tối ưu hậu kỳ tự động for the page's next render; strong is dynamic (Mạnh)"},
+        "subtitle_options": subtitle_schema(),
     }
     assert set(properties) == set(sku.EDITABLE), "the schema lists exactly the editable fields"
     return {"type": "object", "additionalProperties": False, "properties": properties}
+
+def subtitle_schema() -> dict[str, Any]:
+    """product.json's ``subtitle_options`` (Hiệu ứng phụ đề, #1141), as ``product/subtitles.py::normalize`` keeps it."""
+    from engine.dubflow.product import subtitles
+
+    colour = lambda description: {"type": "string", "pattern": _COLOUR.pattern, "description": description}  # noqa: E731
+    return {"type": "object", "additionalProperties": False,
+            "description": "Hiệu ứng phụ đề for the page's next render (and create_product_video with product_project); only the "
+                           "keys given change",
+            "properties": {
+                "style": {"type": "string", "enum": list(subtitles.STYLES), "description": _STYLE_TEXT},
+                "text_color": colour("#RRGGBB; default #FFFFFF"),
+                "highlight_color": colour("#RRGGBB; default #FFD400"),
+                "position": {"type": "string", "enum": list(subtitles.POSITIONS), "description": _POSITION_TEXT},
+                "font_scale": {"type": "number", "minimum": subtitles.MIN_SCALE, "maximum": subtitles.MAX_SCALE,
+                               "description": "Caption size, 0.85-1.3 (2 decimals); default 1"},
+                "emphasize_keywords": {"type": "boolean", "description": _KEYWORD_TEXT + "; default true"}}}
+
+
+def _subtitle_properties() -> dict[str, Any]:
+    from engine.dubflow.product import subtitles
+
+    return {
+        "subtitle_style": {"type": "string", "enum": list(subtitles.STYLES), "description": "Hiệu ứng phụ đề; default classic (or the "
+                           "product_project's). " + _STYLE_TEXT},
+        "subtitle_text_color": {"type": "string", "pattern": _COLOUR.pattern, "description": "Caption colour #RRGGBB; default #FFFFFF"},
+        "subtitle_highlight_color": {"type": "string", "pattern": _COLOUR.pattern,
+                                     "description": "Colour of the spoken word, the box and coloured words, #RRGGBB; default #FFD400"},
+        "subtitle_position": {"type": "string", "enum": list(subtitles.POSITIONS), "description": _POSITION_TEXT + "; default auto"},
+        "subtitle_font_scale": {"type": "number", "minimum": subtitles.MIN_SCALE, "maximum": subtitles.MAX_SCALE,
+                                "description": "Caption size, 0.85-1.3; default 1"},
+        "emphasize_keywords": {"type": "boolean", "description": _KEYWORD_TEXT + "; default true"},
+    }
+
 
 TOOLS = [
     _tool("list_vietnamese_voices", "DubFlow's Vietnamese voices (VieNeu, on this computer) for product videos and dubbing: voice_id, name, "
           "gender, accent, style.", {}, [], read_only=True),
     _tool("create_product_video", "Make vertical sales videos (Bán hàng) like the app's page: one video per script (1-5 scripts, you write "
           "them in Vietnamese: hook, benefits, price, call to action), spoken by a Vietnamese voice over the product's photos and clips "
-          "with captions and the price (chi-chu also shows up to 8 highlight cards). Starts in the background (a minute or more "
-          "per video); poll "
+          "with captions and the price (chi-chu also shows up to 8 highlight cards). Captions are the classic ones unless "
+          "subtitle_style picks an animated style (karaoke_pop, word_box, pop_chunk, slide_fade); **words** in a script are "
+          "highlighted on screen and never read aloud. Starts in the background (a minute or more per video); poll "
           "get_product_video. The run appears in the app's Bán hàng list and opens in Chỉnh sửa.",
           {"name": {"type": "string", "maxLength": 120, "description": "Product name, shown on screen"},
            "price": {"type": "string", "maxLength": 60, "description": "e.g. '299.000đ'"},
@@ -136,7 +183,9 @@ TOOLS = [
                                "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1},
                                               "y": {"type": "number", "minimum": 0, "maximum": 1}},
                                "description": "The part of background kept when it is cropped to the frame (0-1 across and "
-                                              "down); default the centre"}},
+                                              "down); default the centre"},
+           # Hiệu ứng phụ đề (#1141): each one left out takes the product_project's subtitle_options, else the classic default
+           **_subtitle_properties()},
           ["name", "scripts", "voice_id"]),
     _tool("get_product_video", "Progress and results of a product video run: state (RUNNING, COMPLETED, FAILED, CANCELLED), how many "
           "videos are done, the message, and the finished MP4 files. Give run, or request (the id create_product_video returned when "
@@ -373,6 +422,32 @@ def _options(args: dict[str, Any], template: str, visuals: list[str], music: str
     return found
 
 
+def _subtitles(args: dict[str, Any], project: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Hiệu ứng phụ đề (#1141) as the spec's ``subtitles`` (product.rs::subtitle_options): each argument left out takes the
+    SKU project's ``subtitle_options``, else the default; None when everything is the default (the captions of before)."""
+    from engine.dubflow.product import subtitles
+
+    chosen = subtitles.normalize((project or {}).get("subtitle_options"))
+    for name, key in SUBTITLE_ARGS.items():
+        if name not in args:
+            continue
+        value = args[name]
+        if key == "style" and value not in subtitles.STYLES:
+            raise DocuError("subtitle_style phải là " + ", ".join(subtitles.STYLES))
+        if key == "position" and value not in subtitles.POSITIONS:
+            raise DocuError("subtitle_position phải là " + ", ".join(subtitles.POSITIONS))
+        if key in ("text_color", "highlight_color") and not (isinstance(value, str) and _COLOUR.match(value)):
+            raise DocuError(f"{name} phải là màu dạng #RRGGBB")
+        if key == "font_scale" and (isinstance(value, bool) or not isinstance(value, (int, float))
+                                    or not subtitles.MIN_SCALE <= value <= subtitles.MAX_SCALE):
+            raise DocuError(f"subtitle_font_scale phải trong {subtitles.MIN_SCALE}–{subtitles.MAX_SCALE}")
+        if key == "emphasize_keywords" and not isinstance(value, bool):
+            raise DocuError("emphasize_keywords phải là true hoặc false")
+        chosen[key] = value
+    chosen = subtitles.normalize(chosen)
+    return None if chosen == subtitles.Options().to_dict() else chosen
+
+
 def _app_request(request: dict[str, Any], data_root: Path, now: Any, token: Any) -> dict[str, Any]:
     """A render with Tối ưu hậu kỳ handed to the running app (the app adds the AI chosen in Bán hàng and its key)."""
     import secrets
@@ -412,15 +487,20 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
     background = _absolute_file(args["background"], "Ảnh nền") if args.get("background") else None
     options = _options(args, template, visuals, music)
     project_dir = None
+    project = None
     if args.get("product_project"):
         from engine.dubflow.product import project as sku
         project_dir = sku.project_dir(args["product_project"], allowed or [])
+        project = sku.read_project(project_dir)
         # the SKU match gate (product_match.rs::gate); only the user confirms in the app
-        stopped = sku.blocked(sku.read_project(project_dir), visuals)
+        stopped = sku.blocked(project, visuals)
         if stopped:
             names = ", ".join(item["name"] for item in stopped[:3]) + (f" và {len(stopped) - 3} mục khác" if len(stopped) > 3 else "")
             raise DocuError(f"{len(stopped)} ảnh/clip lấy từ nguồn ngoài chưa được xác nhận khớp mẫu SKU ({names}). Hãy chạy "
                             "verify_product_match, bỏ clip không khớp khỏi visuals, hoặc nhờ người dùng xác nhận trong app.")
+    subtitle_options = _subtitles(args, project)
+    if subtitle_options is not None:
+        options["subtitles"] = subtitle_options
     price = " ".join(str(args.get("price") or "").split())[:60]
     features = [" ".join(str(item).split()) for item in (args.get("features") or [])]
     if "mastering" in options:
@@ -441,6 +521,11 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
             request["audio"] = {"ducking": options["audio"]["ducking"], "clipVolumes": options["audio"]["clip_volumes"]}
         if "cta" in options:
             request["cta"] = options["cta"]
+        if "subtitles" in options:  # product.rs SubtitleOptions
+            chosen = options["subtitles"]
+            request["subtitles"] = {"style": chosen["style"], "textColor": chosen["text_color"], "highlightColor": chosen["highlight_color"],
+                                    "position": chosen["position"], "fontScale": chosen["font_scale"],
+                                    "emphasizeKeywords": chosen["emphasize_keywords"]}
         return _app_request(request, data_root, now, token)
     if args.get("output_root") and project_dir is None:
         base = Path(str(args["output_root"]))
@@ -457,7 +542,7 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
             "variants": [text.strip() for text in scripts], "visuals": visuals, "music": music,
             "music_volume": float(args.get("music_volume", 0.15)), "background": background, "template": template,
             "speed": float(args.get("speed") or 1.0), "features": features, "focus": options["focus"], "reuse_audio_from": None}
-    for key in ("clean_footage", "audio", "cta"):
+    for key in ("clean_footage", "audio", "cta", "subtitles"):
         if key in options:
             spec[key] = options[key]
     work.mkdir(parents=True, exist_ok=False)

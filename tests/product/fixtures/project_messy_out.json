@@ -136,6 +136,14 @@
   "text": "Mua ngaykẻo hết",
   "position": "bottom"
  },
+ "subtitle_options": {
+  "style": "classic",
+  "text_color": "#FFFFFF",
+  "highlight_color": "#FFD400",
+  "position": "auto",
+  "font_scale": 1.3,
+  "emphasize_keywords": true
+ },
  "renders": [
   {
    "run": "run-0123456789AB",

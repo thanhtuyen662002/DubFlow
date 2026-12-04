@@ -315,6 +315,28 @@ pub struct ProductRequest {
     /// A CTA label on the video (#1113); absent when it is off.
     #[serde(default)]
     cta: Option<CtaOptions>,
+    /// "Hiệu ứng phụ đề" (#1141): the captions' style, colours, place and size. Absent or every value at its default:
+    /// the spec carries nothing new and the captions are the classic ones of before.
+    #[serde(default)]
+    subtitles: Option<SubtitleOptions>,
+}
+
+/// The page's "Hiệu ứng phụ đề" (`subtitle_options` of product.json); a value left out takes its default.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SubtitleOptions {
+    #[serde(default)]
+    style: Option<String>,
+    #[serde(default)]
+    text_color: Option<String>,
+    #[serde(default)]
+    highlight_color: Option<String>,
+    #[serde(default)]
+    position: Option<String>,
+    #[serde(default)]
+    font_scale: Option<f64>,
+    #[serde(default)]
+    emphasize_keywords: Option<bool>,
 }
 
 /// "Tự giảm nhạc khi có giọng đọc" and "Tiếng gốc của clip" (0–30 %, one level per photo or clip of `visuals`).
@@ -391,6 +413,29 @@ fn cta_options(choice: Option<CtaOptions>) -> Result<Option<Value>, String> {
         return Err(fail("Nhãn CTA không hợp lệ"));
     }
     Ok(Some(json!({"text": text, "position": choice.position})))
+}
+
+/// The spec's `subtitles` (`subtitles.py::from_spec`), or None when every value is its default (the classic captions).
+fn subtitle_options(choice: Option<SubtitleOptions>) -> Result<Option<Value>, String> {
+    use crate::product_project::{SUBTITLE_POSITIONS, SUBTITLE_SCALE, SUBTITLE_STYLES};
+    let Some(choice) = choice else { return Ok(None) };
+    let invalid = || fail("Tùy chọn phụ đề không hợp lệ");
+    let style = choice.style.unwrap_or_else(|| "classic".to_owned());
+    let position = choice.position.unwrap_or_else(|| "auto".to_owned());
+    let text = colour(choice.text_color.as_deref().unwrap_or("#FFFFFF")).ok_or_else(invalid)?;
+    let highlight = colour(choice.highlight_color.as_deref().unwrap_or("#FFD400")).ok_or_else(invalid)?;
+    let scale = choice.font_scale.unwrap_or(1.0);
+    if !SUBTITLE_STYLES.contains(&style.as_str()) || !SUBTITLE_POSITIONS.contains(&position.as_str())
+        || !scale.is_finite() || !(SUBTITLE_SCALE.0..=SUBTITLE_SCALE.1).contains(&scale) {
+        return Err(invalid());
+    }
+    let scale = (scale * 100.0).round() / 100.0;
+    let keywords = choice.emphasize_keywords.unwrap_or(true);
+    if style == "classic" && text == "#FFFFFF" && highlight == "#FFD400" && position == "auto" && scale == 1.0 && keywords {
+        return Ok(None);
+    }
+    Ok(Some(json!({"style": style, "text_color": text, "highlight_color": highlight, "position": position, "font_scale": scale,
+                   "emphasize_keywords": keywords})))
 }
 
 /// The page's "Làm sạch hình" choice: the mode, the profile's cover style (Che) and the photos to cover too.
@@ -509,6 +554,7 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
     let audio = audio_options(request.audio, request.visuals.len(), &template)?;
     let look = look_options(request.look, &template)?;
     let cta = cta_options(request.cta)?;
+    let subtitles = subtitle_options(request.subtitles)?;
     // "Chỉ chữ" uses no photos or clips.
     let visuals = if template == TEXT_ONLY { Vec::new() } else { request.visuals };
     if (template != TEXT_ONLY && visuals.is_empty()) || visuals.len() > 30 || request.variants.is_empty() || request.variants.len() > 5 {
@@ -573,8 +619,8 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
     if let Some(clean) = clean {
         spec["clean_footage"] = clean;
     }
-    // Each #1113 option off sends nothing new either.
-    for (key, value) in [("audio", audio), ("look", look), ("cta", cta)] {
+    // Each #1113 option off sends nothing new either, nor the classic captions (#1141).
+    for (key, value) in [("audio", audio), ("look", look), ("cta", cta), ("subtitles", subtitles)] {
         if let Some(value) = value {
             spec[key] = value;
         }
@@ -1030,6 +1076,24 @@ pub(crate) mod tests {
             assert_eq!(cta_options(cta(text, position)).unwrap_err(), fail("Nhãn CTA không hợp lệ"), "{text:?} {position}");
         }
         assert_eq!(cta_options(None).unwrap(), None);
+    }
+
+    #[test]
+    fn subtitles_are_checked_and_the_classic_default_sends_nothing() {
+        let options = |value: Value| Some(serde_json::from_value::<SubtitleOptions>(value).unwrap());
+        assert_eq!(subtitle_options(None).unwrap(), None);
+        assert_eq!(subtitle_options(options(json!({}))).unwrap(), None);
+        assert_eq!(subtitle_options(options(json!({"style": "classic", "textColor": "#ffffff", "highlightColor": "#ffd400",
+            "position": "auto", "fontScale": 1.0, "emphasizeKeywords": true}))).unwrap(), None);
+        assert_eq!(subtitle_options(options(json!({"style": "karaoke_pop", "highlightColor": "#00e5ff", "fontScale": 1.234}))).unwrap(),
+                   Some(json!({"style": "karaoke_pop", "text_color": "#FFFFFF", "highlight_color": "#00E5FF", "position": "auto",
+                               "font_scale": 1.23, "emphasize_keywords": true})));
+        assert_eq!(subtitle_options(options(json!({"position": "upper"}))).unwrap().unwrap()["style"], "classic");
+        for bad in [json!({"style": "neon"}), json!({"position": "bottom"}), json!({"fontScale": 1.31}), json!({"fontScale": 0.84}),
+                    json!({"textColor": "#FFF"}), json!({"highlightColor": "yellow"})] {
+            assert_eq!(subtitle_options(options(bad.clone())).unwrap_err(), fail("Tùy chọn phụ đề không hợp lệ"), "{bad}");
+        }
+        assert!(serde_json::from_value::<SubtitleOptions>(json!({"font_scale": 1.2})).is_err(), "camelCase only");
     }
 
     #[test]

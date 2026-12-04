@@ -48,6 +48,7 @@
  "audio_options": {"auto_ducking": true, "clip_sfx_volume": 0.15},
  "look_options": {"panel_color": "#1a2b3c", "accent_color": "#ffcc00"},
  "cta_options": {"enabled": true, "text": "Bấm giỏ hàng để mua", "position": "end"},
+ "subtitle_options": {"style": "karaoke_pop", "text_color": "#ffffff", "highlight_color": "#00e5ff", "position": "center", "font_scale": 1.234, "emphasize_keywords": false},
  "renders": [
   {"run": "run-0123456789ab", "created_at": 1764836000000, "variants": 2, "state": "COMPLETED", "post_package": "post_package/run-0123456789ab"},
   {"run": "run-abcdef012345", "created_at": 1764837000000, "variants": 1, "state": "RUNNING", "post_package": ""}

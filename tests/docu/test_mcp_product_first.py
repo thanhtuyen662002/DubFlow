@@ -14,7 +14,7 @@ from engine.dubflow.docu.project import DocuError
 from engine.dubflow.mcp import studio
 from engine.dubflow.mcp.activity import label
 from engine.dubflow.mcp.server import TOOLS, Server, serve
-from engine.dubflow.product import post, project as sku
+from engine.dubflow.product import post, project as sku, subtitles
 
 VOICES = {"voices": [{"voice_id": "vi-a", "name": "A", "gender": "Nam", "accent": "Bắc", "style": "tự nhiên", "description": "x", "approved": True}]}
 LINK = "https://s.shopee.vn/AbC123"
@@ -133,6 +133,68 @@ class CreateOptionsTests(Base):
         self.assertEqual((found["request_state"], found["run"], found["state"]), ("STARTED", str(Path(run).resolve()), "RUNNING"))
         with self.assertRaises(DocuError):
             studio.product_render_request(self.data, "../x")
+
+
+class SubtitleTests(Base):
+    """Hiệu ứng phụ đề (#1141): create_product_video's subtitle_* arguments as product.rs writes the spec."""
+
+    def test_a_style_is_the_spec_key_the_page_sends(self):
+        spec = self.spec(self.make(scripts=["Nồi chiên **giảm 50%** hôm nay. Mua ngay!"], subtitle_style="karaoke_pop",
+                                   subtitle_highlight_color="#00e5ff", subtitle_font_scale=1.234))
+        self.assertEqual(spec["subtitles"], {"style": "karaoke_pop", "text_color": "#FFFFFF", "highlight_color": "#00E5FF",
+                                             "position": "auto", "font_scale": 1.23, "emphasize_keywords": True})
+        self.assertEqual(spec["variants"], ["Nồi chiên **giảm 50%** hôm nay. Mua ngay!"], "the engine strips the marks itself")
+        self.assertEqual(list(spec)[-1], "subtitles")
+        # every default, said out loud, is the captions of before
+        same = self.spec(self.make(subtitle_style="classic", subtitle_text_color="#ffffff", subtitle_highlight_color="#FFD400",
+                                   subtitle_position="auto", subtitle_font_scale=1, emphasize_keywords=True))
+        self.assertNotIn("subtitles", same)
+        # a classic caption in another colour still sends its options
+        self.assertEqual(self.spec(self.make(subtitle_text_color="#FFEE00"))["subtitles"]["style"], "classic")
+
+    def test_bad_subtitle_options_start_nothing(self):
+        for overrides in ({"subtitle_style": "neon"}, {"subtitle_style": None}, {"subtitle_text_color": "white"},
+                          {"subtitle_highlight_color": "#12345G"}, {"subtitle_position": "bottom"}, {"subtitle_font_scale": 1.31},
+                          {"subtitle_font_scale": 0.8}, {"subtitle_font_scale": True}, {"subtitle_font_scale": "1.1"},
+                          {"emphasize_keywords": "yes"}):
+            with self.subTest(overrides), self.assertRaises(DocuError):
+                self.make(**overrides)
+        self.assertEqual(self.spawned, [])
+
+    def test_the_project_choice_is_the_default(self):
+        folder = self.project(subtitle_options={"style": "word_box", "position": "center", "font_scale": 1.15})
+        spec = self.spec(self.make(product_project=str(folder)))
+        self.assertEqual((spec["subtitles"]["style"], spec["subtitles"]["position"], spec["subtitles"]["font_scale"]),
+                         ("word_box", "center", 1.15))
+        # an argument wins over the project's choice, key by key
+        spec = self.spec(self.make(product_project=str(folder), subtitle_style="classic"))
+        self.assertEqual((spec["subtitles"]["style"], spec["subtitles"]["position"]), ("classic", "center"))
+        plain = self.spec(self.make(product_project=str(self.project(name="Khác"))))
+        self.assertNotIn("subtitles", plain)
+
+    def test_mastering_hands_the_options_to_the_app(self):
+        made = self.make(mastering_level="light", subtitle_style="pop_chunk", subtitle_position="upper", emphasize_keywords=False)
+        request = json.loads((self.data / "control" / "inbox" / f"{made['request']}.json").read_text(encoding="utf-8"))["request"]
+        self.assertEqual(request["subtitles"], {"style": "pop_chunk", "textColor": "#FFFFFF", "highlightColor": "#FFD400",
+                                                "position": "upper", "fontScale": 1.0, "emphasizeKeywords": False})
+        rust = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src-tauri" / "src" / "inbox.rs").read_text(encoding="utf-8")
+        self.assertIn('"subtitles"', rust.split("const RENDER_KEYS", 1)[1].split("];", 1)[0])
+        # product.rs SubtitleOptions: camelCase, nothing else
+        product = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src-tauri" / "src" / "product.rs").read_text(encoding="utf-8")
+        block = product.split("pub struct SubtitleOptions", 1)[1].split("}", 1)[0]
+        fields = {line.strip().split(":")[0].removeprefix("pub ").strip() for line in block.splitlines() if ":" in line}
+        camel = {"".join(part.title() if index else part for index, part in enumerate(name.split("_"))) for name in fields}
+        self.assertEqual(camel, set(request["subtitles"]))
+
+    def test_the_schema_lists_the_engine_choices(self):
+        properties = {tool["name"]: tool for tool in TOOLS}["create_product_video"]["inputSchema"]["properties"]
+        self.assertEqual(properties["subtitle_style"]["enum"], list(subtitles.STYLES))
+        self.assertEqual(properties["subtitle_position"]["enum"], list(subtitles.POSITIONS))
+        self.assertEqual((properties["subtitle_font_scale"]["minimum"], properties["subtitle_font_scale"]["maximum"]), (0.85, 1.3))
+        self.assertEqual(set(studio.SUBTITLE_ARGS.values()), set(subtitles.Options().to_dict()))
+        options = studio.project_schema()["properties"]["subtitle_options"]
+        self.assertEqual(set(options["properties"]), set(subtitles.Options().to_dict()))
+        self.assertFalse(options["additionalProperties"])
 
 
 class ProjectRenderTests(Base):

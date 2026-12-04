@@ -3,9 +3,12 @@
  * 1080×1920 coordinates (the page scales it down), with the first photo or
  * clip, the background, the name, price, highlight cards and a caption.
  */
-import { anchorStyle, cardTexts, cardTimes, inkStyle, LAYOUT, type TextPlace } from "./layout.ts";
+import { anchorStyle, ASS_EM, cardTexts, cardTimes, inkStyle, LAYOUT, type TextPlace } from "./layout.ts";
 import type { Focus, Template } from "./model.ts";
 import { banTinPlaces, ctaPlace, ctaShown, ctaText, type CtaPosition, type Look } from "./sound_look.ts";
+import {
+  classicPlace, classicWordsAt, hasMarks, isDefaultSubtitles, kineticFrame, SUBTITLES, type KineticFrame, type SubtitleOptions,
+} from "./subtitles.ts";
 
 export type PreviewState = {
   template: Template;
@@ -25,6 +28,9 @@ export type PreviewState = {
   look?: Look | null;
   /** The CTA label (#1113); absent or null when it is off. */
   cta?: { text: string; position: CtaPosition } | null;
+  /** "Hiệu ứng phụ đề" (#1141) and the script it plays (with its `**marks**`); absent, the plain caption above. */
+  subtitles?: SubtitleOptions | null;
+  script?: string;
 };
 
 export type PreviewLayers = { base: string; card: string; caption: string };
@@ -82,6 +88,62 @@ function cardLayer(state: PreviewState): string {
     + `${counter}${text(layout.card, cards[index])}</div>`;
 }
 
+/** A classic caption with its marked words in the highlight colour. */
+function richText(place: TextPlace, words: ReadonlyArray<{ text: string; marked: boolean }>, highlight: string): string {
+  const shown = words.map((word) => ({ ...word, text: plain(word.text) })).filter((word) => word.text);
+  if (!shown.length) return "";
+  const inner = shown.map((word) => (word.marked ? `<span style="color: ${highlight}">${escapeHtml(word.text)}</span>` : escapeHtml(word.text))).join(" ");
+  return `<div class="pv-text pv-caption" style="${anchorStyle(place)}"><span style="${inkStyle(place)}">${inner}</span></div>`;
+}
+
+function rgba(hex: string, opacity: number): string {
+  const value = Number.parseInt(hex.slice(1), 16);
+  return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${opacity})`;
+}
+
+/** A dynamic style's chunk the way libass draws it: Arial Bold, the outline, the shadow, the box and the animation. */
+function kineticHtml(frame: KineticFrame): string {
+  const font = `font: 700 ${(frame.size * ASS_EM).toFixed(2)}px/${frame.size}px ${LAYOUT.font}, sans-serif`;
+  const shadows: string[] = [];
+  for (let angle = 0; angle < 360; angle += 45) {
+    const radians = (angle * Math.PI) / 180;
+    shadows.push(`${(Math.cos(radians) * frame.outline).toFixed(1)}px ${(Math.sin(radians) * frame.outline).toFixed(1)}px 0 ${frame.outlineColour}`);
+  }
+  shadows.push(`${frame.shadow}px ${frame.shadow}px 0 ${rgba("#000000", Number((1 - SUBTITLES.shadowAlpha / 255).toFixed(3)))}`);
+  const ink = `text-shadow: ${shadows.join(", ")}`;
+  if (frame.style === "pop_chunk" || frame.style === "slide_fade") {
+    const words = frame.words.map((word) => `<span style="color: ${word.colour}">${escapeHtml(plain(word.text))}</span>`).join(" ");
+    return `<div class="pv-kline pv-k-${frame.style}" data-key="${frame.key}" style="top: ${frame.y}px; ${font}; ${ink}">${words}</div>`;
+  }
+  const box = frame.box
+    ? `<div class="pv-kbox" style="left: ${frame.box.left.toFixed(1)}px; top: ${frame.box.top.toFixed(1)}px; width: ${frame.box.width}px; `
+      + `height: ${frame.box.height}px; border-radius: ${frame.box.radius}px; background: ${frame.box.colour}`
+      + (frame.box.from ? `; --dx: ${(frame.box.from.left - frame.box.left).toFixed(1)}px; --sx: ${(frame.box.from.width / frame.box.width).toFixed(3)}` : "")
+      + `"></div>` : "";
+  const words = frame.words.map((word) => {
+    const flat = frame.style === "word_box" && word.on;
+    return `<span class="pv-kw${word.on ? " on" : ""}" style="left: ${word.x.toFixed(1)}px; top: ${frame.y}px; color: ${word.colour}; ${font}; `
+      + `${flat ? "text-shadow: none" : ink}; --pop: ${frame.pop}">${escapeHtml(plain(word.text))}</span>`;
+  }).join("");
+  return `<div class="pv-kinetic pv-k-${frame.style}" data-key="${frame.key}">${box}${words}</div>`;
+}
+
+/** The caption layer: the plain caption of before, or the chosen subtitle style playing the script. */
+function captionLayer(state: PreviewState, place: TextPlace): string {
+  const options = state.subtitles ?? null;
+  const script = state.script ?? "";
+  if (!options || (isDefaultSubtitles(options) && !hasMarks(script))) return text(place, state.caption, "pv-caption");
+  if (options.style === "classic") {
+    const layout = LAYOUT.templates["ban-tin"];
+    const panel = state.template === "ban-tin" ? state.look?.panel ?? layout.panel : null;
+    const chosen = classicPlace(place, options, state.template, layout.outlined.caption, panel);
+    const words = script.trim() ? classicWordsAt(script, state.timeMs, state.totalMs) : null;
+    return words ? richText(chosen, words, options.highlight_color) : text(chosen, state.caption, "pv-caption");
+  }
+  const frame = kineticFrame(script.trim() ? script : state.caption, options, state.template, state.timeMs, state.totalMs);
+  return frame ? kineticHtml(frame) : "";
+}
+
 /** The CTA label over everything, like the render's layer 4, while it shows. */
 function ctaLayer(state: PreviewState): string {
   const cta = state.cta;
@@ -113,5 +175,5 @@ export function previewLayers(state: PreviewState): PreviewLayers {
     parts.push(text(layout.title, cardTexts(state.name, state.features).title), text(layout.price, state.price));
     caption = layout.caption;
   }
-  return { base: parts.join(""), card: cardLayer(state), caption: text(caption, state.caption, "pv-caption") + ctaLayer(state) };
+  return { base: parts.join(""), card: cardLayer(state), caption: captionLayer(state, caption) + ctaLayer(state) };
 }

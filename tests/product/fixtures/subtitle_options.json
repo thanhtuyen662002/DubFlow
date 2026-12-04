@@ -1,0 +1,230 @@
+{
+  "cases": [
+    {
+      "in": null,
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.0,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {},
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.0,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": [],
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.0,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": "karaoke_pop",
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.0,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "style": "karaoke_pop",
+        "text_color": "#ffffff",
+        "highlight_color": "#00e5ff",
+        "position": "center",
+        "font_scale": 1.2,
+        "emphasize_keywords": false
+      },
+      "out": {
+        "style": "karaoke_pop",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#00E5FF",
+        "position": "center",
+        "font_scale": 1.2,
+        "emphasize_keywords": false
+      }
+    },
+    {
+      "in": {
+        "style": "neon",
+        "text_color": "#FFF",
+        "highlight_color": "yellow",
+        "position": "bottom",
+        "font_scale": "1.2",
+        "emphasize_keywords": "yes"
+      },
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.0,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "style": "word_box",
+        "font_scale": 2,
+        "text_color": 16777215,
+        "highlight_color": "#12345G"
+      },
+      "out": {
+        "style": "word_box",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.3,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "style": "pop_chunk",
+        "font_scale": 0.5,
+        "position": "upper"
+      },
+      "out": {
+        "style": "pop_chunk",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "upper",
+        "font_scale": 0.85,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "style": "slide_fade",
+        "font_scale": 1.234,
+        "position": "lower",
+        "extra": 1
+      },
+      "out": {
+        "style": "slide_fade",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "lower",
+        "font_scale": 1.23,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "style": "classic",
+        "font_scale": 1.125,
+        "highlight_color": "#ff0000"
+      },
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FF0000",
+        "position": "auto",
+        "font_scale": 1.13,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "style": "classic",
+        "font_scale": 1.005
+      },
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.0,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "style": "karaoke_pop",
+        "font_scale": true,
+        "emphasize_keywords": null
+      },
+      "out": {
+        "style": "karaoke_pop",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.0,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "style": "KARAOKE_POP",
+        "position": "Center",
+        "text_color": " #FFFFFF"
+      },
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.0,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "font_scale": 0.85,
+        "position": "auto"
+      },
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 0.85,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "font_scale": 1.3
+      },
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.3,
+        "emphasize_keywords": true
+      }
+    },
+    {
+      "in": {
+        "font_scale": 1.0049
+      },
+      "out": {
+        "style": "classic",
+        "text_color": "#FFFFFF",
+        "highlight_color": "#FFD400",
+        "position": "auto",
+        "font_scale": 1.0,
+        "emphasize_keywords": true
+      }
+    }
+  ]
+}

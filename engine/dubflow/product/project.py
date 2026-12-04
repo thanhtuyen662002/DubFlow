@@ -20,6 +20,7 @@ import unicodedata
 from typing import Any, Callable
 
 from engine.dubflow.docu.project import DocuError, write_json
+from engine.dubflow.product import subtitles
 
 PROJECT_FILE = "product.json"
 LOCK_FILE = ".product.lock"
@@ -324,6 +325,7 @@ def normalize(value: Any) -> dict[str, Any]:
         "look_options": {"panel_color": _colour(_get(look, "panel_color"), "#0E7A3B"), "accent_color": _colour(_get(look, "accent_color"), "#FFD400")},
         "cta_options": {"enabled": _bool(_get(cta, "enabled"), False), "text": clean_text(_get(cta, "text"), 80),
                         "position": _choice(_get(cta, "position"), CTA_POSITIONS, "bottom")},
+        "subtitle_options": subtitles.normalize(_get(value, "subtitle_options")),
         "renders": _list(value.get("renders"), MAX_RENDERS, _render),
     }
 
@@ -578,7 +580,7 @@ def record_matches(folder: Path, results: dict[str, dict[str, Any]]) -> dict[str
 
 def update_in(folder: Path, changes: Any, base_revision: Any, by: str = "mcp") -> dict[str, Any]:
     """``changes`` (top-level fields of :data:`EDITABLE`) applied over the project at ``base_revision``; an option group
-    (``background_focus``) merges by key. A client's footage keeps the checks the app made for the same file."""
+    (``background_focus``, ``subtitle_options``) merges by key. A client's footage keeps the checks the app made for the same file."""
     if not isinstance(changes, dict) or not changes:
         raise DocuError("changes phải là một object các trường cần đổi")
     unknown = sorted(set(changes) - set(EDITABLE))
@@ -593,7 +595,7 @@ def update_in(folder: Path, changes: Any, base_revision: Any, by: str = "mcp") -
                     "note": "Dự án vừa được thay đổi (trong app hoặc bởi client khác). Đọc lại revision rồi gửi lại thay đổi."}
         merged = dict(current)
         for key, item in changes.items():
-            if key == "background_focus" and isinstance(item, dict):
+            if key in ("background_focus", "subtitle_options") and isinstance(item, dict):
                 merged[key] = {**current[key], **item}
             elif key == "footage_items":
                 merged[key] = client_footage(item, current["footage_items"])
@@ -608,7 +610,7 @@ def update_in(folder: Path, changes: Any, base_revision: Any, by: str = "mcp") -
 # the app's own steps; each later Product-First change adds its field here when the render uses it.
 EDITABLE = ("sku_id", "source_platform", "product_url", "affiliate_link", "shop_name", "commission_rate", "price", "name", "features",
             "target_audience", "extra_notes", "source_text", "source_keywords_zh", "footage_items", "scripts", "voice_id", "speed",
-            "template", "background", "background_focus", "music", "music_volume", "mastering_level")
+            "template", "background", "background_focus", "music", "music_volume", "mastering_level", "subtitle_options")
 CLIENT_FOOTAGE_FIELDS = ("path", "origin", "page_url", "use")
 
 
