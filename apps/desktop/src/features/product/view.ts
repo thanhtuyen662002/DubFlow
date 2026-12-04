@@ -10,6 +10,10 @@ import {
   AFFILIATE_LINK_HOSTS, allowedUrl, createProjectSync, parseProject, parseProjectList, pathKey, PLATFORMS, PRODUCT_LINK_HOSTS, projectLabel,
   sameDir, stableJson, type PageState, type ProjectSummary, type SyncState,
 } from "./project.ts";
+import {
+  badge, badgeTitle, blockedBy, CONFIRM_RENDER, CONFIRM_USE, matchesOf, parseMatchStatus, progressText, referencePath, referencesOf,
+  type FootageMatch, type MatchRequest,
+} from "./match.ts";
 import type { PreviewState } from "./preview.ts";
 import {
   backgroundFit, backgroundHint, backgroundItems, captionAt, createImages, mountPreviewCard, PREVIEW_SIDE, templateNote, THUMB_SIDE, wireTemplates,
@@ -75,7 +79,11 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   edit(video: ProductVideo): void;
   /** "Chọn từ Hàng đợi": the page asks the app to open the picker. */
   fromQueue?(): void;
-}): { show(): void; addClips(paths: readonly string[]): number } {
+}): {
+  show(): void; addClips(paths: readonly string[]): number;
+  /** An agent's match check request (MCP verify_product_match, through the inbox): started with this page's AI. */
+  agentMatch(request: MatchRequest): Promise<{ state: "STARTED" | "REJECTED" | "FAILED"; message: string }>;
+} {
   let media: MediaItem[] = [];
   let scripts: Script[] = [];
   let music: string | null = null;
@@ -123,12 +131,20 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   /** A project's voice, until the voice list has loaded. */
   let pendingVoice = "";
   let restored = false;
+  /** The open project's match checks by lower-case path, from the project the host last wrote (#1109). */
+  let checks = new Map<string, FootageMatch>();
+  let checked: unknown = null;
+  /** The check being followed (its status is polled), and whether one was started or seen running. */
+  let matchTimer = 0;
+  let watching = false;
   const sync = createProjectSync({
     invoke, read: readPage, apply: applyPage, root: () => settings.outputRoot(), origins,
     state: showSync,
-    opened: () => {
+    opened: (dir) => {
       renderProjectBar();
       void loadProjects();
+      showChecks(dir ? sync.project() : null);
+      if (dir) void followMatch(dir);
     },
   });
 
@@ -215,6 +231,16 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
         media = media.filter((other) => other !== item);
         renderPhotos();
       });
+      const check = checks.get(pathKey(item.path));
+      const label = badge(check, references().length > 0);
+      if (label && check) {
+        const tag = document.createElement("span");
+        tag.className = "product-match";
+        tag.dataset.kind = label.kind;
+        tag.textContent = label.text;
+        tag.title = badgeTitle(check);
+        row.append(tag);
+      }
       const use = document.createElement("label");
       use.className = "product-use";
       use.title = "Bỏ chọn để ảnh chỉ dùng cho AI đọc, không đưa vào video";
@@ -222,6 +248,12 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       box.type = "checkbox";
       box.checked = item.video;
       box.addEventListener("change", () => {
+        // A clip the AI found to be another product goes back into the video only with the user's explicit confirmation.
+        if (box.checked && check && check.status === "MISMATCH" && !check.override) {
+          box.checked = false;
+          void confirmUse(item, check);
+          return;
+        }
         item.video = box.checked;
         renderPhotos();
       });
@@ -241,6 +273,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       return row;
     }));
     updateReadButton();
+    updateMatchButton();
     updatePreview();
     touched();
   }
@@ -259,6 +292,194 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       words ? `${words} chữ` : "Chưa có văn bản",
       photos ? `${photos} ảnh cho AI đọc` : "",
     ].filter(Boolean).join(" · ");
+  }
+
+  // ---- SKU match gate (#1109): reference photos and the AI's check ---------
+
+  function references() {
+    return referencesOf(checked);
+  }
+
+  /** The reference photos and checks as the host last wrote them; the photo labels follow. */
+  function showChecks(project: unknown): void {
+    checked = project;
+    checks = matchesOf(project);
+    renderReferences();
+    const was = applying;
+    applying = true;
+    try {
+      renderPhotos();
+    } finally {
+      applying = was;
+    }
+  }
+
+  async function readProject(dir: string): Promise<Record<string, unknown> | null> {
+    try {
+      return parseProject(await invoke<unknown>("product_project_read", { dir }))?.project ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** A project the host just wrote (reference photos, a confirmation): the page's base and its labels. */
+  function took(value: unknown): void {
+    const found = parseProject(value);
+    if (!found || !sameDir(found.dir, sync.dir())) return;
+    sync.took(found.project);
+    showChecks(found.project);
+  }
+
+  function matchState(text: string): void {
+    $("#product-match-state").textContent = text;
+  }
+
+  function updateMatchButton(): void {
+    $<HTMLButtonElement>("#product-match-check").disabled = !sync.dir() || !references().length || !media.length || watching;
+  }
+
+  function renderReferences(): void {
+    const dir = sync.dir();
+    const found = references();
+    $("#product-references").replaceChildren(...found.map((reference, index) => {
+      const row = document.createElement("li");
+      row.className = "product-thumb product-reference";
+      const path = referencePath(dir, reference.file);
+      row.title = path;
+      const image = document.createElement("img");
+      image.alt = `Ảnh mẫu ${index + 1}`;
+      image.draggable = false;
+      void images.url(path, THUMB_SIDE).then((url) => {
+        if (url) image.src = url;
+      });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "product-remove";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", `Bỏ ảnh mẫu ${index + 1}`);
+      remove.addEventListener("click", () => void removeReference(reference.file));
+      row.append(image, remove);
+      return row;
+    }));
+    $("#product-references-empty").hidden = found.length > 0;
+    updateMatchButton();
+  }
+
+  async function addReferences(): Promise<void> {
+    await sync.flush();
+    const dir = sync.dir();
+    if (!dir) {
+      matchState("Hãy nhập tên sản phẩm hoặc mã SKU trước để tạo dự án, rồi thêm ảnh mẫu.");
+      return;
+    }
+    try {
+      const paths = await invoke<string[]>("pick_product_files", { kind: "images" });
+      if (!paths.length) return;
+      took(await invoke<unknown>("product_reference_add", { dir, paths: paths.slice(0, 10) }));
+      matchState("Đã thêm ảnh mẫu. Bấm “Kiểm định khớp mẫu” để AI so từng ảnh/clip với ảnh mẫu.");
+    } catch (error) {
+      matchState(String(error).slice(0, 300));
+    }
+  }
+
+  async function removeReference(file: string): Promise<void> {
+    const dir = sync.dir();
+    if (!dir) return;
+    try {
+      await sync.flush();
+      took(await invoke<unknown>("product_reference_remove", { dir, file }));
+      matchState("Đã bỏ ảnh mẫu. Ảnh mẫu đã đổi nên các ảnh/clip cần kiểm định lại.");
+    } catch (error) {
+      matchState(String(error).slice(0, 300));
+    }
+  }
+
+  /** A clip the AI found to be another product, ticked again: only with the user's explicit confirmation. */
+  async function confirmUse(item: MediaItem, check: FootageMatch): Promise<void> {
+    const yes = await confirmDialog({
+      title: "Clip này không khớp mẫu SKU",
+      message: `${check.reason || "AI thấy đây không phải đúng sản phẩm."} Chỉ dùng lại khi bạn đã tự xem kỹ clip là đúng sản phẩm, đúng màu và phiên bản.`,
+      confirmLabel: CONFIRM_USE, cancelLabel: "Không dùng", initialFocus: "cancel",
+    });
+    const dir = sync.dir();
+    if (!yes || !dir) return;
+    try {
+      await sync.flush();
+      took(await invoke<unknown>("product_match_override", { dir, footageId: check.id, confirmed: true }));
+      const kept = media.find((other) => pathKey(other.path) === pathKey(item.path));
+      if (kept) kept.video = true;
+      renderPhotos();
+    } catch (error) {
+      matchState(String(error).slice(0, 300));
+    }
+  }
+
+  /** Starts the check of `dir` with this page's AI (its saved key goes to the check, never through the page). */
+  async function startCheck(dir: string, only: string[] | null, requestId: string | null): Promise<void> {
+    const provider = apiKey.provider();
+    const options = apiKey.options(provider);
+    await invoke("product_match_check", { dir, ai: { provider, model: options.model ?? null, baseUrl: options.baseUrl ?? null }, only, requestId });
+    if (sameDir(dir, sync.dir())) {
+      watching = true;
+      void followMatch(dir);
+    }
+  }
+
+  async function checkNow(): Promise<void> {
+    await sync.flush();
+    const dir = sync.dir();
+    if (!dir) return;
+    matchState(`${PROVIDERS[apiKey.provider()].name} đang kiểm định khớp mẫu…`);
+    try {
+      await startCheck(dir, null, null);
+    } catch (error) {
+      matchState(String(error).slice(0, 300));
+    }
+  }
+
+  /** The open project's check (running, or the last one) until it ends; then its results show on the page. */
+  async function followMatch(dir: string): Promise<void> {
+    window.clearInterval(matchTimer);
+    matchTimer = 0;
+    const tick = async (): Promise<void> => {
+      if (!sameDir(dir, sync.dir())) {
+        window.clearInterval(matchTimer);
+        matchTimer = 0;
+        watching = false;
+        $("#product-match-cancel").hidden = true;
+        return;
+      }
+      let progress;
+      try {
+        progress = parseMatchStatus(await invoke<unknown>("product_match_status", { dir }));
+      } catch {
+        return;
+      }
+      $("#product-match-cancel").hidden = progress.state !== "RUNNING";
+      if (progress.state === "RUNNING") {
+        watching = true;
+        matchState(progressText(progress));
+        if (!matchTimer) matchTimer = window.setInterval(() => void tick(), 1500);
+        updateMatchButton();
+        return;
+      }
+      const ended = watching;
+      window.clearInterval(matchTimer);
+      matchTimer = 0;
+      watching = false;
+      updateMatchButton();
+      if (progress.state !== "NONE") matchState(progress.message);
+      if (progress.errorCode === "KEY") keyRow.hidden = false;
+      if (ended) {
+        // a MISMATCH was unticked by the check: the page takes the project's new state
+        const fresh = await readProject(dir);
+        if (fresh && sameDir(dir, sync.dir())) {
+          showChecks(fresh);
+          await sync.refresh("Đã cập nhật kết quả kiểm định khớp mẫu.");
+        }
+      }
+    };
+    await tick();
   }
 
   // ---- Scripts ----------------------------------------------------------
@@ -928,12 +1149,30 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       state.textContent = request;
       return;
     }
+    // The SKU match gate (#1109): the host refuses unconfirmed outside footage; the page asks first.
+    let matchConfirmed = false;
+    if (projectDir) {
+      const stopped = blockedBy(await readProject(projectDir) ?? sync.project(), request.visuals);
+      if (stopped.length) {
+        const names = stopped.slice(0, 3).map((match) => fileName(match.path)).join(", ") + (stopped.length > 3 ? ` và ${stopped.length - 3} mục khác` : "");
+        matchConfirmed = await confirmDialog({
+          title: "Có clip chưa được xác nhận khớp mẫu SKU",
+          message: `${stopped.length} ảnh/clip lấy từ Khám phá, 1688, Taobao hoặc Hàng đợi chưa khớp mẫu hoặc chưa được kiểm định: ${names}. `
+            + "Hãy bấm “Kiểm định khớp mẫu” hoặc bỏ chọn các clip này. Chỉ xác nhận khi bạn đã tự xem kỹ từng clip là đúng sản phẩm.",
+          confirmLabel: CONFIRM_RENDER, cancelLabel: "Để tôi kiểm tra", initialFocus: "cancel",
+        });
+        if (!matchConfirmed) {
+          state.textContent = "Chưa tạo video: còn clip chưa được xác nhận khớp mẫu SKU.";
+          return;
+        }
+      }
+    }
     const button = $<HTMLButtonElement>("#product-render");
     button.disabled = true;
     $("#product-results").replaceChildren();
     state.textContent = "Đang khởi động…";
     try {
-      follow(await invoke<string>("product_render", { request: projectDir ? { ...request, projectDir } : request }));
+      follow(await invoke<string>("product_render", { request: projectDir ? { ...request, projectDir, matchConfirmed } : request }));
     } catch (error) {
       state.textContent = String(error).slice(0, 300);
       button.disabled = false;
@@ -978,6 +1217,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   function applyPage(page: PageState): void {
     applying = true;
     try {
+      checks = matchesOf(sync.project());
       const set = (id: string, value: string) => {
         const node = field(id);
         if (node.value !== value) node.value = value;
@@ -1267,7 +1507,25 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   renderTemplates();
 
   $("#product-from-queue").addEventListener("click", () => settings.fromQueue?.());
+  $("#product-reference-add").addEventListener("click", () => void addReferences());
+  $("#product-match-check").addEventListener("click", () => withKey(() => checkNow()));
+  $("#product-match-cancel").addEventListener("click", () => {
+    const dir = sync.dir();
+    if (dir) void invoke("product_match_cancel", { dir }).then(() => matchState("Đang dừng sau mục hiện tại…")).catch(() => undefined);
+  });
   return {
+    agentMatch: async (request) => {
+      const provider = apiKey.provider();
+      if (!apiKey.read()) {
+        return { state: "REJECTED", message: `Chưa có khóa API ${PROVIDERS[provider].name} trong trang Bán hàng; hãy nhập khóa rồi gửi lại yêu cầu.` };
+      }
+      try {
+        await startCheck(request.projectDir, request.footageIds, request.id);
+        return { state: "STARTED", message: `DubFlow đang kiểm định khớp mẫu bằng ${PROVIDERS[provider].name}.` };
+      } catch (error) {
+        return { state: "REJECTED", message: String(error).slice(0, 300) };
+      }
+    },
     addClips: (paths) => {
       // From Hàng đợi: clips go into a new video, so the form (not an earlier run) is shown.
       const before = media.length;

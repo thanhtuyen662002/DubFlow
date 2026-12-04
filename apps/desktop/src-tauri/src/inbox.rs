@@ -1,5 +1,5 @@
-//! Requests an agent leaves for the app: dubbing jobs for the queue (ADR-0058, Issue #998) and edits for
-//! Chỉnh sửa (ADR-0059, Issue #1002).
+//! Requests an agent leaves for the app: dubbing jobs for the queue (ADR-0058, Issue #998), edits for
+//! Chỉnh sửa (ADR-0059, Issue #1002) and SKU match checks for Bán hàng (ADR-0065, Issue #1109).
 //!
 //! DubFlow's MCP server writes `<data root>\control\inbox\<id>.json`; `take_inbox` hands them to the
 //! frontend. Every request is untrusted input: bounded in number and size, checked again here, and only
@@ -20,7 +20,7 @@ const MAX_BYTES: u64 = 64 * 1024;
 const MAX_EDIT_BYTES: u64 = 1024 * 1024;
 const MAX_REPORT_BYTES: usize = 16 * 1024;
 const QUALITIES: [&str; 3] = ["source", "1080p", "720p"];
-const REPORT_STATES: [&str; 4] = ["SAVED", "EXPORTING", "REJECTED", "FAILED"];
+const REPORT_STATES: [&str; 5] = ["SAVED", "EXPORTING", "REJECTED", "FAILED", "STARTED"];
 const OPTION_KEYS: [&str; 8] = ["dub", "voice_id", "source_language", "burn_in", "blur_auto", "separate_background", "multi_voice", "translation_engine"];
 
 /// The options of a request; `None` keeps the user's own default for that option.
@@ -64,11 +64,22 @@ pub struct EditRequest {
     pub export: Option<EditExport>,
 }
 
+/// An agent's request to check a SKU project's photos and clips against its reference photos (#1109); the app runs it
+/// with the AI chosen in Bán hàng, whose key the agent never sees.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct MatchRequest {
+    pub id: String,
+    pub project_dir: String,
+    /// Only these footage items; `None` checks them all.
+    pub footage_ids: Option<Vec<String>>,
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Taken {
     Dubbing(InboxRequest),
     Edit(EditRequest),
+    ProductMatch(MatchRequest),
 }
 
 impl Taken {
@@ -76,6 +87,7 @@ impl Taken {
         match self {
             Taken::Dubbing(request) => &request.id,
             Taken::Edit(request) => &request.id,
+            Taken::ProductMatch(request) => &request.id,
         }
     }
 }
@@ -177,6 +189,7 @@ fn read_request(path: &Path, name: &str) -> Result<Taken, String> {
     let id = name.trim_end_matches(".json");
     match value.get("kind").and_then(Value::as_str) {
         Some("edit") => parse_edit(&value, id).map(Taken::Edit),
+        Some("product_match") if size <= MAX_BYTES => parse_match(&value, id).map(Taken::ProductMatch),
         _ if size > MAX_BYTES => Err("request is larger than 64 KiB".into()),
         _ => parse_request(&value, id).map(Taken::Dubbing),
     }
@@ -220,6 +233,34 @@ pub(crate) fn parse_edit(value: &Value, file_id: &str) -> Result<EditRequest, St
         Some(_) => return Err("export must be an object or null".into()),
     };
     Ok(EditRequest { id: id.to_string(), output_path: output.to_string(), project: project.clone(), export })
+}
+
+/// A match check request: a SKU project folder DubFlow keeps, and at most 200 of its footage ids.
+pub(crate) fn parse_match(value: &Value, file_id: &str) -> Result<MatchRequest, String> {
+    let object = value.as_object().ok_or("request must be an object")?;
+    if object.get("schema_version") != Some(&Value::from(1)) {
+        return Err("unsupported request (schema_version 1, kind product_match)".into());
+    }
+    if let Some(key) = object.keys().find(|key| !["schema_version", "kind", "id", "created_at", "project_dir", "footage_ids"].contains(&key.as_str())) {
+        return Err(format!("unknown field {}", key.chars().take(40).collect::<String>()));
+    }
+    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+    if !valid_id(id) || id != file_id {
+        return Err("id must be mcp-… and match the file name".into());
+    }
+    let dir = object.get("project_dir").and_then(Value::as_str).unwrap_or_default();
+    if dir.len() > 4096 || crate::product_project::project_dir(dir).is_err() {
+        return Err("project_dir must be a SKU project folder (…\\DubFlow Output\\Ban hang - …)".into());
+    }
+    let footage_ids = match object.get("footage_ids") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(items)) if (1..=200).contains(&items.len()) => Some(items.iter().map(|item| match item.as_str() {
+            Some(text) if text.len() == 10 && text.starts_with("f-") && text[2..].bytes().all(|byte| byte.is_ascii_hexdigit()) => Ok(text.to_string()),
+            _ => Err("footage_ids must be f-… ids".to_string()),
+        }).collect::<Result<Vec<_>, _>>()?),
+        Some(_) => return Err("footage_ids must be 1-200 f-… ids or null".into()),
+    };
+    Ok(MatchRequest { id: id.to_string(), project_dir: dir.to_string(), footage_ids })
 }
 
 fn optional_bool(options: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
@@ -451,6 +492,37 @@ mod tests {
         let mut no_export = edit(id, &output);
         no_export["export"] = Value::Null;
         assert_eq!(parse_edit(&no_export, id).unwrap().export, None);
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn match_requests_name_a_project_and_its_footage() {
+        let base = temp("match");
+        let project = base.join("DubFlow Output").join("Ban hang - Nồi [NC5L]");
+        fs::create_dir_all(&project).unwrap();
+        let inbox = base.join("inbox");
+        let request = |id: &str, dir: &Path, ids: Value| json!({"schema_version": 1, "kind": "product_match", "id": id,
+            "created_at": "2026-12-04T10:00:00Z", "project_dir": dir.to_string_lossy(), "footage_ids": ids});
+        let good = "mcp-20261204-100000-aaaaaaaa";
+        fs::write(inbox.join(format!("{good}.json")), request(good, &project, json!(["f-0123abcd"])).to_string()).unwrap();
+        let cases = [
+            ("mcp-20261204-100000-00000001", request("mcp-20261204-100000-00000001", &base, Value::Null), "SKU project folder"),
+            ("mcp-20261204-100000-00000002", request("mcp-20261204-100000-00000002", &project, json!(["../x"])), "f-"),
+            ("mcp-20261204-100000-00000003", request("mcp-20261204-100000-00000003", &project, json!([])), "1-200"),
+            ("mcp-20261204-100000-00000004", { let mut v = request("mcp-20261204-100000-00000004", &project, Value::Null); v["run"] = json!("x"); v }, "unknown field"),
+        ];
+        for (id, value, _) in &cases {
+            fs::write(inbox.join(format!("{id}.json")), value.to_string()).unwrap();
+        }
+        let taken = take_from(&inbox);
+        let [Taken::ProductMatch(found)] = taken.as_slice() else { panic!("one match request: {taken:?}") };
+        assert_eq!((found.id.as_str(), found.footage_ids.clone()), (good, Some(vec!["f-0123abcd".to_string()])));
+        assert_eq!(serde_json::to_value(&taken[0]).unwrap()["kind"], "product_match");
+        for (id, _, words) in &cases {
+            let reason = fs::read_to_string(inbox.join("rejected").join(format!("{id}.json.reason.txt"))).unwrap();
+            assert!(reason.contains(words), "{id}: {reason}");
+        }
+        write_report(&inbox, good, &json!({"state": "STARTED", "message": "Đang kiểm định"})).unwrap();
         let _ = fs::remove_dir_all(base);
     }
 

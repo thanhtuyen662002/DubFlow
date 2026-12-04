@@ -297,6 +297,10 @@ pub struct ProductRequest {
     /// `product.json`. Absent: a run of its own, as before.
     #[serde(default)]
     project_dir: Option<String>,
+    /// "Tôi đã tự kiểm tra khớp mẫu, vẫn dựng" (#1109): the match gate lets the project's unconfirmed outside
+    /// footage through and records the confirmation on each of those items.
+    #[serde(default)]
+    match_confirmed: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -401,6 +405,10 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
         product_sources(&visuals, request.music.as_deref(), request.background.as_deref(), library_dir().ok().as_deref())?;
     let reuse = request.reuse_audio_from.as_deref().map(product_dir).transpose()?;
     let project = request.project_dir.as_deref().map(crate::product_project::project_dir).transpose()?;
+    if let Some(dir) = &project {
+        // the SKU match gate (#1109), before any run folder is made
+        crate::product_match::gate(dir, &visuals, request.match_confirmed)?;
+    }
     let beside_reuse = reuse.as_deref().and_then(|dir| dir.ancestors().find(|part| part.file_name().is_some_and(|name| name == "DubFlow Output")))
         .and_then(Path::parent).map(Path::to_path_buf);
     let started = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();

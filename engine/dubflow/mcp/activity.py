@@ -93,6 +93,7 @@ def label(tool: str, args: dict[str, Any]) -> str:
                                           if isinstance(args.get("project"), dict) else "Tạo dự án sản phẩm",
         "update_product_project": lambda: f"Sửa dự án sản phẩm {_folder_name(args.get('project_dir'))}: "
                                           + ", ".join(sorted(args.get("changes") or {}) if isinstance(args.get("changes"), dict) else [])[:80],
+        "verify_product_match": lambda: f"Kiểm định khớp mẫu dự án sản phẩm {_folder_name(args.get('project_dir'))}",
         # #998: lồng tiếng through the app's queue.
         "queue_dubbing_job": lambda: f"Gửi video vào Hàng đợi lồng tiếng: {Path(str(args.get('video') or '')).name[:100]}",
         "get_dubbing_job": lambda: f"Xem tiến độ lồng tiếng {arg('id', 40)}",

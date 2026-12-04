@@ -15,6 +15,7 @@ import { createVoiceSampler } from "./features/voices/sample.ts";
 import { QueueController, type QueueJob, type SnapshotStorage } from "./features/queue/model.ts";
 import { agentJobPlan, isAgentJob, parseInboxRequests, type AgentJobPlan } from "./features/queue/inbox.ts";
 import { applyAgentEdit, parseEditRequests } from "./features/edit/agent.ts";
+import { parseMatchRequests } from "./features/product/match.ts";
 import {
   DEFAULTS_KEY, FIRST_RUN_DEFAULTS, LEGACY_DEFAULTS_KEY, readJobDefaults, serializeJobDefaults, type JobDefaults,
 } from "./features/queue/defaults.ts";
@@ -1403,6 +1404,12 @@ async function takeInbox(): Promise<void> {
       });
       await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
       if (report.state === "SAVED" || report.state === "EXPORTING") showNotice(`Agent đã chỉnh sửa video: ${report.message}`);
+    }
+    // An agent's SKU match check (#1109): run with Bán hàng's AI, whose key the agent never sees.
+    for (const request of parseMatchRequests(taken)) {
+      const report = await productStudio.agentMatch(request);
+      await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
+      if (report.state === "STARTED") showNotice(`Agent yêu cầu kiểm định khớp mẫu SKU. ${report.message}`);
     }
   } catch {
     // An older host or a busy disk: the requests wait for the next look.

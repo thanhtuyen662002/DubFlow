@@ -25,6 +25,8 @@ export type ProductRequest = {
   visionAi?: { provider: string };
   /** The SKU project (ADR-0065) the run is made in and recorded by; absent, a run of its own as before. */
   projectDir?: string;
+  /** "Tôi đã tự kiểm tra khớp mẫu, vẫn dựng" (#1109): the match gate lets unconfirmed outside footage through. */
+  matchConfirmed?: boolean;
 };
 
 /** `.dubflow-work/status.json`, written by `engine.dubflow.product`. */
