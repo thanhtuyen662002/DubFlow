@@ -227,7 +227,7 @@ fn take_downloads(staging: &Path, folder: &Path, urls: &[String], answer: &str) 
                 Err(_) => Err(fail("Không thấy ảnh vừa tải")),
             }
         } else {
-            let reason: String = item["error"].as_str().unwrap_or("Không tải được ảnh").chars().filter(|ch| !ch.is_control()).take(200).collect();
+            let reason: String = item["error"].as_str().filter(|text| !text.trim().is_empty()).unwrap_or("Không tải được ảnh").chars().filter(|ch| !ch.is_control()).take(200).collect();
             Err(reason)
         };
         match result {
