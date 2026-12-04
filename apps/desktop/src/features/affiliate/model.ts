@@ -1,17 +1,61 @@
 /** Nguồn sản phẩm, the Affiliate Hub (ADR-0065, #1111): the tabs, what a page reading holds, and how it reaches the
  * Bán hàng page. The host reads and checks the page (`affiliate.rs`); this side checks it again and never shows any
  * of it as HTML. */
-import { AFFILIATE_LINK_HOSTS, allowedUrl, MEDIA_HOSTS, PRODUCT_LINK_HOSTS, type Platform } from "../product/project.ts";
+import { AFFILIATE_LINK_HOSTS, allowedUrl, MEDIA_HOSTS, PRODUCT_LINK_HOSTS, SOURCE_HOSTS, type Platform } from "../product/project.ts";
 
-export type HubSiteId = "shopee" | "shopee_affiliate" | "tiktok_shop" | "tiktok_creator";
+export type HubSiteId = "shopee" | "shopee_affiliate" | "tiktok_shop" | "tiktok_creator" | "1688" | "taobao";
 
-/** The dialog's tabs, in order; the host opens each one's start page (`affiliate.rs::SITES`). */
-export const HUB_SITES: ReadonlyArray<{ id: HubSiteId; label: string; hint: string }> = [
-  { id: "shopee", label: "Shopee", hint: "shopee.vn: tìm sản phẩm, mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
-  { id: "shopee_affiliate", label: "Shopee Affiliate", hint: "affiliate.shopee.vn: đăng nhập, bấm “Lấy link” của sản phẩm, rồi “Dán link Affiliate từ Clipboard”." },
-  { id: "tiktok_shop", label: "TikTok Shop", hint: "tiktok.com/shop: mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
-  { id: "tiktok_creator", label: "TikTok Creator Center", hint: "affiliate.tiktok.com: đăng nhập tài khoản nhà sáng tạo, sao chép link sản phẩm rồi “Dán link Affiliate từ Clipboard”." },
+/**
+ * The dialog's tabs, in order; the host opens each one's start page (`affiliate.rs::SITES`). `product` pages are read
+ * by "Lưu sản phẩm vào dự án"; `source` pages (1688 / Taobao, #1112) by "Lấy từ khóa & video từ trang".
+ */
+export const HUB_SITES: ReadonlyArray<{ id: HubSiteId; label: string; kind: "product" | "source"; hint: string }> = [
+  { id: "shopee", label: "Shopee", kind: "product", hint: "shopee.vn: tìm sản phẩm, mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
+  { id: "shopee_affiliate", label: "Shopee Affiliate", kind: "product", hint: "affiliate.shopee.vn: đăng nhập, bấm “Lấy link” của sản phẩm, rồi “Dán link Affiliate từ Clipboard”." },
+  { id: "tiktok_shop", label: "TikTok Shop", kind: "product", hint: "tiktok.com/shop: mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
+  { id: "tiktok_creator", label: "TikTok Creator Center", kind: "product", hint: "affiliate.tiktok.com: đăng nhập tài khoản nhà sáng tạo, sao chép link sản phẩm rồi “Dán link Affiliate từ Clipboard”." },
+  { id: "1688", label: "1688", kind: "source", hint: "1688.com: bấm biểu tượng máy ảnh ở ô tìm kiếm và chọn ảnh mẫu (thư mục ảnh mẫu đã mở sẵn), hoặc kéo ảnh từ thư mục vào trang; mở sản phẩm khớp rồi bấm “Lấy từ khóa & video từ trang”." },
+  { id: "taobao", label: "Taobao", kind: "source", hint: "taobao.com: bấm biểu tượng máy ảnh ở ô tìm kiếm và chọn ảnh mẫu (thư mục ảnh mẫu đã mở sẵn), hoặc kéo ảnh vào trang; mở sản phẩm khớp rồi bấm “Lấy từ khóa & video từ trang”." },
 ];
+
+/** The kind of a tab. */
+export function siteKind(id: HubSiteId): "product" | "source" {
+  return HUB_SITES.find((site) => site.id === id)?.kind ?? "product";
+}
+
+/** 1688 / Taobao intro videos (`product_footage.rs::VIDEO_HOSTS`). */
+export const VIDEO_HOSTS = ["*.alicdn.com", "cloud.video.taobao.com"] as const;
+
+/** What "Lấy từ khóa & video từ trang" read from a 1688 / Taobao page (`affiliate.rs::SourceRead`). */
+export type SourceRead = { platform: "1688" | "taobao"; pageUrl: string; keywords: string[]; videos: string[] };
+
+/** The host's reading of a 1688 / Taobao page, checked again; null when it is not one. */
+export function parseSource(value: unknown): SourceRead | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.platform !== "1688" && raw.platform !== "taobao") return null;
+  const keywords = (Array.isArray(raw.keywords) ? raw.keywords : []).filter((item): item is string => typeof item === "string" && /[㐀-鿿]/.test(item))
+    .map((item) => item.slice(0, 100)).slice(0, 10);
+  return { platform: raw.platform, pageUrl: allowedUrl(raw.pageUrl, SOURCE_HOSTS) ?? "", keywords, videos: links(raw.videos, VIDEO_HOSTS, 5) };
+}
+
+/** The words a Khám phá search adds for clean footage (the owner's three, from `discovery/model.ts::SUFFIXES`). */
+export const SEARCH_SUFFIXES = ["空镜", "无字幕", "4K 超清"] as const;
+
+/** A Khám phá search from a Chinese title: its first 30 characters, then the suffix (at most 100 in all). */
+export function searchText(keyword: string, suffix: string): string {
+  const base = keyword.replace(/\s+/g, " ").trim().slice(0, 30).trim();
+  return [base, suffix.trim()].filter(Boolean).join(" ").slice(0, 100);
+}
+
+/** The line after the 1688 / Taobao save. */
+export function sourceSavedNote(keywords: number, added: number, failed: ReadonlyArray<{ error: string }>, tried: number): string {
+  const parts: string[] = [];
+  if (keywords) parts.push(`Đã lưu ${keywords} từ khóa tiếng Trung vào dự án.`);
+  if (tried) parts.push(added ? `Đã thêm ${added} video vào footage của dự án (cần kiểm định khớp mẫu trước khi dựng).` : "Chưa thêm được video nào.");
+  if (failed.length) parts.push(`${failed.length} video không tải được: ${failed[0]?.error ?? ""}`);
+  return parts.join(" ") || "Chưa chọn từ khóa hay video nào.";
+}
 
 /** The most photos a project keeps as its reference set (`product_project.rs::MAX_REFERENCES`). */
 export const MAX_REFERENCES = 10;

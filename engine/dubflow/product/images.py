@@ -12,8 +12,14 @@ checks each file again (format by its first bytes, size in pixels, at most 20 MB
   at most :data:`MAX_PHOTOS` photos per call.
 - Only JPEG, PNG, WebP or BMP by the first bytes; anything else (an HTML error page, AVIF, GIF, SVG) is refused.
 
-Run as ``python -m engine.dubflow.product.images --out <staging folder> <url>...``: the photos become
-``<staging>/01.img``, ``02.img``… and one JSON line on stdout says, per link, the file or the error (in Vietnamese).
+Intro videos (#1112). "Lấy từ khóa & video từ trang" on a 1688 / Taobao page lists the videos the page shows; the
+ones the user keeps come here with ``--kind video``: only https links on :data:`VIDEO_HOSTS` (``*.alicdn.com``,
+``cloud.video.taobao.com``), redirects kept on that list, at most :data:`MAX_VIDEO_BYTES` and :data:`VIDEO_TIMEOUT_S`
+each, at most :data:`MAX_VIDEOS` per call, and only MP4/MOV (``ftyp``) or WebM (EBML) by the first bytes.
+
+Run as ``python -m engine.dubflow.product.images [--kind image|video] --out <staging folder> <url>...``: the files become
+``<staging>/01.img``, ``02.img``… (``01.vid``… for videos) and one JSON line on stdout says, per link, the file or the
+error (in Vietnamese).
 """
 
 from __future__ import annotations
@@ -37,17 +43,38 @@ MAX_REDIRECTS = 3
 CHUNK = 256 * 1024
 #: The image formats the reference set accepts (``product_match.rs::image_info``); no AVIF: it is never asked for.
 ACCEPT = "image/webp,image/jpeg,image/png,image/bmp;q=0.9,*/*;q=0.1"
+#: 1688 / Taobao intro videos (a subset of MEDIA_HOSTS).
+VIDEO_HOSTS = ("*.alicdn.com", "cloud.video.taobao.com")
+MAX_VIDEOS = 5
+MAX_VIDEO_BYTES = 300 * 1024 * 1024
+VIDEO_TIMEOUT_S = 120.0
+VIDEO_ACCEPT = "video/mp4,video/webm;q=0.9,*/*;q=0.1"
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
 
 
 class ImageFetchError(Exception):
-    """A photo that was not downloaded; the message is shown to the user as is."""
+    """A photo or video that was not downloaded; the message is shown to the user as is."""
 
 
 def media_url(value: Any) -> str | None:
     """``value`` when it is an https link on the image CDN allowlist, else None (also for ``""``)."""
     found = allowed_url(value, MEDIA_HOSTS)
     return found or None
+
+
+def video_url(value: Any) -> str | None:
+    """``value`` when it is an https link on the intro video allowlist, else None (also for ``""``)."""
+    found = allowed_url(value, VIDEO_HOSTS)
+    return found or None
+
+
+def video_kind(head: bytes) -> str | None:
+    """The container by the first bytes: ``mp4`` or ``mov`` (an ISO ``ftyp`` box) or ``webm`` (EBML); else None."""
+    if head[4:8] == b"ftyp":
+        return "mov" if head[8:12] == b"qt  " else "mp4"
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return "webm"
+    return None
 
 
 def image_kind(head: bytes) -> str | None:
@@ -64,22 +91,27 @@ def image_kind(head: bytes) -> str | None:
 
 
 class _AllowedRedirects(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to another link on the allowlist, at most MAX_REDIRECTS times."""
+    """Follows a redirect only to another link on ``hosts``, at most MAX_REDIRECTS times."""
 
     max_redirections = MAX_REDIRECTS
     max_repeats = MAX_REDIRECTS
 
+    def __init__(self, hosts: tuple[str, ...] = MEDIA_HOSTS, what: str = "Ảnh") -> None:
+        super().__init__()
+        self._hosts = hosts
+        self._what = what
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001 - urllib's signature
-        if media_url(newurl) is None:
-            raise ImageFetchError("Ảnh chuyển hướng sang máy chủ ngoài danh sách cho phép")
+        if not allowed_url(newurl, self._hosts):
+            raise ImageFetchError(f"{self._what} chuyển hướng sang máy chủ ngoài danh sách cho phép")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _opener() -> urllib.request.OpenerDirector:
+def _opener(hosts: tuple[str, ...] = MEDIA_HOSTS, what: str = "Ảnh") -> urllib.request.OpenerDirector:
     """https only, no cookie jar, redirects checked; system proxy settings still apply."""
     opener = urllib.request.OpenerDirector()
     for handler in (urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=ssl.create_default_context()),
-                    urllib.request.HTTPDefaultErrorHandler(), _AllowedRedirects(), urllib.request.HTTPErrorProcessor()):
+                    urllib.request.HTTPDefaultErrorHandler(), _AllowedRedirects(hosts, what), urllib.request.HTTPErrorProcessor()):
         opener.add_handler(handler)
     return opener
 
@@ -87,25 +119,29 @@ def _opener() -> urllib.request.OpenerDirector:
 Open = Callable[[urllib.request.Request, float], Any]
 
 
-def _default_open(request: urllib.request.Request, timeout: float) -> Any:
-    return _opener().open(request, timeout=timeout)
+def fetch(url: str, target: Path, *, open_url: Open | None = None, timeout: float | None = None, video: bool = False) -> str:
+    """Download one photo (or, with ``video``, one intro video) to ``target``; returns its format.
 
-
-def fetch(url: str, target: Path, *, open_url: Open | None = None, timeout: float = TIMEOUT_S) -> str:
-    """Download one photo to ``target``; returns its format. Raises ImageFetchError with the reason."""
-    link = media_url(url)
+    Raises ImageFetchError with the reason; nothing is left at ``target`` then.
+    """
+    hosts, what = (VIDEO_HOSTS, "Video") if video else (MEDIA_HOSTS, "Ảnh")
+    limit = MAX_VIDEO_BYTES if video else MAX_BYTES
+    too_big = f"{what} quá lớn (tối đa {limit // (1024 * 1024)} MB)"
+    link = video_url(url) if video else media_url(url)
     if link is None:
-        raise ImageFetchError("Link ảnh không thuộc máy chủ ảnh Shopee/TikTok/Alibaba được phép (chỉ https)")
-    request = urllib.request.Request(link, headers={"Accept": ACCEPT, "User-Agent": USER_AGENT}, method="GET")
+        raise ImageFetchError("Link video không thuộc alicdn.com / cloud.video.taobao.com (chỉ https)" if video
+                              else "Link ảnh không thuộc máy chủ ảnh Shopee/TikTok/Alibaba được phép (chỉ https)")
+    request = urllib.request.Request(link, headers={"Accept": VIDEO_ACCEPT if video else ACCEPT, "User-Agent": USER_AGENT}, method="GET")
     partial = target.with_name(target.name + ".partial")
+    opener = open_url or (lambda request, timeout: _opener(hosts, what).open(request, timeout=timeout))
     try:
-        with (open_url or _default_open)(request, timeout) as response:
+        with opener(request, timeout if timeout is not None else (VIDEO_TIMEOUT_S if video else TIMEOUT_S)) as response:
             final = response.geturl() if hasattr(response, "geturl") else link
-            if media_url(final) is None:
-                raise ImageFetchError("Ảnh chuyển hướng sang máy chủ ngoài danh sách cho phép")
+            if not allowed_url(final, hosts):
+                raise ImageFetchError(f"{what} chuyển hướng sang máy chủ ngoài danh sách cho phép")
             length = response.headers.get("Content-Length") if response.headers else None
-            if length and length.strip().isdigit() and int(length) > MAX_BYTES:
-                raise ImageFetchError("Ảnh quá lớn (tối đa 20 MB)")
+            if length and length.strip().isdigit() and int(length) > limit:
+                raise ImageFetchError(too_big)
             size = 0
             kind: str | None = None
             with open(partial, "wb") as out:
@@ -114,24 +150,24 @@ def fetch(url: str, target: Path, *, open_url: Open | None = None, timeout: floa
                     if not chunk:
                         break
                     if kind is None:
-                        kind = image_kind(chunk[:32])
+                        kind = video_kind(chunk[:32]) if video else image_kind(chunk[:32])
                         if kind is None:
-                            raise ImageFetchError("Không phải ảnh JPEG, PNG, WebP hoặc BMP")
+                            raise ImageFetchError("Không phải video MP4, MOV hoặc WebM" if video else "Không phải ảnh JPEG, PNG, WebP hoặc BMP")
                     size += len(chunk)
-                    if size > MAX_BYTES:
-                        raise ImageFetchError("Ảnh quá lớn (tối đa 20 MB)")
+                    if size > limit:
+                        raise ImageFetchError(too_big)
                     out.write(chunk)
             if kind is None:
-                raise ImageFetchError("Máy chủ trả về ảnh rỗng")
+                raise ImageFetchError(f"Máy chủ trả về {what.lower()} rỗng")
         os.replace(partial, target)
         return kind
     except ImageFetchError:
         raise
     except urllib.error.HTTPError as error:
-        raise ImageFetchError(f"Máy chủ ảnh từ chối (HTTP {error.code})") from None
+        raise ImageFetchError(f"Máy chủ {what.lower()} từ chối (HTTP {error.code})") from None
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
         reason = getattr(error, "reason", error)
-        raise ImageFetchError(f"Không tải được ảnh: {str(reason)[:120]}") from None
+        raise ImageFetchError(f"Không tải được {what.lower()}: {str(reason)[:120]}") from None
     finally:
         if partial.exists():
             try:
@@ -140,13 +176,13 @@ def fetch(url: str, target: Path, *, open_url: Open | None = None, timeout: floa
                 pass
 
 
-def fetch_all(urls: list[str], out: Path, *, open_url: Open | None = None) -> list[dict[str, str]]:
-    """Each link to ``out/NN.img`` in order; a failed photo never stops the others."""
+def fetch_all(urls: list[str], out: Path, *, open_url: Open | None = None, video: bool = False) -> list[dict[str, str]]:
+    """Each link to ``out/NN.img`` (``NN.vid``) in order; a failed one never stops the others."""
     results: list[dict[str, str]] = []
-    for index, url in enumerate(urls[:MAX_PHOTOS], start=1):
-        name = f"{index:02d}.img"
+    for index, url in enumerate(urls[:MAX_VIDEOS if video else MAX_PHOTOS], start=1):
+        name = f"{index:02d}.{'vid' if video else 'img'}"
         try:
-            fetch(url, out / name, open_url=open_url)
+            fetch(url, out / name, open_url=open_url, video=video)
             results.append({"url": url, "file": name, "error": ""})
         except ImageFetchError as error:
             results.append({"url": url, "file": "", "error": str(error)})
@@ -155,17 +191,19 @@ def fetch_all(urls: list[str], out: Path, *, open_url: Open | None = None) -> li
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m engine.dubflow.product.images")
+    parser.add_argument("--kind", choices=("image", "video"), default="image")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("urls", nargs="+")
     args = parser.parse_args(argv)
     out: Path = args.out
+    video = args.kind == "video"
     if not out.is_dir() or out.is_symlink():
         print(json.dumps({"schema_version": 1, "error": "Thư mục tạm không hợp lệ"}))
         return 2
-    if len(args.urls) > MAX_PHOTOS:
-        print(json.dumps({"schema_version": 1, "error": "Chọn tối đa 10 ảnh"}))
+    if len(args.urls) > (MAX_VIDEOS if video else MAX_PHOTOS):
+        print(json.dumps({"schema_version": 1, "error": "Chọn tối đa 5 video" if video else "Chọn tối đa 10 ảnh"}))
         return 2
-    print(json.dumps({"schema_version": 1, "items": fetch_all(args.urls, out)}))
+    print(json.dumps({"schema_version": 1, "items": fetch_all(args.urls, out, video=video)}))
     return 0
 
 
