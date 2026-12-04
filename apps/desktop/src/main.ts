@@ -143,6 +143,8 @@ type FetchEntry = {
   renewing: boolean;
   /** Finished; being copied to the download folder. */
   saving: boolean;
+  /** "Gắn vào SKU đang mở" (Khám phá, #1112): once finished, the video joins this Bán hàng project's footage. */
+  attach?: { dir: string; pageUrl: string };
 };
 const fetches = new Map<string, FetchEntry>();
 /** Hàng đợi (mounted with the other pages below). */
@@ -1852,7 +1854,7 @@ async function cancelFetch(scanId: string): Promise<void> {
 /** Start a failed link again; the new download takes over its place in the player. */
 async function refetch(entry: FetchEntry, authRetried = entry.authRetried): Promise<void> {
   const { status } = entry;
-  const scanId = await startFetch(status.url, status.title ?? undefined, authRetried);
+  const scanId = await startFetch(status.url, status.title ?? undefined, authRetried, entry.attach);
   const wasSelected = selectedFetchId === status.scan_id;
   window.clearTimeout(entry.timer);
   fetches.delete(status.scan_id);
@@ -2002,6 +2004,11 @@ async function finishFetch(entry: FetchEntry, mediaPath: string): Promise<void> 
   // The finished download joins Hàng đợi; the player follows it when its row was the one shown.
   media?.add([{ path, title, originUrl: status.url, outputDir }], mediaShowing === status.scan_id);
   renderFetches();
+  // "Gắn vào SKU đang mở": the queue keeps its copy; the project's footage folder gets its own.
+  if (entry.attach) {
+    void productStudio.importFootage(entry.attach.dir, path, entry.attach.pageUrl)
+      .catch((error) => showError(`Không gắn được “${title}” vào SKU: ${String(error).replace(/^Error: /, "").slice(0, 200)}`));
+  }
 }
 
 // Rail navigation between the queue and the other screens.
@@ -2021,6 +2028,9 @@ const discovery = mountDiscovery(invoke, async (url, title) => { await startFetc
   // Only with a key the user already saved; the phrase alone goes to that provider.
   const key = claudeKey.read();
   return key ? chineseKeyword(claudeKey.provider(), key, text) : null;
+}, {
+  target: () => productStudio.projectTarget(),
+  add: async (url, title, target) => { await startFetch(url, title, false, target); },
 });
 const aiSettings = mountAiSettings(claudeKey, () => openSettings("account"), invoke, playableUrl);
 // The saved keys load while the app starts: Cài đặt drawn before they arrived said "Chưa có khóa …" though a job then
@@ -2068,6 +2078,8 @@ async function playableUrl(path: string): Promise<string | null> {
 }
 const productStudio = mountProductStudio(invoke, claudeKey, {
   outputRoot, cpuOnly, roots: outputRoots, mediaUrl: playableUrl, fromQueue: () => void pickForProduct(), onWindowMoved,
+  // "Tìm trên Khám phá" (Nguồn sản phẩm, 1688 / Taobao): the Chinese title, with its suffix, searched on Khám phá.
+  search: (text) => void navigate("discover").then(() => discovery.searchFor(text)),
   edit: (video) => void editVideo({ id: video.outputPath, kind: "product", outputPath: video.outputPath, displayName: video.displayName }, "product"),
 });
 const compilation = mountCompilation(invoke, claudeKey, {
@@ -2285,7 +2297,7 @@ for (const [id, view] of [["#nav-media", "media"], ["#nav-queue", "queue"], ["#n
   });
 }
 
-async function startFetch(url: string, title?: string, authRetried = false): Promise<string> {
+async function startFetch(url: string, title?: string, authRetried = false, attach?: FetchEntry["attach"]): Promise<string> {
   // A Douyin link is opened in DubFlow's browser first to read the video's
   // details (a few seconds). The saved session is refreshed alongside, never
   // in the way: it is only the fallback when the page cannot be read.
@@ -2314,7 +2326,7 @@ async function startFetch(url: string, title?: string, authRetried = false): Pro
   } finally {
     if (queueState.textContent === note) showError("");
   }
-  const entry: FetchEntry = { status: started.status, outputDir: started.output_dir, timer: 0, samples: [], authRetried, renewing: false, saving: false };
+  const entry: FetchEntry = { status: started.status, outputDir: started.output_dir, timer: 0, samples: [], authRetried, renewing: false, saving: false, attach };
   fetches.set(started.status.scan_id, entry);
   scheduleFetchPoll(entry);
   renderFetches();

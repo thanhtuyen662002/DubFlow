@@ -1178,6 +1178,45 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
           "https://down-vn.img.susercontent.com/file/preview-c", "https://down-vn.img.susercontent.com/file/preview-d"],
       } as T;
     case "affiliate_clipboard_link": return "https://s.shopee.vn/PreviewAb12" as T;
+    // #1112: a 1688 / Taobao page's titles and intro videos, and footage joining the project like product_footage.rs.
+    case "affiliate_source_read":
+      if (previewHubSite !== "1688" && previewHubSite !== "taobao") throw "Hãy mở trang sản phẩm 1688 hoặc Taobao trước";
+      return {
+        platform: previewHubSite, pageUrl: previewHubSite === "1688" ? "https://detail.1688.com/offer/7001.html" : "https://item.taobao.com/item.htm?id=7001",
+        keywords: ["不锈钢保温杯500ml大容量 男女便携", "保温杯 316不锈钢"],
+        videos: ["https://cloud.video.taobao.com/play/u/1/p/1/e/6/t/1/preview-a.mp4", "https://img.alicdn.com/imgextra/i1/preview-b.mp4"],
+      } as T;
+    case "product_reference_folder": console.info("[preview] product_reference_folder", args.dir); return null as T;
+    case "product_project_keywords": {
+      const dir = String(args.dir);
+      const project = previewProject(dir);
+      const known = Array.isArray(project.source_keywords_zh) ? project.source_keywords_zh as string[] : [];
+      const keywords = [...new Set([...(args.keywords as string[]), ...known])].slice(0, 10);
+      return previewSaved(dir, { ...project, source_keywords_zh: keywords }) as T;
+    }
+    case "product_footage_fetch": case "product_footage_import": {
+      const dir = String(args.dir);
+      const project = previewProject(dir);
+      const footage = Array.isArray(project.footage_items) ? [...project.footage_items as Record<string, unknown>[]] : [];
+      const failed: Array<{ url: string; error: string }> = [];
+      const added: string[] = [];
+      const links = command === "product_footage_fetch" ? args.urls as string[] : [String(args.path)];
+      for (const link of links) {
+        if (link.endsWith("-b.mp4")) {
+          failed.push({ url: link, error: "Máy chủ video từ chối (HTTP 403)" });
+          continue;
+        }
+        const sha = [...link].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7).toString(16).padStart(16, "0").slice(0, 16);
+        const path = command === "product_footage_fetch" ? `${dir}\\footage\\${String(args.origin)}-${sha}.mp4` : `${dir}\\footage\\${link.split(/[\\/]/).pop()}`;
+        if (!footage.some((item) => String(item.path).toLowerCase() === path.toLowerCase())) {
+          footage.push({ path, origin: command === "product_footage_fetch" ? String(args.origin) : String(args.origin ?? "discover"), page_url: String(args.pageUrl ?? ""), use: true,
+            match: { status: "UNCHECKED", reason_vi: "", confidence: 0, override: false, cache_key: "", checked_at: null } });
+        }
+        added.push(path);
+      }
+      const saved = previewSaved(dir, { ...project, footage_items: footage }) as Record<string, unknown>;
+      return (command === "product_footage_fetch" ? { ...saved, added, failed } : { ...saved, path: added[0] ?? "" }) as T;
+    }
     case "product_reference_fetch": {
       const dir = String(args.dir);
       const project = previewProject(dir);

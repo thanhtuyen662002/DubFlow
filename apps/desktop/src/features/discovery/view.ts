@@ -88,16 +88,30 @@ function dropPlayer(node: Element | null | undefined): void {
   node.remove();
 }
 
+/** "Gắn vào SKU đang mở": the Bán hàng project open now, and a video that downloads into it. */
+export type DiscoveryAttach = {
+  target(): { dir: string; label: string } | null;
+  add(url: string, title: string | undefined, target: { dir: string; pageUrl: string }): Promise<void>;
+};
+
+const NO_PROJECT = "Mở hoặc tạo dự án ở trang Bán hàng trước (nhập tên sản phẩm hoặc mã SKU)";
+
 /**
  * Wire the "Khám phá" view. `enqueue` downloads one link (with its title) into the queue;
  * `glossEngine` says which translator may gloss keywords ("hachimi" only once
  * the user accepted its licence warning); `onWindowMoved` reports moves of the
  * app window (the discovery page moves with it). `aiChinese`, when given, turns a
  * Vietnamese phrase into a Chinese keyword with the user's saved AI key (null
- * without a key); it is the fallback when the web translators fail.
+ * without a key); it is the fallback when the web translators fail. `attach`, when given, is "Gắn vào SKU đang mở"
+ * (#1112): the video downloads through Hàng đợi as with "Thêm vào Hàng đợi" and then joins the Bán hàng project open
+ * when it was pressed.
  */
 export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: string) => Promise<void>, glossEngine: () => "argos" | "hachimi",
-  onWindowMoved: (listener: () => void) => void, aiChinese?: (text: string) => Promise<string | null>): { show(): void; hide(): void } {
+  onWindowMoved: (listener: () => void) => void, aiChinese?: (text: string) => Promise<string | null>, attach?: DiscoveryAttach): {
+  show(): void; hide(): void;
+  /** Search this text now (from Nguồn sản phẩm's "Tìm trên Khám phá"). */
+  searchFor(text: string): void;
+} {
   const tabs = $("#platform-tabs");
   const trendList = $("#trend-list");
   // Two tabs like a studio's discover page: the video grid, or the hot topics as a grid of their own.
@@ -136,6 +150,7 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
   const selectAll = $<HTMLInputElement>("#select-all");
   const selectedCount = $("#selected-count");
   const addButton = $<HTMLButtonElement>("#discover-add");
+  const attachButton = $<HTMLButtonElement>("#discover-attach");
   const results = $("#discover-results");
   const more = $<HTMLButtonElement>("#discover-more");
   const suffixRow = $("#suffix-chips");
@@ -182,6 +197,7 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
   const playerSub = $("#pop-sub");
   const playerToggle = $<HTMLButtonElement>("#pop-toggle");
   const playerDownload = $<HTMLButtonElement>("#pop-download");
+  const playerAttach = $<HTMLButtonElement>("#pop-attach");
   const playerState = $("#pop-state");
 
   const cards = new Map<string, Card>();
@@ -793,6 +809,7 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
     playing = { video };
     playerState.textContent = "";
     playerDownload.disabled = false;
+    renderAttach();
     dropPlayer(stage.firstElementChild);
     stage.replaceChildren();
     const source = previewSource(video, { muted: false });
@@ -859,6 +876,35 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
     selectAll.checked = shown.length > 0 && shown.every((video) => selected.has(video.pageUrl));
     addButton.disabled = count === 0;
     addButton.textContent = count ? `Thêm ${count} video vào Hàng đợi` : "Thêm vào Hàng đợi";
+    renderAttach(count);
+  }
+
+  /** "Gắn vào SKU đang mở" follows the selection and the project open on Bán hàng. */
+  function renderAttach(count = videos.filter((video) => selected.has(video.pageUrl)).length): void {
+    const project = openProject();
+    attachButton.hidden = playerAttach.hidden = !attach;
+    attachButton.disabled = count === 0 || !project;
+    attachButton.textContent = count ? `Gắn ${count} video vào SKU đang mở` : "Gắn vào SKU đang mở";
+    attachButton.title = playerAttach.title = project
+      ? `Tải qua Hàng đợi; xong thì gắn vào thư mục footage của dự án “${project.label}”` : NO_PROJECT;
+    playerAttach.disabled = !project;
+  }
+
+  /** The Bán hàng project open now; null before that page is ready. */
+  function openProject(): { dir: string; label: string } | null {
+    try {
+      return attach?.target() ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** One video through Hàng đợi into the project open now. */
+  async function attachVideo(video: DiscoveredVideo): Promise<string> {
+    const project = openProject();
+    if (!attach || !project) throw new Error(NO_PROJECT);
+    await attach.add(await fetchUrlOf(video), downloadTitle(video), { dir: project.dir, pageUrl: video.pageUrl });
+    return project.label;
   }
 
   function resetResults(): void {
@@ -1450,6 +1496,25 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
     state.textContent = `Đã đưa ${added} video về Hàng đợi.` + (failures.length ? ` ${failures.length} video lỗi: ${failures[0]}` : ADDED_NOTE);
     renderResults();
   });
+  attachButton.addEventListener("click", async () => {
+    const picks = videos.filter((video) => selected.has(video.pageUrl));
+    attachButton.disabled = true;
+    let added = 0;
+    let label = "";
+    const failures: string[] = [];
+    for (const video of picks) {
+      try {
+        label = await attachVideo(video);
+        added += 1;
+        selected.delete(video.pageUrl);
+      } catch (error) {
+        failures.push(String(error).replace(/^Error: /, "").slice(0, 120));
+      }
+    }
+    state.textContent = (added ? `Đang tải ${added} video qua Hàng đợi; xong sẽ gắn vào dự án “${label}”.` : "")
+      + (failures.length ? ` ${failures.length} video lỗi: ${failures[0]}` : "");
+    renderResults();
+  });
 
   const glossChanged = (from: HTMLInputElement): void => {
     glossToggle.checked = titleGlossToggle.checked = from.checked;
@@ -1503,6 +1568,25 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
     if (playing?.video === video) closePlayer();
     state.textContent = `Đã đưa 1 video về Hàng đợi.${ADDED_NOTE}`;
   });
+  playerAttach.addEventListener("click", async () => {
+    if (!playing) return;
+    const { video } = playing;
+    playerAttach.disabled = true;
+    playerState.textContent = "Đang thêm vào Hàng đợi…";
+    let label = "";
+    try {
+      label = await attachVideo(video);
+    } catch (error) {
+      if (playing?.video === video) {
+        playerState.textContent = `Không gắn được: ${String(error).replace(/^Error: /, "").slice(0, 160)}`;
+        playerAttach.disabled = false;
+      }
+      return;
+    }
+    setSelected(video, false);
+    if (playing?.video === video) closePlayer();
+    state.textContent = `Đang tải 1 video qua Hàng đợi; xong sẽ gắn vào dự án “${label}”.`;
+  });
   $("#pop-close").addEventListener("click", () => closePlayer());
   player.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
@@ -1528,13 +1612,22 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
   }));
 
   renderTabs();
+  renderAttach(0);
   return {
+    searchFor(text: string) {
+      showTab("video");
+      kind.value = "search";
+      query.value = text.slice(0, 100);
+      renderTabs();
+      void search();
+    },
     show() {
       // Every visit: the cached list (under 5 minutes old) at once, otherwise a fresh one. A first load that
       // failed (no network at start, a site refusing) is tried again instead of waiting for "Làm mới".
       void loadTrends();
       screenShown = true;
       renderPage();
+      renderAttach();
       query.focus();
     },
     /** The view is leaving the screen: stop anything playing and hide the page (it stays loaded). */

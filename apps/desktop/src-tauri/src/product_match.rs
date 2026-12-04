@@ -104,7 +104,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// A plain folder inside the project, made when missing; refused when it is a link.
-fn inner_dir(dir: &Path, name: &str) -> Result<PathBuf, String> {
+pub(crate) fn inner_dir(dir: &Path, name: &str) -> Result<PathBuf, String> {
     let folder = dir.join(name);
     if !folder.exists() {
         fs::create_dir_all(&folder).map_err(|error| fail(format!("Không tạo được thư mục {name}: {error}")))?;
@@ -127,7 +127,7 @@ fn reset_checks(project: &mut Value) {
     }
 }
 
-fn reply(dir: &Path, project: Value) -> Value {
+pub(crate) fn reply(dir: &Path, project: Value) -> Value {
     json!({"dir": display_path(dir), "project": project})
 }
 
@@ -200,9 +200,9 @@ const FETCH_DIR: &str = ".reference-fetch";
 /// The longest a download of up to 10 photos may take (20 s each in `images.py`, plus starting Python).
 const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(240);
 
-/// One staged photo's place in the download's answer: `NN.img`, nothing else.
-fn staged_name(value: &str) -> bool {
-    value.len() == 6 && value.ends_with(".img") && value[..2].bytes().all(|byte| byte.is_ascii_digit())
+/// One staged file's place in the download's answer: `NN.<extension>` (`img` for photos, `vid` for videos), nothing else.
+pub(crate) fn staged_name(value: &str, extension: &str) -> bool {
+    value.len() == 3 + extension.len() && value[2..].strip_prefix('.') == Some(extension) && value.bytes().take(2).all(|byte| byte.is_ascii_digit())
 }
 
 /// The download's answer (`images.py`'s JSON line): the photos that arrived, checked again and kept in `reference\`,
@@ -216,7 +216,7 @@ fn take_downloads(staging: &Path, folder: &Path, urls: &[String], answer: &str) 
     let (mut added, mut failed) = (Vec::new(), Vec::new());
     for (url, item) in urls.iter().zip(items.iter()) {
         let file = item["file"].as_str().unwrap_or_default();
-        let result = if staged_name(file) {
+        let result = if staged_name(file, "img") {
             let path = staging.join(file);
             match fs::symlink_metadata(&path) {
                 Ok(metadata) if metadata.is_file() && !crate::product::is_redirect(&metadata) && metadata.len() <= MAX_REFERENCE_BYTES => {
@@ -238,12 +238,12 @@ fn take_downloads(staging: &Path, folder: &Path, urls: &[String], answer: &str) 
     Ok((added, failed))
 }
 
-/// Run `engine.dubflow.product.images` for `urls` into `staging`; its JSON line.
-fn download(staging: &Path, urls: &[String]) -> Result<String, String> {
+/// Run `engine.dubflow.product.images --kind <kind>` for `urls` into `staging`, for at most `limit`; its JSON line.
+pub(crate) fn download(staging: &Path, urls: &[String], kind: &str, limit: std::time::Duration) -> Result<String, String> {
     let root = version_root()?;
     let mut command = Command::new(root.join("runtime").join("python.exe"));
     command.current_dir(root.join("app"))
-        .args(["-B", "-m", "engine.dubflow.product.images", "--out"]).arg(staging)
+        .args(["-B", "-m", "engine.dubflow.product.images", "--kind", kind, "--out"]).arg(staging)
         .args(urls)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
@@ -253,11 +253,11 @@ fn download(staging: &Path, urls: &[String]) -> Result<String, String> {
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < FETCH_LIMIT => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Ok(None) if started.elapsed() < limit => std::thread::sleep(std::time::Duration::from_millis(100)),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(fail("Tải ảnh quá lâu; hãy thử lại với ít ảnh hơn"));
+                return Err(fail("Tải quá lâu; hãy thử lại với ít mục hơn"));
             }
         }
     }
@@ -288,7 +288,7 @@ pub async fn product_reference_fetch(dir: String, urls: Vec<String>) -> Result<V
     fs::create_dir(&staging).map_err(|error| fail(format!("Không tạo được thư mục tạm: {error}")))?;
     let job = {
         let (staging, urls, folder) = (staging.clone(), urls.clone(), folder.clone());
-        tauri::async_runtime::spawn_blocking(move || download(&staging, &urls).and_then(|answer| take_downloads(&staging, &folder, &urls, &answer)))
+        tauri::async_runtime::spawn_blocking(move || download(&staging, &urls, "image", FETCH_LIMIT).and_then(|answer| take_downloads(&staging, &folder, &urls, &answer)))
     };
     let outcome = job.await.map_err(|error| fail(error.to_string())).and_then(|result| result);
     // the folder was made fresh above and holds only the download's own files
@@ -560,7 +560,8 @@ mod tests {
         assert_eq!(reasons[2], "Máy chủ ảnh từ chối (HTTP 403)");
         assert!(take_downloads(&staging, &folder, &urls, "{\"error\": \"Chọn tối đa 10 ảnh\"}").unwrap_err().contains("tối đa 10"));
         assert!(take_downloads(&staging, &folder, &urls, "not json").is_err());
-        assert!(staged_name("10.img") && !staged_name("1.img") && !staged_name("ab.img") && !staged_name("01.jpg"));
+        assert!(staged_name("10.img", "img") && !staged_name("1.img", "img") && !staged_name("ab.img", "img") && !staged_name("01.jpg", "img"));
+        assert!(staged_name("02.vid", "vid") && !staged_name("02.img", "vid") && !staged_name("../1.vid", "vid"));
         let _ = fs::remove_dir_all(&base);
     }
 

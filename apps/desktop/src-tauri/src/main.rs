@@ -22,6 +22,7 @@ mod shorts;
 mod single_instance;
 mod reframe;
 mod product;
+mod product_footage;
 mod product_match;
 mod product_project;
 mod profiles;
@@ -1973,14 +1974,16 @@ struct Embed {
     script: Option<&'static str>,
     /// Links that would open a new window load in the page itself instead.
     keep_popups: bool,
+    /// Files dragged from Explorer reach the page (its own upload box) instead of DubFlow.
+    drops: bool,
 }
 
 /// douyin.com inside the "Đăng nhập Douyin" dialog.
-const DOUYIN_EMBED: Embed = Embed { child: DOUYIN_LOGIN, window: DOUYIN_LOGIN_WINDOW, title: "Đăng nhập Douyin", script: None, keep_popups: false };
+const DOUYIN_EMBED: Embed = Embed { child: DOUYIN_LOGIN, window: DOUYIN_LOGIN_WINDOW, title: "Đăng nhập Douyin", script: None, keep_popups: false, drops: false };
 /// The search or creator page inside Khám phá's browser panel.
 const DISCOVERY_EMBED: Embed = Embed {
     child: discovery::VIEW, window: discovery::FALLBACK_WINDOW, title: "Khám phá video",
-    script: Some(discovery::CAPTURE_SCRIPT), keep_popups: true,
+    script: Some(discovery::CAPTURE_SCRIPT), keep_popups: true, drops: false,
 };
 
 enum EmbeddedView {
@@ -2083,6 +2086,9 @@ fn open_embedded(app: &tauri::AppHandle, embed: Embed, url: tauri::Url, navigate
     if embed.keep_popups {
         builder = builder.on_new_window(keep_popup(app, embed));
     }
+    if embed.drops {
+        builder = builder.disable_drag_drop_handler();
+    }
     let child = main.add_child(builder, tauri::LogicalPosition::new(bounds.x, bounds.y), tauri::LogicalSize::new(bounds.width, bounds.height));
     if let Ok(child) = child {
         let _ = child.set_focus();
@@ -2102,6 +2108,9 @@ fn open_embedded(app: &tauri::AppHandle, embed: Embed, url: tauri::Url, navigate
     }
     if embed.keep_popups {
         builder = builder.on_new_window(keep_popup(app, embed));
+    }
+    if embed.drops {
+        builder = builder.disable_drag_drop_handler();
     }
     let window = builder.build().map_err(|error| fail(format!("Không mở được trang: {error}")))?;
     EmbeddedView::Window(window).place(app, bounds)
@@ -2508,7 +2517,7 @@ async fn douyin_logout(app: tauri::AppHandle) -> Result<(), String> {
 /// passport.bilibili.com inside the "Đăng nhập Bilibili" dialog (#976).
 const BILIBILI_LOGIN: &str = "bilibili-login";
 const BILIBILI_LOGIN_WINDOW: &str = "bilibili-login-window";
-const BILIBILI_EMBED: Embed = Embed { child: BILIBILI_LOGIN, window: BILIBILI_LOGIN_WINDOW, title: "Đăng nhập Bilibili", script: None, keep_popups: false };
+const BILIBILI_EMBED: Embed = Embed { child: BILIBILI_LOGIN, window: BILIBILI_LOGIN_WINDOW, title: "Đăng nhập Bilibili", script: None, keep_popups: false, drops: false };
 
 /// When this app last saved a Bilibili session and for which login (no cookie values here).
 fn bilibili_state_path() -> Result<PathBuf, String> {
@@ -2744,7 +2753,7 @@ fn main() {
             }
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![reframe::reframe_render, reframe::reframe_status, reframe::reframe_cancel, reframe::reframe_info, shorts::shorts_render, shorts::shorts_status, shorts::shorts_cancel, package::package_video, package::package_info, package::package_status, package::package_cancel, source_credit::source_credit_get, source_credit::source_credit_set, ai_keys::ai_key_status, ai_keys::ai_key_get, ai_keys::ai_ask, ai_keys::ai_key_set, ai_keys::ai_key_delete, ai_keys::ai_key_page, ai_keys::voice_keys, ai_keys::voice_key_add, ai_keys::voice_key_remove, ai_keys::voice_key_promote, vibi::vibi_call, vibi::vibi_preview, vibi::vibi_sample, vibi::voice_keys_check, create_report, product::pick_product_files, product::product_image, product::product_render, product::product_status, product::product_cancel, product::product_spec, product::product_runs, product::product_backgrounds, product::product_background_add, product::product_background_delete, product::product_rerender, product_project::product_project_create, product_project::product_project_read, product_project::product_project_save, product_project::product_project_from_run, product_project::product_projects, product_match::product_reference_add, product_match::product_reference_remove, product_match::product_match_check, product_match::product_match_status, product_match::product_match_cancel, product_match::product_match_override, product_match::product_reference_fetch, affiliate::affiliate_view_open, affiliate::affiliate_view_bounds, affiliate::affiliate_view_show, affiliate::affiliate_view_hide, affiliate::affiliate_view_close, affiliate::affiliate_view_back, affiliate::affiliate_view_reload, affiliate::affiliate_read, affiliate::affiliate_clipboard_link, mastering::mastering_review, mastering::mastering_final_qc, mastering::mastering_keyframe, mastering::dubbing_qc, mastering::dubbing_qc_climax, release_info, voice_catalog, pick_files, pick_edit_files, pick_lut, edit::edit_proxy, start_job, inbox::take_inbox, inbox::inbox_report, profiles::profiles_list, profiles::profiles_state, profiles::profiles_boot, profiles::profile_read, profiles::profile_save, profiles::profile_create, profiles::profile_rename, profiles::profile_activate, profiles::profile_delete, glossary_export, job_status, cancel_job, pick_folder, expand_video_paths, open_path, reveal_path, review_cues, save_review, fetch_url, fetch_status, link_titled_output, withdraw_fetch, cancel_fetch, keep_download, default_download_dir, open_folder, reveal_download, save_douyin_session, ensure_douyin_session, douyin_account, douyin_logout, douyin_view_open, douyin_view_bounds, douyin_view_close, save_bilibili_session, ensure_bilibili_session, bilibili_account, bilibili_logout, bilibili_view_open, bilibili_view_bounds, bilibili_view_close, review_clip, video_frame, allow_media, post_suggestions, discover, xinpianchang_media, open_discovery, discovery_view_show, discovery_view_bounds, discovery_view_hide, discovery_view_close, discovery_view_back, discovery_view_reload, discovery_view_url, scroll_discovery, collect_discovery, translate_terms, translate_query, review_speakers, check_update, download_update, install_update, list_versions, activate_version, restart_app, compilation::compilation_render, compilation::compilation_status, compilation::compilation_cancel, compilation::compilation_description, compilation::compilation_runs, compilation_raw::compilation_raw_render, compilation_raw::compilation_raw_rerender, compilation_raw::compilation_raw_cancel, compilation_raw::compilation_raw_open, compilation_raw::compilation_raw_finalize, compilation_raw::compilation_raw_final_qc, compilation_raw::compilation_review, compilation_raw::compilation_keyframe, compilation_raw::pick_source_folder, projects::project_delete, docu::docu_create, docu::docu_runs, docu::docu_open, docu::docu_check_script, docu::docu_pick_file, docu::docu_voices, docu::docu_narrate, docu::docu_narration_status, docu::docu_narration_cancel, docu::docu_plan, docu::docu_plan_status, docu::docu_plan_cancel, docu::docu_cover, docu::docu_slices, docu::docu_layers, docu::docu_edit_draft,
+        .invoke_handler(tauri::generate_handler![reframe::reframe_render, reframe::reframe_status, reframe::reframe_cancel, reframe::reframe_info, shorts::shorts_render, shorts::shorts_status, shorts::shorts_cancel, package::package_video, package::package_info, package::package_status, package::package_cancel, source_credit::source_credit_get, source_credit::source_credit_set, ai_keys::ai_key_status, ai_keys::ai_key_get, ai_keys::ai_ask, ai_keys::ai_key_set, ai_keys::ai_key_delete, ai_keys::ai_key_page, ai_keys::voice_keys, ai_keys::voice_key_add, ai_keys::voice_key_remove, ai_keys::voice_key_promote, vibi::vibi_call, vibi::vibi_preview, vibi::vibi_sample, vibi::voice_keys_check, create_report, product::pick_product_files, product::product_image, product::product_render, product::product_status, product::product_cancel, product::product_spec, product::product_runs, product::product_backgrounds, product::product_background_add, product::product_background_delete, product::product_rerender, product_project::product_project_create, product_project::product_project_read, product_project::product_project_save, product_project::product_project_from_run, product_project::product_projects, product_match::product_reference_add, product_match::product_reference_remove, product_match::product_match_check, product_match::product_match_status, product_match::product_match_cancel, product_match::product_match_override, product_match::product_reference_fetch, affiliate::affiliate_view_open, affiliate::affiliate_view_bounds, affiliate::affiliate_view_show, affiliate::affiliate_view_hide, affiliate::affiliate_view_close, affiliate::affiliate_view_back, affiliate::affiliate_view_reload, affiliate::affiliate_read, affiliate::affiliate_source_read, product_footage::product_footage_import, product_footage::product_footage_fetch, product_footage::product_project_keywords, product_footage::product_reference_folder, affiliate::affiliate_clipboard_link, mastering::mastering_review, mastering::mastering_final_qc, mastering::mastering_keyframe, mastering::dubbing_qc, mastering::dubbing_qc_climax, release_info, voice_catalog, pick_files, pick_edit_files, pick_lut, edit::edit_proxy, start_job, inbox::take_inbox, inbox::inbox_report, profiles::profiles_list, profiles::profiles_state, profiles::profiles_boot, profiles::profile_read, profiles::profile_save, profiles::profile_create, profiles::profile_rename, profiles::profile_activate, profiles::profile_delete, glossary_export, job_status, cancel_job, pick_folder, expand_video_paths, open_path, reveal_path, review_cues, save_review, fetch_url, fetch_status, link_titled_output, withdraw_fetch, cancel_fetch, keep_download, default_download_dir, open_folder, reveal_download, save_douyin_session, ensure_douyin_session, douyin_account, douyin_logout, douyin_view_open, douyin_view_bounds, douyin_view_close, save_bilibili_session, ensure_bilibili_session, bilibili_account, bilibili_logout, bilibili_view_open, bilibili_view_bounds, bilibili_view_close, review_clip, video_frame, allow_media, post_suggestions, discover, xinpianchang_media, open_discovery, discovery_view_show, discovery_view_bounds, discovery_view_hide, discovery_view_close, discovery_view_back, discovery_view_reload, discovery_view_url, scroll_discovery, collect_discovery, translate_terms, translate_query, review_speakers, check_update, download_update, install_update, list_versions, activate_version, restart_app, compilation::compilation_render, compilation::compilation_status, compilation::compilation_cancel, compilation::compilation_description, compilation::compilation_runs, compilation_raw::compilation_raw_render, compilation_raw::compilation_raw_rerender, compilation_raw::compilation_raw_cancel, compilation_raw::compilation_raw_open, compilation_raw::compilation_raw_finalize, compilation_raw::compilation_raw_final_qc, compilation_raw::compilation_review, compilation_raw::compilation_keyframe, compilation_raw::pick_source_folder, projects::project_delete, docu::docu_create, docu::docu_runs, docu::docu_open, docu::docu_check_script, docu::docu_pick_file, docu::docu_voices, docu::docu_narrate, docu::docu_narration_status, docu::docu_narration_cancel, docu::docu_plan, docu::docu_plan_status, docu::docu_plan_cancel, docu::docu_cover, docu::docu_slices, docu::docu_layers, docu::docu_edit_draft,
             docu::docu_reframe, docu::docu_render_options, docu::docu_render, docu::docu_render_status, docu::docu_render_cancel, docu::docu_capcut, docu::docu_launch_capcut, docu::docu_mcp_connection, docu::docu_mcp_activity, storage::storage_report, storage::storage_clean, storage::storage_free, edit::edit_project_load, edit::edit_draft_mark, edit::edit_library, edit::edit_file_sizes, edit::edit_project_save, edit::edit_export, edit::edit_status, edit::edit_cancel, edit::edit_check_cancel, edit::edit_stems, voice_sample, edit::edit_separate, edit::edit_split, edit::edit_separate_cancel, edit::edit_subs_extract, edit::edit_subs_extract_status, edit::edit_subs_extract_cancel, edit::edit_media_info, edit::edit_audio_peaks, edit::edit_lut_frame, edit::edit_save_recording, thumbnail::thumbnail_frame, thumbnail::thumbnail_save, thumbnail::thumbnail_reveal, edit::edit_versions, edit::edit_version_save, edit::edit_version_load, edit::edit_version_delete, edit::edit_templates, edit::edit_template_save, edit::edit_template_load, edit::edit_template_delete, edit::edit_subtitles_load, edit::edit_subtitles_apply, sfx::sfx_status, sfx::sfx_install, sfx::sfx_path, sfx::user_audio_list, sfx::audio_info, sfx::pick_audio_folder, sfx::pick_audio_files, sfx::expand_audio_paths, gpu::machine_profile, gpu::set_performance])
         .build(tauri::generate_context!())
         .expect("error while building DubFlow desktop host")

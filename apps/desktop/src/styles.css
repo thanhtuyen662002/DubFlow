@@ -594,6 +594,16 @@ button.job.selected { background: var(--select); }
 .affiliate-photo:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
 .affiliate-photo:has(input:disabled:not(:checked)) { cursor: default; opacity: .5; }
 .affiliate-review-actions { justify-content: flex-end; }
+.affiliate-keywords, .affiliate-videos { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.affiliate-keywords li { display: flex; align-items: center; gap: 8px; }
+.affiliate-keywords input[type="text"] { flex: 1; min-width: 0; }
+.affiliate-keywords input[type="checkbox"], .affiliate-videos input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; }
+.affiliate-videos label { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; cursor: pointer; }
+.affiliate-videos label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.affiliate-videos label:has(input:disabled:not(:checked)) { cursor: default; opacity: .55; }
+.affiliate-search { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 12px; }
+.affiliate-search label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.affiliate-search-preview { margin: 0 0 6px; }
 .settings-foot { display: flex; flex: none; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding: 12px 20px 16px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 12.5px; }
 .settings-foot .link { font-size: 12.5px; }
 .version-link { color: var(--text-2); font-weight: 500; }

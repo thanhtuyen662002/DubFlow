@@ -14,23 +14,33 @@
 //!   the first https link on the Shopee / TikTok Shop allowlist ([`clipboard_link`]); nothing else of the clipboard
 //!   leaves this module.
 //! - **Photos.** The photos the user keeps are downloaded by `product_match::product_reference_fetch`.
+//! - **1688 / Taobao** (#1112). Two more tabs open those sites for a search by photo: the user presses the page's own
+//!   camera button and picks a reference photo (the project's `reference\` folder opens beside it), or drags one from
+//!   Explorer onto the page; this page alone lets files dropped on it reach the page. "Lấy từ khóa & video từ trang" runs
+//!   [`SOURCE_SCRIPT`], a fixed read-only script, on an https 1688 / Taobao / Tmall page only: the Chinese titles shown
+//!   and the intro videos the page holds. [`parse_source`] keeps titles with Chinese text (at most 10, 100 characters)
+//!   and videos on `*.alicdn.com` / `cloud.video.taobao.com` only (at most 5).
 
 use serde::{Deserialize, Serialize};
 
-use crate::product_project::{allowed_url, host_allowed, MEDIA_HOSTS, SHOPEE_HOSTS, TIKTOK_HOSTS};
+use crate::product_footage::VIDEO_HOSTS;
+use crate::product_project::{allowed_url, host_allowed, MEDIA_HOSTS, SHOPEE_HOSTS, SOURCE_HOSTS, TIKTOK_HOSTS};
 use crate::{fail, open_embedded, Embed, EmbeddedView, ViewBounds};
 
 pub const VIEW: &str = "affiliate";
 /// Stands in for [`VIEW`] where child webviews cannot be created: a frameless window kept over the dialog's box.
 pub const FALLBACK_WINDOW: &str = "affiliate-window";
-const EMBED: Embed = Embed { child: VIEW, window: FALLBACK_WINDOW, title: "Nguồn sản phẩm", script: None, keep_popups: true };
+/// Files dragged from Explorer reach the page (1688 / Taobao's own photo search box), not DubFlow.
+const EMBED: Embed = Embed { child: VIEW, window: FALLBACK_WINDOW, title: "Nguồn sản phẩm", script: None, keep_popups: true, drops: true };
 
-/// The four start pages (tabs of the dialog), by id.
-pub const SITES: [(&str, &str); 4] = [
+/// The start pages (tabs of the dialog), by id.
+pub const SITES: [(&str, &str); 6] = [
     ("shopee", "https://shopee.vn/"),
     ("shopee_affiliate", "https://affiliate.shopee.vn/"),
     ("tiktok_shop", "https://www.tiktok.com/shop"),
     ("tiktok_creator", "https://affiliate.tiktok.com/"),
+    ("1688", "https://www.1688.com/"),
+    ("taobao", "https://www.taobao.com/"),
 ];
 /// Short affiliate links ("Lấy link" / "Chia sẻ"): the only links the page reading offers as the affiliate link.
 pub const SHORT_LINK_HOSTS: [&str; 6] = ["s.shopee.vn", "shope.ee", "shp.ee", "vn.shp.ee", "vt.tiktok.com", "vm.tiktok.com"];
@@ -65,6 +75,119 @@ pub fn readable(url: &tauri::Url) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// The source of a page DubFlow may read titles and videos from: an https page on 1688 (`1688`) or Taobao / Tmall
+/// (`taobao`).
+pub fn source_page(url: &tauri::Url) -> Option<&'static str> {
+    if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    if !host_allowed(&host, &SOURCE_HOSTS) {
+        return None;
+    }
+    Some(if host_allowed(&host, &["1688.com", "*.1688.com"]) { "1688" } else { "taobao" })
+}
+
+/// Reads the Chinese titles a 1688 / Taobao page shows (its heading, then product cards in the top three screens,
+/// then its `og:title` and title) and the intro videos it holds (`video` / `source` addresses, `og:video`). Read
+/// only, run once per press of "Lấy từ khóa & video từ trang"; checked again by [`parse_source`].
+pub const SOURCE_SCRIPT: &str = r##"(() => {
+  const flat = (value, limit) => String(value == null ? "" : value).replace(/\s+/g, " ").trim().slice(0, limit);
+  const abs = (value) => { try { return new URL(String(value || ""), location.href).href; } catch (e) { return ""; } };
+  const shown = (el) => {
+    if (!el || !el.getClientRects().length) return false;
+    const box = el.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== "hidden" && style.display !== "none" && style.opacity !== "0";
+  };
+  const meta = (name) => flat((document.querySelector(`meta[property='${name}'], meta[name='${name}']`) || {}).content, 2000);
+  const CJK = /[\u3400-\u9fff]/;
+  const result = { url: location.href, canonical: "", titles: [], videos: [] };
+  try {
+    const canonical = document.querySelector("link[rel='canonical']");
+    result.canonical = canonical ? abs(canonical.getAttribute("href")) : "";
+    const addTitle = (value) => {
+      const text = flat(value, 200).replace(/\s*[-_|–]\s*(淘宝网|天猫|tmall\.com天猫|阿里巴巴|1688\.com|1688)\s*$/i, "");
+      if (CJK.test(text) && !result.titles.includes(text) && result.titles.length < 30) result.titles.push(text);
+    };
+    const heading = Array.from(document.querySelectorAll("h1")).find(shown);
+    if (heading) addTitle(heading.innerText);
+    const top = window.innerHeight * 3;
+    for (const el of document.querySelectorAll("[class*='title' i], [title]")) {
+      if (result.titles.length >= 30) break;
+      if (!shown(el) || el.getBoundingClientRect().top + window.scrollY > top) continue;
+      addTitle(el.getAttribute("title") || el.innerText);
+    }
+    addTitle(meta("og:title"));
+    addTitle(document.title);
+    const addVideo = (value) => { const url = abs(value); if (url.startsWith("https://") && !result.videos.includes(url) && result.videos.length < 20) result.videos.push(url); };
+    for (const video of document.querySelectorAll("video")) {
+      addVideo(video.currentSrc || video.getAttribute("src"));
+      for (const source of video.querySelectorAll("source[src]")) addVideo(source.getAttribute("src"));
+    }
+    addVideo(meta("og:video"));
+    addVideo(meta("og:video:url"));
+  } catch (error) {
+    return JSON.stringify({ error: String(error).slice(0, 200) });
+  }
+  return JSON.stringify(result);
+})()"##;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawSource {
+    url: String,
+    canonical: String,
+    titles: Vec<String>,
+    videos: Vec<String>,
+    error: Option<String>,
+}
+
+/// What "Lấy từ khóa & video từ trang" read from a 1688 / Taobao page, checked.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceRead {
+    /// `1688` or `taobao` (the footage items' origin).
+    pub platform: &'static str,
+    pub page_url: String,
+    pub keywords: Vec<String>,
+    pub videos: Vec<String>,
+}
+
+/// Text with at least three Chinese characters: a title, not a menu label such as 首页 or 店铺.
+fn chinese(value: &str) -> bool {
+    value.chars().filter(|ch| ('\u{3400}'..='\u{9FFF}').contains(ch)).count() >= 3
+}
+
+/// The reading of a 1688 / Taobao page, checked (see the module notes).
+pub fn parse_source(platform: &'static str, json_text: &str) -> Result<SourceRead, String> {
+    if json_text.len() > MAX_READ_BYTES {
+        return Err(fail("Trang trả về quá nhiều dữ liệu; hãy mở đúng trang sản phẩm rồi thử lại"));
+    }
+    let inner: String = serde_json::from_str(json_text).map_err(|_| fail("Trang chưa sẵn sàng; hãy đợi trang tải xong rồi thử lại"))?;
+    let raw: RawSource = serde_json::from_str(&inner).map_err(|_| fail("Không đọc được tiêu đề và video trên trang"))?;
+    if let Some(error) = raw.error.as_deref() {
+        return Err(fail(format!("Không đọc được trang: {}", text(error, 160, false))));
+    }
+    let mut keywords: Vec<String> = Vec::new();
+    for title in raw.titles.iter().take(30).map(|title| text(title, 100, false)).filter(|title| chinese(title)) {
+        if !keywords.contains(&title) && keywords.len() < 10 {
+            keywords.push(title);
+        }
+    }
+    let mut videos: Vec<String> = Vec::new();
+    for link in raw.videos.iter().take(20).filter_map(|value| allowed_url(value, &VIDEO_HOSTS).filter(|link| !link.is_empty())) {
+        if !videos.contains(&link) && videos.len() < 5 {
+            videos.push(link);
+        }
+    }
+    let page_url = [&raw.canonical, &raw.url].iter()
+        .find_map(|candidate| allowed_url(candidate.split('#').next().unwrap_or_default(), &SOURCE_HOSTS).filter(|link| !link.is_empty()))
+        .unwrap_or_default();
+    Ok(SourceRead { platform, page_url, keywords, videos })
 }
 
 /// Reads what the product page shows, run once per press of "Lưu sản phẩm vào dự án". Read only: no click, scroll,
@@ -411,6 +534,23 @@ pub async fn affiliate_read(app: tauri::AppHandle) -> Result<ProductRead, String
     parse_read(platform, &result)
 }
 
+/// "Lấy từ khóa & video từ trang": read the Chinese titles and intro videos of the open 1688 / Taobao page (see
+/// [`SOURCE_SCRIPT`]); only on an https page of 1688, Taobao or Tmall.
+#[tauri::command]
+pub async fn affiliate_source_read(app: tauri::AppHandle) -> Result<SourceRead, String> {
+    let view = page(&app)?;
+    let url = view.webview().url().map_err(|error| fail(error.to_string()))?;
+    let platform = source_page(&url).ok_or_else(|| fail(format!(
+        "Chỉ đọc được trang https của 1688, Taobao hoặc Tmall; trang đang mở là {}.", url.host_str().map_or("(không rõ)", |host| host))))?;
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    view.webview().eval_with_callback(SOURCE_SCRIPT, move |result| { let _ = sender.send(result); })
+        .map_err(|error| fail(error.to_string()))?;
+    let result = tauri::async_runtime::spawn_blocking(move || receiver.recv_timeout(std::time::Duration::from_secs(10)))
+        .await.map_err(|error| fail(error.to_string()))?
+        .map_err(|_| fail("Trang không phản hồi; hãy đợi trang tải xong rồi thử lại"))?;
+    parse_source(platform, &result)
+}
+
 /// "Dán link Affiliate từ Clipboard": the first Shopee / TikTok Shop https link in the clipboard's text.
 #[tauri::command]
 pub fn affiliate_clipboard_link() -> Result<String, String> {
@@ -515,6 +655,32 @@ mod tests {
         assert!(read(serde_json::json!({"error": "TypeError"})).unwrap_err().contains("TypeError"));
         assert!(parse_read("shopee", "null").is_err());
         assert!(parse_read("shopee", &serde_json::to_string("{\"name\": 5}").unwrap()).is_err(), "a field of another type is refused");
+    }
+
+    #[test]
+    fn source_pages_titles_and_videos_are_checked() {
+        let url = |text: &str| tauri::Url::parse(text).unwrap();
+        assert_eq!(source_page(&url("https://detail.1688.com/offer/1.html")), Some("1688"));
+        assert_eq!(source_page(&url("https://s.taobao.com/search?q=x")), Some("taobao"));
+        assert_eq!(source_page(&url("https://detail.tmall.com/item.htm?id=1")), Some("taobao"));
+        for refused in ["http://www.1688.com/", "https://shopee.vn/", "https://1688.com.evil.com/", "https://www.1688.com:8443/"] {
+            assert_eq!(source_page(&url(refused)), None, "{refused}");
+        }
+        assert_eq!(site_url("1688").unwrap().as_str(), "https://www.1688.com/");
+        let raw = serde_json::json!({
+            "url": "https://detail.1688.com/offer/123.html#video", "canonical": "",
+            "titles": ["空气炸锅家用5L大容量\u{202E}", "空气炸锅家用5L大容量", "首页", "Air fryer", "锅", "  无油  炸锅  "],
+            "videos": ["https://cloud.video.taobao.com/play/u/1/p/1/e/6/t/1/1.mp4", "blob:https://detail.1688.com/x",
+                       "https://down-vn.img.susercontent.com/file/x", "http://cloud.video.taobao.com/2.mp4", "https://img.alicdn.com/v.mp4"],
+        });
+        let read = parse_source("1688", &serde_json::to_string(&raw.to_string()).unwrap()).unwrap();
+        assert_eq!(read, SourceRead {
+            platform: "1688",
+            page_url: "https://detail.1688.com/offer/123.html".into(),
+            keywords: vec!["空气炸锅家用5L大容量".into(), "无油 炸锅".into()],
+            videos: vec!["https://cloud.video.taobao.com/play/u/1/p/1/e/6/t/1/1.mp4".into(), "https://img.alicdn.com/v.mp4".into()],
+        });
+        assert!(parse_source("taobao", &serde_json::to_string("{\"error\": \"x\"}").unwrap()).is_err());
     }
 
     #[test]
