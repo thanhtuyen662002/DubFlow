@@ -360,6 +360,29 @@ class JobTests(unittest.TestCase):
             self.assertFalse(result["videos"][1]["ok"])
             self.assertIn("Mua ngay hôm nay.", result["videos"][1]["message"])
 
+    def test_after_runs_before_the_final_status_and_only_when_videos_were_made(self):
+        # #1114: the post package is written before the run shows as finished
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec = job.load_spec(self.write_spec(root))
+            seen = []
+
+            def ffmpeg(argv, cwd, cancelled):
+                Path(argv[-1]).write_bytes(b"mp4")
+            output = root / "out"
+
+            def after():
+                seen.append(json.loads((output / ".dubflow-work" / "status.json").read_text(encoding="utf-8"))["state"])
+            result = job.run(spec, output, speaker=lambda status: FakeSpeaker(), probe=lambda path: 1000, ffmpeg=Path("ffmpeg"),
+                             ffmpeg_runner=ffmpeg, after=after)
+            self.assertEqual((result["state"], seen), ("COMPLETED", ["RUNNING"]))
+            seen.clear()
+
+            def broken(status):
+                raise job.ProductError("x")
+            job.run(spec, root / "other", speaker=broken, probe=lambda path: 1000, ffmpeg=Path("ffmpeg"), after=after)
+            self.assertEqual(seen, [])
+
     def test_a_voice_that_cannot_start_fails_the_batch(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

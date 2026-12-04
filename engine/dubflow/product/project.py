@@ -514,6 +514,21 @@ def save_in(folder: Path, value: Any, base_revision: int, by: str = "mcp") -> di
         return _commit(folder, current, keep_host_fields(normalize(value), current), by)
 
 
+def record_package(folder: Path, run: str, package: str, by: str = "app") -> dict[str, Any]:
+    """A run's post package (``post.py``, #1114) in the render history. A run not in it yet is added as COMPLETED (the
+    host's ``record_render`` then sets its state and keeps the package)."""
+    with _Lock(folder):
+        current = read_project(folder)
+        project = json.loads(json.dumps(current))
+        known = next((render for render in project["renders"] if render["run"] == run), None)
+        if known is not None:
+            known["post_package"] = package
+        else:
+            project["renders"].append({"run": run, "created_at": _now_ms(), "variants": 0, "state": "COMPLETED", "post_package": package})
+            project["renders"] = project["renders"][-MAX_RENDERS:]
+        return _commit(folder, current, normalize(project), by)
+
+
 def record_matches(folder: Path, results: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """The match gate's results (``match.py``), by file path: each file's check is replaced, the user's override kept; a
     MISMATCH the user has not confirmed is unticked from the video. Files no longer in the project are skipped."""

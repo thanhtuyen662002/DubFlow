@@ -728,7 +728,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
         ffmpeg: Path, ffmpeg_runner: Callable[[list[str], Path, Callable[[], bool]], None] = run_ffmpeg,
         encoder: str = render.ENCODER, inspect: Callable[[Path], Any] | None = None,
         vision: Callable[..., Any] | None = None, scanner: Callable[[], Any] | None = None,
-        ocr_identity: dict[str, Any] | None = None) -> dict[str, Any]:
+        ocr_identity: dict[str, Any] | None = None, after: Callable[[], Any] | None = None) -> dict[str, Any]:
     """Render every variant; one variant's failure does not stop the next.
 
     A cancel request stops at the next sentence or video and ends a running
@@ -880,5 +880,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
     made = sum(1 for video in videos if video["ok"])
     state = "COMPLETED" if made else "FAILED"
     message = f"Đã tạo {made}/{len(videos)} video" if made else "Không tạo được video nào"
+    if made and after is not None:
+        after()  # #1114: the post package is there before the run shows as finished
     status.write(state=state, message=message)
     return status.value

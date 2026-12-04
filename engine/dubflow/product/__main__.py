@@ -69,10 +69,20 @@ def _main(argv: list[str] | None = None) -> int:
     if spec.mastering is not None:
         vision = vision_factory(spec.editorial, ai_key)
     scanner, identity = text_detector(args.app_root, args.model_root, args.ffmpeg) if spec.clean is not None else (None, None)
+    packages: list[dict] = []
+
+    def after() -> None:
+        # #1114: a project's run that made videos gets its post package (an earlier one, maybe the AI's, is kept)
+        from .post import after_render
+        package = after_render(output)
+        if package is not None:
+            packages.append(package)
     result = run(spec, output, speaker=speaker, probe=lambda path: probe_duration_ms(args.ffprobe, path),
                  measure=lambda path: probe_size(args.ffprobe, path), has_sound=lambda path: probe_has_sound(args.ffprobe, path),
                  ffmpeg=args.ffmpeg, inspect=inspect, vision=vision,
-                 scanner=scanner, ocr_identity=identity)
+                 scanner=scanner, ocr_identity=identity, after=after)
+    if packages:
+        result = {**result, "post_package": packages[0]}
     print(json.dumps(result))
     return 0 if result["state"] == "COMPLETED" else 1
 

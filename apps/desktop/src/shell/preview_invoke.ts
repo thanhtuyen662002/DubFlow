@@ -1295,6 +1295,18 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       return { ...previewSpec(run), variant, run, duration_ms: 31_400, narration: true } as T;
     }
     case "product_runs": return previewProductRuns() as T;
+    case "product_post_package": return previewPostPackage(String(args.outputDir)) as T;
+    case "product_post_package_make": {
+      const outputDir = String(args.outputDir);
+      const view = previewPostPackage(outputDir);
+      if (!view.inProject) throw new Error("Video này không thuộc dự án sản phẩm nào; hãy bấm “Tạo dự án từ lần tạo này” trước");
+      const draft = args.draft as Record<string, { titles: string[]; description: string; hashtags: string[] }> | null;
+      if (draft && /link xanh|bình luận ghim/i.test(draft.youtube?.description ?? "")) {
+        throw new Error("YouTube Shorts không dùng lời kêu gọi kiểu “bấm link xanh dưới bình luận”: “bình luận ghim”");
+      }
+      previewPackages.set(outputDir, previewPackageFrom(outputDir, draft));
+      return previewPostPackage(outputDir) as T;
+    }
     case "product_rerender": { const run = productRuns.get(String(args.outputDir)); if (run) { run.started = Date.now(); run.cancelled = 0; } return null as T; }
     case "mastering_keyframe": throw new Error("preview has no keyframes");
     case "dubbing_qc":
@@ -1497,6 +1509,48 @@ function previewMatchStatus(dir: string): Record<string, unknown> {
   if (run.state === "COMPLETED") return { state: "COMPLETED", done: run.total, total: run.total, message: `Đã kiểm định ${run.total} mục.`, request_id: run.requestId };
   return { state: "RUNNING", done, total: run.total, message: "Đang kiểm định khớp mẫu", request_id: run.requestId };
 }
+/** Gói đăng bài (#1114): the packages "written" for preview runs, by run folder. */
+const previewPackages = new Map<string, Record<string, unknown>>();
+
+function previewPostPackage(outputDir: string): Record<string, unknown> {
+  const projectDir = outputDir.replace(/[\\/]run-[0-9a-f]+$/i, "");
+  const project = previewProjects.get(projectDir);
+  if (!project) return { inProject: false, package: null, folder: "", product: null };
+  const run = /run-[0-9a-f]+$/i.exec(outputDir)?.[0] ?? "";
+  // a run made in this preview gets its package as the engine's last step; seeded (older) runs have none
+  if (!previewPackages.has(outputDir) && productRuns.has(outputDir)) previewPackages.set(outputDir, previewPackageFrom(outputDir, null));
+  return {
+    inProject: true, package: previewPackages.get(outputDir) ?? null, folder: `${projectDir}\\post_package\\${run}`,
+    product: { name: project.name, price: project.price, features: project.features, audience: project.target_audience },
+  };
+}
+
+/** A rough stand-in for `post.py`: the real rules are the engine's. */
+function previewPackageFrom(outputDir: string, draft: Record<string, { titles: string[]; description: string; hashtags: string[] }> | null): Record<string, unknown> {
+  const project = previewProjects.get(outputDir.replace(/[\\/]run-[0-9a-f]+$/i, "")) ?? {};
+  const name = String(project.name ?? ""), price = String(project.price ?? ""), link = String(project.affiliate_link ?? "");
+  const features = (project.features as string[] | undefined) ?? [];
+  const priced = price ? `${name} – giá ${price}` : name;
+  const bullets = features.slice(0, 5).map((feature) => `✔ ${feature}`);
+  const offline = (cta: string, tags: string[], extra: string[] = []) => ({
+    titles: [features[0] ? `${name}: ${features[0]}` : name, `${name}${price ? ` giá ${price}` : ""} có đáng mua không?`],
+    description: [priced, ...bullets, cta, ...extra].join("\n"), hashtags: ["#noichienkhongdau", "#noichien", ...tags],
+  });
+  const platforms = draft ?? {
+    tiktok: offline("Link mua ở bình luận ghim.", ["#review", "#reviewsanpham", "#muasamonline", "#xuhuong"]),
+    facebook: offline("Link mua ở bình luận ghim.", ["#review", "#reviewsanpham"], ["Bạn thấy sản phẩm này thế nào? Bình luận cho mình biết nhé."]),
+    youtube: offline("Theo dõi kênh để xem thêm sản phẩm hay mỗi ngày.", ["#shorts", "#review"]),
+  };
+  const labels = { tiktok: ["TikTok", "tiktok.txt"], facebook: ["Facebook Reels", "facebook_reels.txt"], youtube: ["YouTube Shorts", "youtube_shorts.txt"] } as const;
+  return {
+    schema_version: 1, run: /run-[0-9a-f]+$/i.exec(outputDir)?.[0] ?? "", created_at: Date.now(), source: draft ? "ai" : "offline",
+    name, price, affiliate_link: link,
+    platforms: Object.fromEntries(Object.entries(labels).map(([key, [label, file]]) => [key, { label, file, ...platforms[key as keyof typeof labels] }])),
+    pinned_comment: [name, price ? `Giá: ${price}` : "", link ? `Link mua: ${link}` : ""].filter(Boolean).join("\n"),
+    warnings: link ? [] : ["Dự án chưa có link affiliate: bình luận ghim chưa có link mua. Hãy dán link rồi tạo lại gói."],
+  };
+}
+
 type PreviewProductRun = {
   started: number; cancelled: number; count: number; reused: boolean; name: string; durationMs: number; variants: string[];
   /** What the request asked for, as the host writes it in spec.json (Mẫu reads it back). */
