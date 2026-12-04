@@ -106,6 +106,9 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
   function showTab(tab: "video" | "trend"): void {
     if (discoverBody) discoverBody.dataset.tab = tab;
     for (const button of tabButtons) button.setAttribute("aria-selected", String(button.dataset.tab === tab));
+    // The hot list shows itself: a list never loaded, one that failed or one older than 5 minutes loads again,
+    // without "Làm mới".
+    if (tab === "trend") void loadTrends();
   }
   for (const button of tabButtons) button.addEventListener("click", () => showTab(button.dataset.tab === "trend" ? "trend" : "video"));
   // Picking a topic searches it, so the results tab comes forward.
@@ -364,6 +367,8 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
     }));
   }
 
+  /** The platform whose hot list is on its way, so opening the tab while it loads asks for it only once. */
+  let trendLoading: Platform | null = null;
   async function loadTrends(force = false): Promise<void> {
     const forPlatform = trendPlatform();
     const cached = trendCache.get(forPlatform);
@@ -373,7 +378,9 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
       void loadGlosses(cached.items);
       return;
     }
+    if (!force && trendLoading === forPlatform) return;
     const request = ++trendRequest;
+    trendLoading = forPlatform;
     trendList.replaceChildren();
     trendState.textContent = "Đang tải xu hướng…";
     try {
@@ -389,6 +396,8 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
       void loadGlosses(result.items);
     } catch (error) {
       if (request === trendRequest) trendState.textContent = `Không tải được xu hướng: ${String(error).slice(0, 120)}`;
+    } finally {
+      if (request === trendRequest) trendLoading = null;
     }
   }
 
@@ -1519,13 +1528,11 @@ export function mountDiscovery(invoke: Invoke, enqueue: (url: string, title?: st
   }));
 
   renderTabs();
-  let loaded = false;
   return {
     show() {
-      if (!loaded) {
-        loaded = true;
-        void loadTrends();
-      }
+      // Every visit: the cached list (under 5 minutes old) at once, otherwise a fresh one. A first load that
+      // failed (no network at start, a site refusing) is tried again instead of waiting for "Làm mới".
+      void loadTrends();
       screenShown = true;
       renderPage();
       query.focus();
