@@ -2,9 +2,8 @@ DUBFLOW_PR_V1
 Issue: #1114
 Lease-Owner: Claude/issue-1114-product-first-post-package
 Lease-Heartbeat: 2026-12-05T12:00:00Z
-Tested-Base-SHA: 3d8754efb3198d83e2a39444f09582cc1eea3e01
+Tested-Base-SHA: 4815d11e23494c45813e6d0427d2d9b267875335
 Conflict-Domains: desktop-product, product-engine, adr
-Stacked-On: #1123 (PR6, #1113); rebased onto main once it merges
 Expected-Paths:
 - .claims/issue-1114-product-first-post-package.md
 - apps/desktop/package.json
