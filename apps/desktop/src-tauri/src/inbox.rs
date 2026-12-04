@@ -593,7 +593,7 @@ mod tests {
             let reason = fs::read_to_string(inbox.join("rejected").join(format!("{id}.json.reason.txt"))).unwrap();
             assert!(reason.contains(words), "{id}: {reason}");
         }
-        write_report(&inbox, good, &json!({"state": "STARTED", "message": "Đang tạo", "run": "D:\x\run-0123456789ab"})).unwrap();
+        write_report(&inbox, good, &json!({"state": "STARTED", "message": "Đang tạo", "run": r"D:\x\run-0123456789ab"})).unwrap();
         let _ = fs::remove_dir_all(base);
     }
 

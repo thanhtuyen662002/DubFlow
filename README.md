@@ -83,6 +83,40 @@ video. Bấm **Tạo video 16:9**; kết quả `final_vi_16x9.mp4` nằm cạnh 
 30 fps với âm thanh của chính clip. Bản gốc được giữ nguyên. Có thể **Hủy**,
 **Mở** video hoặc **Mở thư mục** khi hoàn tất; tạo lại dùng lại kết quả còn hợp lệ.
 
+### Video bán hàng theo sản phẩm (dự án SKU)
+
+Trang **Bán hàng** làm video dọc 1080×1920 có giọng đọc tiếng Việt từ ảnh, clip và mô tả sản phẩm. Mỗi sản phẩm là một **dự án** trong `DubFlow Output\Ban hang - <tên> [<SKU>]`:
+
+- `product.json` giữ thông tin, link, kịch bản, ảnh/clip, giọng và nhạc;
+- `reference\` giữ ảnh mẫu, `footage\` giữ video tải cho sản phẩm;
+- mỗi lần tạo nằm trong `run-…`.
+
+Trang tự lưu sau mỗi thay đổi và mở lại dự án khi bạn mở app.
+
+- **Nguồn sản phẩm…** mở trang Shopee, Shopee Affiliate, TikTok Shop, TikTok Creator Center, 1688 hoặc Taobao ngay trong DubFlow.
+  - Bạn tự đăng nhập và tự tạo link affiliate.
+  - DubFlow chỉ đọc phần đang hiện trên trang khi bạn bấm **Lưu sản phẩm vào dự án** hoặc **Lấy từ khóa & video từ trang**.
+  - Không gọi API ẩn, không tự bấm, không chạy ngầm.
+  - **Dán link Affiliate từ Clipboard** chỉ nhận link https của Shopee / TikTok Shop.
+- **Ảnh mẫu.** **Thêm ảnh mẫu…** nhận tối đa 10 ảnh mẫu. **Kiểm định khớp mẫu** dùng AI đọc ảnh bạn chọn để so từng ảnh/clip với ảnh mẫu.
+  - Clip lấy từ Khám phá (**Gắn vào SKU đang mở**), 1688, Taobao hay Hàng đợi phải khớp mẫu thì mới được dựng.
+  - Nếu chưa khớp, bạn phải tự xác nhận: **Tôi đã tự kiểm tra khớp mẫu, vẫn dựng**.
+- **Tùy chọn khi dựng.** Mỗi tùy chọn mặc định tắt; khi tắt, video dựng y như trước:
+  - **Làm sạch hình:** tự che chữ & logo, hoặc cắt khung sạch;
+  - **Tự giảm nhạc khi có giọng đọc**;
+  - **Tiếng gốc của clip** (0–30 %);
+  - màu nền / màu chữ nổi của mẫu Bản tin, kèm cảnh báo tương phản;
+  - **Nhãn CTA trên video**.
+- **Gói đăng bài.** Mỗi lần tạo trong dự án có thư mục `post_package\run-…`:
+  - tiêu đề A/B, mô tả và hashtag cho TikTok, Facebook Reels, YouTube Shorts;
+  - `pinned_comment.txt` mang link affiliate. Link chỉ nằm ở bình luận ghim, không nằm trong mô tả.
+  - **Viết bằng AI** viết lại bằng AI bạn chọn và không gửi link đi.
+
+Agent AI (MCP, 73 công cụ) làm được cùng việc: `list_product_projects`, `get_product_project`, `create_product_project`, `update_product_project`, `verify_product_match`, `create_product_video` (với `product_project`) và `export_product_post_package`.
+
+- Khi bật tối ưu hậu kỳ, việc dựng đi qua app đang mở, nên khóa AI không bao giờ lộ cho agent.
+- Xem [ADR-0065](docs/adr/ADR-0065-product-first-sku-projects.md).
+
 ### Tổng hợp nhiều video đã hoàn tất
 
 Mở **Tổng hợp** sau **Video bán hàng**, chọn 2–30 video đã xong trong hàng đợi rồi dùng ↑ / ↓ để sắp xếp. Nhập chủ đề, chọn **Bảng thông tin** hoặc **Toàn màn hình**; tự viết hoặc bấm **AI viết mở đầu, chuyển cảnh & nhận xét**. AI dùng nhà cung cấp đã lưu trong **Cài đặt AI**, nhận chủ đề và tối đa 60 dòng phụ đề tiếng Việt mỗi phần. Hãy kiểm tra nhận xét, điểm và ưu/nhược điểm; mọi nội dung đều sửa được, kể cả mốc cắt đầu/cuối clip (giây).

@@ -1417,7 +1417,7 @@ async function takeInbox(): Promise<void> {
     for (const request of parseRenderRequests(taken)) {
       const report = await productStudio.agentRender(request);
       await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
-      if (report.state === "STARTED") showNotice(`Agent đã tạo video bán hàng. ${report.message}`);
+      if (report.state === "STARTED") showNotice(`Agent đã gửi yêu cầu tạo video bán hàng. ${report.message}`);
     }
   } catch {
     // An older host or a busy disk: the requests wait for the next look.

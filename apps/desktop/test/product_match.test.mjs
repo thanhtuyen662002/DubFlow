@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
-  badge, badgeTitle, blockedBy, CONFIRM_RENDER, CONFIRM_USE, EXTERNAL_ORIGINS, matchesOf, parseMatchRequests, parseMatchStatus, progressText,
-  referencePath, referencesOf,
+  badge, badgeTitle, blockedBy, CONFIRM_RENDER, CONFIRM_USE, EXTERNAL_ORIGINS, matchesOf, parseMatchRequests, parseMatchStatus, parseRenderRequests,
+  progressText, referencePath, referencesOf, RENDER_KEYS,
 } from "../src/features/product/match.ts";
 
 // The SKU match gate on the Bán hàng page (#1109): labels, the render gate, the host's status and the agent's requests.
@@ -71,5 +72,23 @@ assert.deepEqual(parseMatchRequests([
   { id: "mcp-20261204-120001-abcd", projectDir: "D:\\Out\\Ban hang - B [B]", footageIds: null },
 ]);
 assert.deepEqual(parseMatchRequests("nope"), []);
+
+// an agent's product render with Tối ưu hậu kỳ (#1115): the same keys inbox.rs lets through
+{
+  const rust = readFileSync(new URL("../src-tauri/src/inbox.rs", import.meta.url), "utf8");
+  const keys = /const RENDER_KEYS: \[&str; (\d+)\] = \[([^\]]*)\];/.exec(rust);
+  assert.ok(keys);
+  assert.deepEqual([...keys[2].matchAll(/"([A-Za-z]+)"/g)].map((match) => match[1]), [...RENDER_KEYS]);
+  assert.equal(Number(keys[1]), RENDER_KEYS.length);
+  const request = { name: "Nồi", voiceId: "v", variants: 3, visuals: [], mastering: "balanced", cta: { text: "Mua ngay" } };
+  assert.deepEqual(parseRenderRequests([
+    { kind: "product_render", id: "mcp-20261204-120000-abcd", request },
+    { kind: "product_render", id: "mcp-20261204-120001-abcd", request: { ...request, cpuOnly: true } },
+    { kind: "product_render", id: "mcp-20261204-120002-abcd", request: [request] },
+    { kind: "product_render", id: "../x", request },
+    { kind: "product_match", id: "mcp-20261204-120003-abcd", request },
+  ]), [{ id: "mcp-20261204-120000-abcd", request }]);
+  assert.deepEqual(parseRenderRequests(null), []);
+}
 
 console.log("product match tests passed");

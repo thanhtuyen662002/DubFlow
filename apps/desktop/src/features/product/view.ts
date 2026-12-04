@@ -1804,8 +1804,12 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     agentRender: async (request) => {
       const provider = apiKey.provider();
       try {
-        // the host checks it all, as for the page's own request (the SKU match gate included: only the user confirms)
-        const run = await invoke<string>("product_render", { request: { ...request.request, cpuOnly: settings.cpuOnly(), visionAi: { provider } } });
+        // the host checks it all, as for the page's own request (the SKU match gate included: only the user confirms);
+        // the app adds its own choices: CPU only, the vision AI, and the profile's cover style (Che) for Làm sạch hình
+        const sent: Record<string, unknown> = { ...request.request, cpuOnly: settings.cpuOnly(), visionAi: { provider } };
+        const clean = sent.cleanFootage;
+        if (clean && typeof clean === "object" && !Array.isArray(clean)) sent.cleanFootage = { ...clean, coverStyle: coverStyle() };
+        const run = await invoke<string>("product_render", { request: sent });
         void loadRuns();
         return { state: "STARTED", message: `DubFlow đang tạo video bán hàng có tối ưu hậu kỳ (AI xem cảnh: ${PROVIDERS[provider].name}).`, run };
       } catch (error) {
