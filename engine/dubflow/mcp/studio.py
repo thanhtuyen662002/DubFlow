@@ -36,6 +36,46 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
 _RUN_ARG = {"type": "string", "description": "The run folder (…\\DubFlow Output\\Ban hang - <name>\\run-<id>) from create_product_video "
             "or list_product_videos"}
 
+
+def project_schema() -> dict[str, Any]:
+    """The fields of a SKU project a client may set (``product/project.py::EDITABLE``), with the app's limits."""
+    from engine.dubflow.product import project as sku
+
+    text = lambda limit, description: {"type": "string", "maxLength": limit, "description": description}  # noqa: E731
+    properties = {
+        "sku_id": text(64, "The shop's SKU code"),
+        "source_platform": {"type": "string", "enum": list(sku.PLATFORMS)},
+        "product_url": {"type": "string", "maxLength": 2048, "description": "https link of the product on Shopee VN / TikTok Shop, or of "
+                        "its 1688 / Taobao / Tmall listing"},
+        "affiliate_link": {"type": "string", "maxLength": 2048, "description": "The user's own https affiliate link (Shopee VN, shope.ee, "
+                           "shp.ee, TikTok Shop); goes in the post's pinned comment"},
+        "shop_name": text(120, "Shop name"), "commission_rate": text(20, "As the affiliate page shows it, e.g. '12%'"),
+        "price": text(60, "e.g. '299.000đ'"), "name": text(120, "Product name, shown on screen"),
+        "features": {"type": "array", "maxItems": sku.MAX_FEATURES, "items": {"type": "string", "maxLength": 200}},
+        "target_audience": text(200, "Who it is for"), "extra_notes": text(500, "Notes for the scripts"),
+        "source_text": text(12000, "The product page text the scripts are written from"),
+        "source_keywords_zh": {"type": "array", "maxItems": sku.MAX_KEYWORDS, "items": {"type": "string", "maxLength": 100},
+                               "description": "Chinese search words for footage (from the 1688/Taobao listing)"},
+        "footage_items": {"type": "array", "maxItems": sku.MAX_FOOTAGE, "description": "Photos and clips, in order (replaces the list)",
+                          "items": {"type": "object", "additionalProperties": False, "required": ["path"], "properties": {
+                              "path": {"type": "string", "description": "Absolute path of a photo or clip"},
+                              "origin": {"type": "string", "enum": list(sku.ORIGINS), "description": "Where it came from; default local"},
+                              "page_url": {"type": "string", "description": "The page it was found on (https, a known source)"},
+                              "use": {"type": "boolean", "description": "Used in the video; default true"}}}},
+        "scripts": {"type": "array", "maxItems": sku.MAX_SCRIPTS, "items": {"type": "object", "additionalProperties": False,
+                    "required": ["text"], "properties": {"text": {"type": "string", "maxLength": 3000}, "use": {"type": "boolean"}}}},
+        "voice_id": {"type": "string", "description": "From list_vietnamese_voices"},
+        "speed": {"type": "number", "minimum": 1.0, "maximum": 1.3}, "template": {"type": "string", "enum": list(TEMPLATES)},
+        "background": {"type": "string", "description": "A background of the app's library (its 64-hex id); empty for none"},
+        "background_focus": {"type": "object", "additionalProperties": False, "properties": {
+            "x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1}}},
+        "music": {"type": "string", "description": "Absolute path of a music file (MP3, M4A, AAC, WAV, OGG, FLAC)"},
+        "music_volume": {"type": "number", "minimum": 0, "maximum": 1},
+        "mastering_level": {"type": "string", "enum": list(sku.LEVELS), "description": "Tối ưu hậu kỳ tự động for the page's next render"},
+    }
+    assert set(properties) == set(sku.EDITABLE), "the schema lists exactly the editable fields"
+    return {"type": "object", "additionalProperties": False, "properties": properties}
+
 TOOLS = [
     _tool("list_vietnamese_voices", "DubFlow's Vietnamese voices (VieNeu, on this computer) for product videos and dubbing: voice_id, name, "
           "gender, accent, style.", {}, [], read_only=True),
@@ -70,6 +110,29 @@ TOOLS = [
           {"root": {"type": "string", "description": "A 'DubFlow Output' folder; default the one in the active profile's "
                     "output_folder and the user's Videos\\DubFlow Output"}}, [],
           read_only=True),
+    _tool("list_product_projects", "SKU projects of Bán hàng (one product each, kept between sessions in "
+          "…\\DubFlow Output\\Ban hang - <name> [<sku>]\\product.json), last changed first: project_dir, name, sku_id, revision, and how "
+          "many footage items, reference photos and renders each has.",
+          {"root": {"type": "string", "description": "A 'DubFlow Output' folder; default the one in the active profile's "
+                    "output_folder and the user's Videos\\DubFlow Output"}}, [], read_only=True),
+    _tool("get_product_project", "One SKU project as the app keeps it (product.json): the product, links, scripts, footage with each "
+          "clip's match check, voice and music choices, and its renders. Use its revision as base_revision for update_product_project.",
+          {"project_dir": {"type": "string", "description": "From list_product_projects or create_product_project"}}, ["project_dir"],
+          read_only=True),
+    _tool("create_product_project", "Start a SKU project (it then shows in the app's Bán hàng project list). Links must be https on "
+          "Shopee VN / TikTok Shop (product_url may also be the 1688/Taobao/Tmall listing); every text is trimmed and capped as the app "
+          "does. Never put a key, cookie or token in it.",
+          {"project": {**project_schema(), "description": "The fields to start with (all optional; name and sku_id name the folder)"},
+           "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output'; default the active profile's "
+                           "output_folder (Thư mục kết quả), else Videos"}},
+          ["project"]),
+    _tool("update_product_project", "Change some fields of a SKU project. Saved only when the project is still at base_revision; "
+          "otherwise nothing is saved and the current project comes back (saved: false) to apply your change to. footage_items replaces "
+          "the list; a file already in it keeps its match check (a client never sets one).",
+          {"project_dir": {"type": "string", "description": "From list_product_projects or create_product_project"},
+           "base_revision": {"type": "integer", "minimum": 1, "description": "The revision get_product_project returned"},
+           "changes": {**project_schema(), "minProperties": 1, "description": "Only the fields to change"}},
+          ["project_dir", "base_revision", "changes"]),
 ]
 
 
@@ -226,4 +289,27 @@ def record_run(data_root: Path):
     return write
 
 
-__all__ = ["TOOLS", "create_product_video", "list_product_videos", "product_video", "record_run", "voices"]
+PROJECT_TOOLS = frozenset({"list_product_projects", "get_product_project", "create_product_project", "update_product_project"})
+
+
+def product_projects(name: str, args: dict[str, Any], *, roots: list[Path], allowed: list[Path], base: Path,
+                     remember: Any) -> Any:
+    """The four SKU project tools (ADR-0065). ``roots`` are the folders to list, ``allowed`` the DubFlow Output folders a
+    project may be opened in, ``base`` where a new one goes; ``remember`` lets this session open a folder it just made."""
+    from engine.dubflow.product import project as sku
+
+    if name == "list_product_projects":
+        return sku.list_projects(roots)
+    if name == "create_product_project":
+        folder, made = sku.create_in(base, args.get("project"), "mcp")
+        remember(folder.parent.resolve())
+        return {"project_dir": str(folder), "project": made,
+                "next": "update_product_project with base_revision 1 to add scripts, footage or links; the app lists it in Bán hàng"}
+    folder = sku.project_dir(args.get("project_dir"), allowed)
+    if name == "get_product_project":
+        return {"project_dir": str(folder), "project": sku.read_project(folder)}
+    return sku.update_in(folder, args.get("changes"), args.get("base_revision"), "mcp")
+
+
+__all__ = ["PROJECT_TOOLS", "TOOLS", "create_product_video", "list_product_videos", "product_projects", "product_video", "project_schema",
+           "record_run", "voices"]

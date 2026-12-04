@@ -23,6 +23,8 @@ export type ProductRequest = {
   mastering?: "light" | "balanced" | "dynamic";
   /** The AI that may look at the footage when mastering is on (its saved key, never sent from here). */
   visionAi?: { provider: string };
+  /** The SKU project (ADR-0065) the run is made in and recorded by; absent, a run of its own as before. */
+  projectDir?: string;
 };
 
 /** `.dubflow-work/status.json`, written by `engine.dubflow.product`. */
@@ -228,8 +230,8 @@ export function dragFocus(focus: Focus, overflow: { x: number; y: number }, dx: 
   });
 }
 
-/** An earlier run found by `product_runs`. */
-export type ProductRun = { dir: string; name: string; template: string; created: number; status: ProductStatus | null };
+/** An earlier run found by `product_runs`; `project` is the SKU project folder it was made in (ADR-0065), else null. */
+export type ProductRun = { dir: string; name: string; template: string; created: number; status: ProductStatus | null; project: string | null };
 
 export function parseRuns(value: unknown): ProductRun[] {
   if (!Array.isArray(value)) return [];
@@ -237,6 +239,7 @@ export function parseRuns(value: unknown): ProductRun[] {
     .map((item) => ({
       dir: item.dir as string, name: typeof item.name === "string" ? item.name : "", template: typeof item.template === "string" ? item.template : "ban-tin",
       created: Number.isFinite(item.created) ? Number(item.created) : 0, status: parseStatus(item.status),
+      project: typeof item.project === "string" && item.project ? item.project : null,
     }));
 }
 

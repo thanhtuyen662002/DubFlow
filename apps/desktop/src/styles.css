@@ -873,6 +873,14 @@ button.job.selected { background: var(--select); }
 .product-form .wide { grid-column: 1 / -1; }
 .product-form input, .product-form textarea, .product-script textarea { width: 100%; min-width: 0; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); font-size: 13.5px; line-height: 1.45; }
 .product-form textarea, .product-script textarea { resize: vertical; }
+.product-form select { width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); }
+.product-link-state { margin: 0; color: var(--warn, var(--text-2)); }
+.product-link-state:empty { display: none; }
+.product-project-pick { display: grid; gap: 4px; margin-top: 10px; color: var(--text-2); font-size: 12.5px; font-weight: 550; }
+.product-project-pick select { width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); font-size: 13.5px; }
+.product-project-state { margin: 8px 0 0; }
+.product-project-state[data-kind="error"] { color: var(--danger); }
+.product-project-state[data-kind="warn"] { color: var(--warn, var(--text)); }
 .product-options { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px; margin-top: 12px; }
 .product-options select { max-width: 100%; height: 34px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); }
 .product-music { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 34px; color: var(--text-2); font-size: 12.5px; }

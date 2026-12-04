@@ -1,11 +1,15 @@
 import { readProduct, WORDS_PER_SECOND, writeScripts, type Photo } from "./ai.ts";
 import { LAYOUT } from "./layout.ts";
 import {
-  addMedia, buildRequest, CENTER, fileName, focusKey, formatFeatures, isImage, MAX_VARIANTS, MAX_VISUALS, moveItem,
-  parseBackgroundMemory, parseBackgrounds, parseRecentRuns, parseRuns, parseStatus, photosToRead, readForm, RECENT_RUNS_KEY, rememberRun,
-  runRow, TEMPLATES, toBase64,
+  addMedia, buildRequest, CENTER, fileName, focusKey, formatFeatures, isImage, isTemplate, MAX_VARIANTS, MAX_VISUALS, moveItem,
+  parseBackgroundMemory, parseBackgrounds, parseFeatures, parseRecentRuns, parseRuns, parseStatus, photosToRead, readForm, RECENT_RUNS_KEY,
+  rememberRun, runRow, TEMPLATES, toBase64,
   videoMedia, type BackgroundMemory, type Focus, type LibraryBackground, type MediaItem, type ProductStatus, type Template,
 } from "./model.ts";
+import {
+  AFFILIATE_LINK_HOSTS, allowedUrl, createProjectSync, parseProject, parseProjectList, pathKey, PLATFORMS, PRODUCT_LINK_HOSTS, projectLabel,
+  sameDir, stableJson, type PageState, type ProjectSummary, type SyncState,
+} from "./project.ts";
 import type { PreviewState } from "./preview.ts";
 import {
   backgroundFit, backgroundHint, backgroundItems, captionAt, createImages, mountPreviewCard, PREVIEW_SIDE, templateNote, THUMB_SIDE, wireTemplates,
@@ -107,6 +111,38 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   mountPlayerBar(player, player.parentElement as HTMLElement);
   let playStarted = performance.now();
 
+  // ---- SKU project (ADR-0065): the page kept in product.json --------------
+
+  const platformSelect = $<HTMLSelectElement>("#product-platform");
+  const projectSelect = $<HTMLSelectElement>("#product-project-select");
+  /** Where photos and clips added since the last save came from ("queue" from Hàng đợi), by lower-case path. */
+  const origins = new Map<string, string>();
+  let projects: ProjectSummary[] = [];
+  /** True while a project's fields are put on the page, so that is not saved back as an edit. */
+  let applying = false;
+  /** A project's voice, until the voice list has loaded. */
+  let pendingVoice = "";
+  let restored = false;
+  const sync = createProjectSync({
+    invoke, read: readPage, apply: applyPage, root: () => settings.outputRoot(), origins,
+    state: showSync,
+    opened: () => {
+      renderProjectBar();
+      void loadProjects();
+    },
+  });
+
+  /** The page changed: the open project (or a new one, once there is something to keep) is saved shortly. */
+  function touched(): void {
+    if (!applying) sync.changed();
+  }
+
+  function showSync(state: SyncState): void {
+    const node = $("#product-project-state");
+    node.textContent = state.text;
+    node.dataset.kind = state.kind;
+  }
+
   // Product photos need a provider that reads images.
   providerSelect.replaceChildren(...PROVIDER_IDS.filter((id) => PROVIDERS[id].vision).map((id) => {
     const option = document.createElement("option");
@@ -206,6 +242,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     }));
     updateReadButton();
     updatePreview();
+    touched();
   }
 
   function move(from: number, to: number): void {
@@ -241,6 +278,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
         script.use = box.checked;
         updateRenderButton();
         updatePreview();
+        touched();
       });
       use.append(box, ` Kịch bản ${index + 1}`);
       const count = document.createElement("span");
@@ -264,6 +302,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
         script.text = text.value;
         words();
         updatePreview();
+        touched();
       });
       item.append(head, text);
       return item;
@@ -271,6 +310,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     $("#product-scripts-empty").hidden = scripts.length > 0;
     updateRenderButton();
     updatePreview();
+    touched();
   }
 
   function updateRenderButton(): void {
@@ -321,6 +361,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       field("#product-notes").value = product.notes;
       state.textContent = `Đã điền thông tin (${what} đã gửi tới ${company}). Hãy kiểm tra và sửa lại cho đúng.`;
       updatePreview();
+      touched();
     } catch (error) {
       state.textContent = apiError(error, name);
       if (isKeyError(error)) keyRow.hidden = false;
@@ -389,6 +430,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     template = next;
     playStarted = performance.now();
     renderTemplates();
+    touched();
   }
 
   function renderBackgrounds(): void {
@@ -407,6 +449,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     else delete memory.choice[template];
     saveMemory(memory);
     renderBackgrounds();
+    touched();
   }
 
   async function loadLibrary(): Promise<void> {
@@ -500,7 +543,10 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       const chosen = selectedBackground();
       if (!chosen) return;
       memory.focus[focusKey(template, chosen.id)] = focus;
-      if (save) saveMemory(memory);
+      if (save) {
+        saveMemory(memory);
+        touched();
+      }
     },
   });
 
@@ -776,6 +822,25 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       open.textContent = "Mở thư mục kết quả";
       open.addEventListener("click", () => void invoke("open_folder", { path: outputDir }).catch(() => undefined));
       folder.append(open);
+      // ADR-0065: a run made in a project opens it; an earlier run can become one.
+      const run = runs.find((item) => item.dir === outputDir);
+      if (run?.project && !sameDir(run.project, sync.dir())) {
+        const project = document.createElement("button");
+        project.type = "button";
+        project.className = "btn";
+        project.textContent = "Mở dự án của video này";
+        project.title = run.project;
+        project.addEventListener("click", () => void openProject(run.project ?? ""));
+        folder.append(project);
+      } else if (run && !run.project) {
+        const make = document.createElement("button");
+        make.type = "button";
+        make.className = "btn";
+        make.textContent = "Tạo dự án từ lần tạo này";
+        make.title = "Lưu sản phẩm, kịch bản, ảnh/clip, giọng và nhạc của lần tạo này thành dự án (product.json) trong thư mục của nó";
+        make.addEventListener("click", () => void projectFromRun(outputDir));
+        folder.append(make);
+      }
       list.append(folder);
     }
   }
@@ -848,6 +913,9 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
 
   async function render(): Promise<void> {
     const state = $("#product-render-state");
+    // The run is made in the project's folder and recorded in it, so the project is saved (or made) first.
+    await sync.flush();
+    const projectDir = sync.dir();
     const chosen = selectedBackground();
     const request = buildRequest({
       info: info(), voiceId: voiceSelect.value || null, scripts, visuals: videoMedia(media), music,
@@ -865,7 +933,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     $("#product-results").replaceChildren();
     state.textContent = "Đang khởi động…";
     try {
-      follow(await invoke<string>("product_render", { request }));
+      follow(await invoke<string>("product_render", { request: projectDir ? { ...request, projectDir } : request }));
     } catch (error) {
       state.textContent = String(error).slice(0, 300);
       button.disabled = false;
@@ -877,9 +945,174 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     try {
       const catalog = parseVoiceCatalog(await invoke<unknown>("voice_catalog"));
       voiceSelect.replaceChildren(...voiceOptionGroups(catalog, catalog.default_voice_id));
+      // A project opened before the list loaded keeps its voice.
+      if (pendingVoice && [...voiceSelect.options].some((option) => option.value === pendingVoice)) voiceSelect.value = pendingVoice;
     } catch (error) {
       $("#product-render-state").textContent = `Không tải được danh sách giọng: ${String(error).slice(0, 160)}`;
     }
+  }
+
+  // ---- SKU project: page ↔ product.json -------------------------------------
+
+  function chosenFocus(): Focus {
+    const id = template === "toan-man-hinh" ? undefined : memory.choice[template];
+    return id ? memory.focus[focusKey(template, id)] ?? CENTER : CENTER;
+  }
+
+  function readPage(): PageState {
+    return {
+      name: field("#product-name").value, price: field("#product-price").value, features: field("#product-features").value,
+      audience: field("#product-audience").value, notes: field("#product-notes").value, source: source.value,
+      sku: field("#product-sku").value, platform: PLATFORMS.find((item) => item.id === platformSelect.value)?.id ?? "manual",
+      productUrl: field("#product-url").value, affiliateLink: field("#product-affiliate").value,
+      shopName: field("#product-shop").value, commission: field("#product-commission").value,
+      media: media.map((item) => ({ ...item })), scripts: scripts.map((script) => ({ ...script })),
+      voiceId: voiceSelect.value || pendingVoice, speed: Number($<HTMLSelectElement>("#product-speed").value) || 1, template,
+      // The library id, kept even before the library has loaded; Toàn màn hình shows no background.
+      background: template === "toan-man-hinh" ? null : memory.choice[template] ?? null, focus: chosenFocus(),
+      music, volumePercent: Number($<HTMLInputElement>("#product-volume").value), mastering: masteringSelect.value,
+    };
+  }
+
+  /** A project's fields on the page; a field already showing the same value is left alone (the caret stays). */
+  function applyPage(page: PageState): void {
+    applying = true;
+    try {
+      const set = (id: string, value: string) => {
+        const node = field(id);
+        if (node.value !== value) node.value = value;
+      };
+      for (const [id, value] of [["#product-name", page.name], ["#product-price", page.price], ["#product-audience", page.audience],
+        ["#product-notes", page.notes], ["#product-sku", page.sku], ["#product-url", page.productUrl], ["#product-affiliate", page.affiliateLink],
+        ["#product-shop", page.shopName], ["#product-commission", page.commission]] as const) set(id, value);
+      if (stableJson(parseFeatures(field("#product-features").value)) !== stableJson(parseFeatures(page.features))) field("#product-features").value = page.features;
+      if (source.value !== page.source) source.value = page.source;
+      platformSelect.value = page.platform;
+      if (stableJson(media) !== stableJson(page.media)) {
+        media = page.media.map((item) => ({ ...item }));
+        renderPhotos();
+      }
+      if (stableJson(scripts) !== stableJson(page.scripts)) {
+        scripts = page.scripts.map((script) => ({ ...script }));
+        renderScripts();
+      }
+      if (page.voiceId) {
+        pendingVoice = page.voiceId;
+        if ([...voiceSelect.options].some((option) => option.value === page.voiceId)) voiceSelect.value = page.voiceId;
+      }
+      $<HTMLSelectElement>("#product-speed").value = String(page.speed);
+      if (isTemplate(page.template) && page.template !== template) setTemplate(page.template);
+      if (template !== "toan-man-hinh") {
+        if (page.background) {
+          memory.choice[template] = page.background;
+          memory.focus[focusKey(template, page.background)] = page.focus;
+        } else {
+          delete memory.choice[template];
+        }
+        saveMemory(memory);
+        renderBackgrounds();
+      }
+      music = page.music;
+      showMusic();
+      $<HTMLInputElement>("#product-volume").value = String(page.volumePercent);
+      if (isLevel(page.mastering)) masteringSelect.value = page.mastering;
+      showMastering();
+      updateReadButton();
+      checkLinks();
+      updatePreview();
+    } finally {
+      applying = false;
+    }
+  }
+
+  function showMusic(): void {
+    $("#product-music-name").textContent = music ? fileName(music) : "Không có";
+    $("#product-music-clear").hidden = !music;
+    $("#product-volume-row").hidden = !music;
+  }
+
+  /** The links are checked as they are typed: one off the allowlist is named and not saved. */
+  function checkLinks(): void {
+    const problems = [
+      allowedUrl(field("#product-url").value, PRODUCT_LINK_HOSTS) === null
+        ? "Link sản phẩm phải là link https của Shopee, TikTok Shop, 1688, Taobao hoặc Tmall." : "",
+      allowedUrl(field("#product-affiliate").value, AFFILIATE_LINK_HOSTS) === null
+        ? "Link affiliate phải là link https của Shopee (shopee.vn, s.shopee.vn, shope.ee, shp.ee…) hoặc TikTok Shop." : "",
+    ].filter(Boolean);
+    $("#product-link-state").textContent = problems.length ? `${problems.join(" ")} Link chưa hợp lệ sẽ không được lưu.` : "";
+    field("#product-url").setAttribute("aria-invalid", String(problems.some((text) => text.startsWith("Link sản phẩm"))));
+    field("#product-affiliate").setAttribute("aria-invalid", String(problems.some((text) => text.startsWith("Link affiliate"))));
+  }
+
+  function projectRoots(): string[] {
+    return [...settings.roots(), ...recentRuns(), ...(sync.dir() ? [sync.dir()] : [])].slice(0, 64);
+  }
+
+  async function loadProjects(): Promise<void> {
+    try {
+      projects = parseProjectList(await invoke<unknown>("product_projects", { roots: projectRoots() }));
+    } catch {
+      // The list is a convenience; the open project keeps saving without it.
+    }
+    renderProjectBar();
+  }
+
+  function renderProjectBar(): void {
+    const open = sync.dir();
+    const listed = projects.find((item) => sameDir(item.dir, open));
+    const options = [new Option(open ? "Sản phẩm mới" : "Sản phẩm mới (chưa lưu)", "")];
+    for (const item of projects) options.push(new Option(projectLabel(item), item.dir));
+    if (open && !listed) options.push(new Option(projectLabel({ name: field("#product-name").value, sku: field("#product-sku").value }), open));
+    projectSelect.replaceChildren(...options);
+    projectSelect.value = listed?.dir ?? open;
+    const folder = $<HTMLButtonElement>("#product-project-folder");
+    folder.hidden = !open;
+    folder.dataset.path = open;
+  }
+
+  /** Open a project in the page (what is open now is saved first). */
+  async function openProject(dir: string): Promise<void> {
+    if (!dir || sameDir(dir, sync.dir())) return;
+    if (current) select("");
+    if (!sync.dir() && hasDraft()) {
+      const leave = await confirmDialog({
+        title: "Mở dự án khác?",
+        message: "Nội dung đang nhập chưa được lưu thành dự án. Mở dự án khác sẽ thay nội dung này.",
+        confirmLabel: "Mở dự án", cancelLabel: "Ở lại",
+      });
+      if (!leave) {
+        renderProjectBar();
+        return;
+      }
+    }
+    $("#product-results").replaceChildren();
+    $("#product-render-state").textContent = "";
+    if (!await sync.open(dir)) renderProjectBar();
+  }
+
+  /** "Tạo dự án từ lần tạo này": an earlier run (made before projects) becomes the project it now opens in. */
+  async function projectFromRun(runDir: string): Promise<void> {
+    try {
+      await sync.flush();
+      const found = parseProject(await invoke<unknown>("product_project_from_run", { runDir }));
+      if (!found) throw new Error("Không đọc được dự án vừa tạo");
+      select("");
+      sync.adopt(found);
+      void loadRuns();
+    } catch (error) {
+      $("#product-render-state").textContent = `Không tạo được dự án: ${String(error).slice(0, 200)}`;
+    }
+  }
+
+  async function restoreProject(): Promise<void> {
+    if (restored) return;
+    restored = true;
+    const dir = sync.remembered();
+    if (!dir || sync.dir() || hasDraft()) {
+      renderProjectBar();
+      return;
+    }
+    if (!await sync.open(dir)) sync.forget();
   }
 
   // ---- Wiring -------------------------------------------------------------
@@ -891,19 +1124,39 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   source.addEventListener("input", updateReadButton);
   for (const id of ["#product-name", "#product-price", "#product-features"]) field(id).addEventListener("input", updatePreview);
   for (const id of ["#product-seconds", "#product-speed"]) $(id).addEventListener("change", updatePreview);
+  // Everything the project keeps is saved shortly after it changes.
+  const edited: HTMLElement[] = [source, ...["#product-name", "#product-price", "#product-features", "#product-audience", "#product-notes",
+    "#product-sku", "#product-url", "#product-affiliate", "#product-shop", "#product-commission"].map(field), $("#product-volume")];
+  for (const node of edited) {
+    node.addEventListener("input", touched);
+  }
+  for (const node of [platformSelect, voiceSelect, masteringSelect, $<HTMLSelectElement>("#product-speed")]) node.addEventListener("change", touched);
+  for (const id of ["#product-url", "#product-affiliate"]) field(id).addEventListener("input", checkLinks);
+  projectSelect.addEventListener("change", () => {
+    const chosen = projectSelect.value;
+    if (chosen) void openProject(chosen);
+    else void startNew();
+  });
+  $("#product-project-folder").addEventListener("click", () => {
+    const path = $("#product-project-folder").dataset.path;
+    if (path) void invoke("open_folder", { path }).catch(() => undefined);
+  });
+  // Leaving the page or the app: a change still waiting for its save is saved now.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) void sync.flush();
+  });
+  window.addEventListener("pagehide", () => void sync.flush());
   $("#product-music").addEventListener("click", async () => {
     const [picked] = await invoke<string[]>("pick_product_files", { kind: "music" });
     if (!picked) return;
     music = picked;
-    $("#product-music-name").textContent = fileName(picked);
-    $("#product-music-clear").hidden = false;
-    $("#product-volume-row").hidden = false;
+    showMusic();
+    touched();
   });
   $("#product-music-clear").addEventListener("click", () => {
     music = null;
-    $("#product-music-name").textContent = "Không có";
-    $("#product-music-clear").hidden = true;
-    $("#product-volume-row").hidden = true;
+    showMusic();
+    touched();
   });
   $("#product-read").addEventListener("click", () => withKey(readSource));
   $("#product-write").addEventListener("click", () => withKey(write));
@@ -913,36 +1166,54 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     ($("#product-scripts").lastElementChild?.querySelector("textarea") as HTMLTextAreaElement | null)?.focus();
   });
   $("#product-render").addEventListener("click", () => void render());
-  const DRAFT_FIELDS = ["#product-name", "#product-price", "#product-features", "#product-audience", "#product-notes"];
+  const DRAFT_FIELDS = ["#product-name", "#product-price", "#product-features", "#product-audience", "#product-notes", "#product-sku",
+    "#product-url", "#product-affiliate", "#product-shop", "#product-commission"];
   /** Something typed or added for the next video (what "Tạo video mới" would clear). */
   function hasDraft(): boolean {
     return media.length > 0 || Boolean(source.value.trim()) || scripts.some((script) => script.text.trim())
       || DRAFT_FIELDS.some((id) => field(id).value.trim());
   }
-  /** "Tạo video mới": a blank form for the next product; voice, template and music stay as they are. */
+  /** A blank form for the next product; voice, template and music stay as they are. */
+  function clearForm(): void {
+    applying = true;
+    try {
+      media = [];
+      scripts = [];
+      source.value = "";
+      for (const id of DRAFT_FIELDS) field(id).value = "";
+      platformSelect.value = "manual";
+      $("#product-results").replaceChildren();
+      $("#product-render-state").textContent = "";
+      renderScripts();
+      renderPhotos();
+      updateReadButton();
+      checkLinks();
+    } finally {
+      applying = false;
+    }
+  }
+  /** "Thêm mới": the open project is saved and closed, and the form is blank for the next product. */
   async function startNew(): Promise<void> {
     if (current) {
       // From an earlier video: first back to the form being typed.
       select("");
       if (hasDraft()) $("#product-render-state").textContent = "Đây là nội dung đang nhập. Bấm “Thêm mới” lần nữa nếu muốn làm trống để làm sản phẩm khác.";
+    } else if (sync.dir()) {
+      // Nothing is lost: the project keeps everything and opens again from the list at the top.
+      const name = projectLabel({ name: field("#product-name").value, sku: field("#product-sku").value });
+      await sync.close();
+      clearForm();
+      $("#product-render-state").textContent = `Đã lưu dự án “${name}”. Mở lại ở ô “Dự án” đầu trang.`;
     } else if (hasDraft()) {
       const clear = await confirmDialog({
         title: "Thêm video bán hàng mới",
-        message: "Làm trống ảnh/clip, mô tả, thông tin sản phẩm và kịch bản đang nhập để bắt đầu sản phẩm khác? Giọng đọc, mẫu video và nhạc nền giữ nguyên. Các video đã tạo không bị ảnh hưởng.",
+        message: "Làm trống ảnh/clip, mô tả, thông tin sản phẩm và kịch bản đang nhập để bắt đầu sản phẩm khác? Nội dung này chưa được lưu thành dự án. Giọng đọc, mẫu video và nhạc nền giữ nguyên. Các video đã tạo không bị ảnh hưởng.",
         confirmLabel: "Làm trống, bắt đầu mới",
         cancelLabel: "Giữ nội dung đang nhập",
       });
-      if (clear) {
-        media = [];
-        scripts = [];
-        source.value = "";
-        for (const id of DRAFT_FIELDS) field(id).value = "";
-        $("#product-results").replaceChildren();
-        $("#product-render-state").textContent = "";
-        renderScripts();
-        renderPhotos();
-      }
+      if (clear) clearForm();
     }
+    renderProjectBar();
     select("");
     $(".product-body").scrollTop = 0;
     const first = $("#product-media-title").closest<HTMLElement>(".product-card");
@@ -1000,6 +1271,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     addClips: (paths) => {
       // From Hàng đợi: clips go into a new video, so the form (not an earlier run) is shown.
       const before = media.length;
+      for (const path of paths) origins.set(pathKey(path), "queue");
       media = addMedia(media, [...paths], MAX_VISUALS);
       renderPhotos();
       if (current) select("");
@@ -1007,9 +1279,11 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     },
     show: () => {
       showProvider();
-      void loadVoices();
+      // The last project opens once the voices are there to show its voice; back on the page, a change made elsewhere shows.
+      void loadVoices().then(() => (restored ? sync.refresh() : restoreProject()));
       if (!libraryLoaded) void loadLibrary();
       void loadRuns();
+      void loadProjects();
       card.scale();
       updatePreview();
     },
