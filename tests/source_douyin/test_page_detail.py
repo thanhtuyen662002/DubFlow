@@ -58,9 +58,20 @@ class PageDetailTests(unittest.TestCase):
         self.assertTrue(selected.locator.startswith("https://") and "douyinvod.com" in selected.locator)
         self.assertEqual((selected.width, selected.height, selected.has_audio), (720, 1280, True))
 
+    def test_a_stamp_a_moment_ahead_is_fresh(self):
+        # #1131: on Windows a file written a moment ago often reads a few hundred nanoseconds in the future; within
+        # the clock slack it is fresh, so the refused request is never sent for it.
+        path = self.write(DETAIL)
+        for ahead in (0.0000003, 0.5, 1.0):
+            with self.subTest(ahead=ahead):
+                os.utime(path, (time.time() + ahead, time.time() + ahead))
+                self.assertEqual(self.adapter.inspect(VIDEO).title, "Phim hay")
+        self.assertEqual(self.transport.calls, 0)
+
     def test_stale_foreign_or_broken_details_fall_back_to_the_service(self):
         cases = {
             "stale": lambda: os.utime(self.write(DETAIL), (time.time() - 3600, time.time() - 3600)),
+            "stamped ahead": lambda: os.utime(self.write(DETAIL), (time.time() + 60, time.time() + 60)),
             "other video": lambda: self.write({**DETAIL, "aweme_id": "7699053575086918967"}),
             "broken": lambda: (self.folder / f"douyin-{VIDEO}.json").write_text("{"),
             "missing": lambda: None,

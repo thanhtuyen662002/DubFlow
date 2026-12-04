@@ -556,7 +556,8 @@ Ghi chú CI:
 16. **Một test Phim tài liệu chập chờn trên máy này** (ngoài phạm vi Product-First). `test_tier2.SoundscapeTests.test_real_room_tone_levels` fail 1 lần: file tiếng nền FFmpeg dài 13,2 s thay vì 25 s.
     - Chạy riêng 3 lần và chạy lại cả bộ `tests/docu` đều qua. Lane `integration` trên CI cũng qua.
     - Product-First không sửa `soundscape` (`git diff 0c1dc4ba..256f92d7 -- engine/dubflow/docu` chỉ có `clean.py`).
-    - Chưa tìm ra nguyên nhân. Nên theo dõi nếu lặp lại.
+    - **Đã sửa ở #1131.** Nguyên nhân: với FFmpeg 9, đồ thị `amix=duration=longest,apad=whole_dur=…` thỉnh thoảng dừng ở âm cuối cùng mà vẫn trả mã 0 (5/30 lần trên máy này). Lỗi này cũng có ở 3 bus của automix (nhạc nền, tiếng nền, hiệu ứng); bus nhạc còn hụt 50 ms và đổi kết quả giữa các lần chạy.
+    - Cách sửa: mỗi bus trộn sau một đầu vào im lặng dài đúng bằng phim (`anullsrc`, `amix=duration=first`). Kết quả: 30/30 lần đủ độ dài, giống từng byte với bản cũ khi bản cũ chạy đủ (riêng bus nhạc chỉ lệch ở chỗ đường âm lượng đổi theo từng khung).
 
 ---
 

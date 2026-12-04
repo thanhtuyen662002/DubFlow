@@ -169,6 +169,18 @@ def envelope(spans: Sequence[tuple[float, float]]) -> str:
     return "+".join(terms) or "0"
 
 
+def full_length_mix(labels: Sequence[str], index: int, total: float, layout: str) -> tuple[list[str], str]:
+    """The extra input and the mix for a bus that must last exactly ``total`` seconds: a silent ``layout`` (mono or
+    stereo, as its sounds) stream of that length is input ``index`` and leads the mix, which ends with it.
+
+    ``amix=duration=longest,apad=whole_dur=…`` ended at the last sound in about one run in eight with FFmpeg 9 (exit
+    code 0, #1131); a padded single stream and a full-length first input never did. The silence adds nothing to the
+    sum (``normalize=0``)."""
+    silence = ["-f", "lavfi", "-i", f"anullsrc=r={RATE}:cl={layout}:d={total:.3f}"]
+    mix = f"[{index}:a]{''.join(labels)}amix=inputs={len(labels) + 1}:normalize=0:duration=first,atrim=0:{total:.3f}"
+    return silence, mix
+
+
 def ambience_argv(ffmpeg: Path, script: dict[str, Any], timeline: dict[str, Any], total: float, output: Path,
                   sfx_folders: Sequence[Path] = (), cues: Sequence[tuple[str, float]] = ()) -> tuple[list[str], list[Path]] | None:
     """One stereo WAV the film's length with every scene's room tone and the act hits; None when there is nothing to play.
@@ -222,7 +234,8 @@ def ambience_argv(ffmpeg: Path, script: dict[str, Any], timeline: dict[str, Any]
         graph.append(f"{chain},adelay={int(round(at * 1000))}:all=1[s{index}]")
         labels.append(f"[s{index}]")
         index += 1
-    graph.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest,apad=whole_dur={total:.3f},"
-                 f"atrim=0:{total:.3f},pan=stereo|c0=0.7071*c0|c1=0.7071*c0[ambience]")
+    silence, mix = full_length_mix(labels, index, total, "mono")
+    argv += silence
+    graph.append(f"{mix},pan=stereo|c0=0.7071*c0|c1=0.7071*c0[ambience]")
     argv += ["-filter_complex", ";".join(graph), "-map", "[ambience]", "-ar", str(RATE), "-ac", "2", "-c:a", "pcm_s16le", str(output)]
     return argv, files

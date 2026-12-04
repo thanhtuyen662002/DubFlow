@@ -41,6 +41,9 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # user's real browser session) and leaves them here for a short while.
 # Douyin refuses the SDK's own non-browser detail request.
 PAGE_DETAIL_SECONDS = 15 * 60
+# A file written a moment ago can read a little in the future: on Windows, `time.time()` and `st_mtime` round the
+# same clock differently (#1131). Further ahead than this, a stamp is refused as a forged "always fresh" file.
+PAGE_DETAIL_CLOCK_SLACK_SECONDS = 2.0
 MAX_PAGE_DETAIL_BYTES = 256 * 1024
 
 
@@ -262,7 +265,8 @@ class DouyinSourceAdapter:
         try:
             info = os.lstat(path)
             if (not stat.S_ISREG(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-                    or not 0 < info.st_size <= MAX_PAGE_DETAIL_BYTES or not 0 <= time.time() - info.st_mtime <= PAGE_DETAIL_SECONDS):
+                    or not 0 < info.st_size <= MAX_PAGE_DETAIL_BYTES
+                    or not -PAGE_DETAIL_CLOCK_SLACK_SECONDS <= time.time() - info.st_mtime <= PAGE_DETAIL_SECONDS):
                 return None
             with open(path, "rb") as stream:
                 value = json.loads(stream.read(MAX_PAGE_DETAIL_BYTES + 1))
