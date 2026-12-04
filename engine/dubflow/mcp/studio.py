@@ -22,7 +22,7 @@ from engine.dubflow.docu.project import DocuError, write_json
 PRODUCT_PREFIX = "Ban hang - "
 _RUN = re.compile(r"^run-[0-9a-f]{12}$")
 VOICE_MANIFEST = Path("models") / "manifests" / "production-vieneu-v1.json"
-TEMPLATES = {"ban-tin": "Bản tin: video trong khung, chữ và giá ở dải bên",
+TEMPLATES = {"ban-tin": "Bản tin: ảnh/clip ở trên, bảng xanh ở dưới với tên, phụ đề và giá trên ô đỏ",
              "toan-man-hinh": "Toàn màn hình: ảnh/clip phủ kín khung dọc",
              "chi-chu": "Chỉ chữ: không ảnh, chữ trên nền màu hoặc ảnh nền"}
 
@@ -41,7 +41,8 @@ TOOLS = [
           "gender, accent, style.", {}, [], read_only=True),
     _tool("create_product_video", "Make vertical sales videos (Bán hàng) like the app's page: one video per script (1-5 scripts, you write "
           "them in Vietnamese: hook, benefits, price, call to action), spoken by a Vietnamese voice over the product's photos and clips "
-          "with captions, the price and up to 8 highlights. Starts in the background (a minute or more per video); poll "
+          "with captions and the price (chi-chu also shows up to 8 highlight cards). Starts in the background (a minute or more "
+          "per video); poll "
           "get_product_video. The run appears in the app's Bán hàng list and opens in Chỉnh sửa.",
           {"name": {"type": "string", "maxLength": 120, "description": "Product name, shown on screen"},
            "price": {"type": "string", "maxLength": 60, "description": "e.g. '299.000đ'"},
@@ -51,12 +52,15 @@ TOOLS = [
                        "description": "Absolute paths of photos (JPG, PNG, WEBP, BMP) or clips (MP4, MOV, MKV, WEBM, AVI, M4V); "
                                       "1-30, none for chi-chu"},
            "template": {"type": "string", "enum": list(TEMPLATES), "description": "; ".join(f"{key}: {text}" for key, text in TEMPLATES.items())},
-           "features": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 200}, "description": "Highlights on screen"},
+           "features": {"type": "array", "maxItems": 8, "items": {"type": "string", "maxLength": 200},
+                        "description": "Highlights, shown as animated cards by chi-chu only (ban-tin and toan-man-hinh do not show them)"},
            "voice_id": {"type": "string", "description": "From list_vietnamese_voices"},
            "speed": {"type": "number", "minimum": 1.0, "maximum": 1.3, "description": "Default 1.0"},
            "music": {"type": "string", "description": "Absolute path of a music file (MP3, M4A, AAC, WAV, OGG, FLAC)"},
            "music_volume": {"type": "number", "minimum": 0, "maximum": 1, "description": "Default 0.15"},
-           "background": {"type": "string", "description": "Absolute path of a background image (chi-chu)"},
+           "background": {"type": "string", "description": "Absolute path of a background image: the panel under the media for "
+                          "ban-tin (an image at least 1.2× taller than wide fills the whole frame), the whole frame for chi-chu; "
+                          "toan-man-hinh uses none"},
            "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output'; default the active profile's "
                            "output_folder (Thư mục kết quả), else next to the first visual, or Videos"}},
           ["name", "scripts", "voice_id"]),

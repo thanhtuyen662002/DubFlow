@@ -118,9 +118,12 @@ TOOLS = [
           {"title": {"type": "string", "maxLength": 120}, "topic": {"type": "string", "maxLength": 600},
            "target_minutes": {"type": "integer", "minimum": 3, "maximum": 20},
            "framing": {"type": "string", "enum": ["none", "letterbox_235", "overscan_108", "clean"],
-                       "description": "clean: every slice cropped to its own text-free window, nothing covered (best for "
-                                      "footage with captions, credits or watermarks); letterbox_235 hides low captions"},
-           "burn_end_credits": {"type": "boolean"}, "source_language": {"type": "string", "enum": ["zh", "en"]},
+                       "description": "Default none (full 16:9 frame), like the page's Tạo dự án. clean: every slice cropped to "
+                                      "its own text-free window, nothing covered (best for footage with captions, credits or "
+                                      "watermarks); letterbox_235 adds 2.35:1 bars that hide low captions"},
+           "burn_end_credits": {"type": "boolean", "description": "Burn an end-credits card into the film; default false, like "
+                                "the page (sources are credited in the description either way)"},
+           "source_language": {"type": "string", "enum": ["zh", "en"]},
            "sources": {"type": "array", "minItems": 2, "maxItems": 15, "items": _SOURCE},
            "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output' (absolute, existing). Default: the "
                            "active profile's output_folder (Thư mục kết quả), else the user's Videos"}},
@@ -289,7 +292,8 @@ TOOLS = [
                                                  "enum": ["flashes", "text", "read", "bars", "blur", "continuity"]},
                       "description": "Default all six"},
            "every": {"type": "number", "minimum": 0.25, "maximum": 5, "description": "Seconds between 1080p reads (default 1)"}},
-          ["project"], read_only=True),
+          # Not read-only: it writes check.json and contact sheets under qa.
+          ["project"]),
     _tool("export_upload_package", "Build the YouTube upload folder (youtube_upload next to the run): 00_video.mp4, titles (A/B), "
           "description (intro paragraphs, chapters, key numbers, question, footage credits of the sources the film shows, "
           "hashtags), tags and English captions. Always built for any credits: a source without a recorded creator is listed by "
@@ -560,8 +564,8 @@ class Server:
         if name == "create_project":
             # As the page's Tạo dự án: <chosen results folder or Videos>\DubFlow Output\Phim tai lieu - <title>\run-<id>.
             created = intake.create_project(title=str(args.get("title") or ""), topic=str(args.get("topic") or ""),
-                                            target_minutes=args.get("target_minutes"), framing=args.get("framing") or "letterbox_235",
-                                            burn_end_credits=bool(args.get("burn_end_credits", True)), sources=args.get("sources"),
+                                            target_minutes=args.get("target_minutes"), framing=args.get("framing") or "none",
+                                            burn_end_credits=bool(args.get("burn_end_credits", False)), sources=args.get("sources"),
                                             app_root=install.app_root, model_root=install.model_root, ffmpeg=install.ffmpeg,
                                             ffprobe=install.ffprobe, base=self.results_base(args.get("output_root")),
                                             language=args.get("source_language") or "zh")

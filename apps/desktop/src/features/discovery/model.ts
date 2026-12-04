@@ -369,10 +369,12 @@ export function bilibiliMid(link: string): string | null {
 }
 
 /** "12,3 vạn" style counts, as Chinese platforms show them. */
+/** Views and heat in Vietnamese units: tỷ is 10⁹ and triệu 10⁶ (Chinese 亿, 10⁸, is 100 triệu, never "1 tỷ"). */
 export function formatCount(value: number | null): string {
   if (value === null) return "";
   const short = (scaled: number) => scaled.toFixed(1).replace(/\.0$/, "").replace(".", ",");
-  if (value >= 100_000_000) return `${short(value / 100_000_000)} tỷ`;
+  if (value >= 1_000_000_000) return `${short(value / 1_000_000_000)} tỷ`;
+  if (value >= 1_000_000) return `${short(value / 1_000_000)} triệu`;
   if (value >= 10_000) return `${short(value / 10_000)} vạn`;
   return String(value);
 }
@@ -508,11 +510,21 @@ export function saveGlossCache(cache: ReadonlyMap<string, string>, max = TITLE_G
 }
 
 /** Vietnamese explanation for an adapter failure code. */
-export function discoveryError(code: string, platform: Platform): string {
-  const browsable = PLATFORMS.find((entry) => entry.id === platform)?.page ?? false;
+/**
+ * What the page does next when a site refuses an API call, so the message names a control that exists:
+ * "opening" — this tab is opening the site's own page now; "chip" — "Tất cả nguồn" offers "<Nguồn> (mở trang)";
+ * null — nothing opens (trends, Thịnh hành, a source without a page).
+ */
+export type PageHint = "opening" | "chip" | null;
+
+export function discoveryError(code: string, platform: Platform, hint: PageHint = null): string {
+  const entry = PLATFORMS.find((item) => item.id === platform);
+  const next = !entry?.page ? ""
+    : hint === "opening" ? ` Đang mở trang ${entry.name} ngay trong DubFlow để bạn xem và lấy video trực tiếp.`
+      : hint === "chip" ? ` Bấm “${entry.name} (mở trang)” để tìm ngay trên trang ${entry.name}.` : "";
   switch (code) {
-    case "BLOCKED": return browsable ? "Trang tạm chặn truy cập tự động. Hãy dùng “Mở trang” để xem và lấy video trực tiếp." : "Trang tạm chặn truy cập tự động. Thử lại sau ít phút.";
-    case "LOGIN_REQUIRED": return browsable ? "Trang yêu cầu đăng nhập cho tính năng này. Hãy dùng “Mở trang”." : "Trang yêu cầu đăng nhập cho tính năng này.";
+    case "BLOCKED": return `Trang tạm chặn truy cập tự động.${next || " Thử lại sau ít phút."}`;
+    case "LOGIN_REQUIRED": return `Trang yêu cầu đăng nhập cho tính năng này.${next}`;
     case "UNSUPPORTED": return platform === "kuaishou" ? "Kuaishou chưa hỗ trợ tính năng này qua API." : "Tính năng này chưa hỗ trợ qua API.";
     case "NETWORK": return "Không kết nối được. Kiểm tra mạng rồi thử lại.";
     default: return "Không lấy được dữ liệu. Thử lại sau.";

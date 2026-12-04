@@ -42,7 +42,7 @@ import { AGENT_NAV, navOfTool } from "./features/agent/model.ts";
 import { dubbingVoice, loadChoice as loadVibiChoice } from "./features/vibi/model.ts";
 import { createVibiStudio, mountVibiSettings, vibiVoiceRow } from "./features/vibi/view.ts";
 import { mountProductStudio } from "./features/product/view.ts";
-import { shortDate } from "./features/product/model.ts";
+import { MAX_VISUALS, shortDate } from "./features/product/model.ts";
 import { jobTarget, mountEditor, type EditTarget, type ProxyState } from "./features/edit/view.ts";
 import { mountEditLibrary } from "./features/edit/library_view.ts";
 import { KIND_LABELS, distinctTitles, type LibraryEntry } from "./features/edit/library.ts";
@@ -2086,7 +2086,8 @@ async function pickRawSources(): Promise<void> {
 async function pickForProduct(): Promise<void> {
   const chosen = await pickFromMedia({
     title: "Chọn clip cho video bán hàng", hint: "Các video được chọn thành clip trong video bán hàng, theo thứ tự trong danh sách ảnh/clip.",
-    confirmLabel: "Thêm làm clip", entries: media?.entries() ?? [], thumb: mediaThumb, max: 12,
+    // The same limit as the page's own photos and clips (MAX_VISUALS), so a pick never stops short of it.
+    confirmLabel: "Thêm làm clip", entries: media?.entries() ?? [], thumb: mediaThumb, max: MAX_VISUALS,
     empty: "Hàng đợi chưa có video. Dán link ở ô trên cùng của Hàng đợi hoặc thêm video từ máy trước.", openQueue: () => void navigate("media"),
   });
   if (chosen.length) productEntries(chosen);
@@ -2094,7 +2095,7 @@ async function pickForProduct(): Promise<void> {
 function productEntries(entries: readonly MediaEntry[]): void {
   const added = productStudio.addClips(entries.map((entry) => entry.path));
   void navigate("product");
-  if (added < entries.length) showError(added ? `Đã thêm ${added}/${entries.length} clip (tối đa 12 ảnh hoặc clip mỗi video).` : "Clip đã có trong video bán hàng, hoặc đã đủ 12 ảnh/clip.");
+  if (added < entries.length) showError(added ? `Đã thêm ${added}/${entries.length} clip (tối đa ${MAX_VISUALS} ảnh hoặc clip mỗi video).` : `Clip đã có trong video bán hàng, hoặc đã đủ ${MAX_VISUALS} ảnh/clip.`);
 }
 async function pickForCompilation(): Promise<void> {
   const jobs = queue.getSnapshot().jobs;

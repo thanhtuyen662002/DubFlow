@@ -84,7 +84,7 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
       <label class="edit-field">Kịch bản <span id="tpl-words" class="edit-note"></span><textarea id="tpl-script" rows="6" maxlength="3000"></textarea></label>
       <div class="tpl-pair">
         <label class="edit-field">Giọng đọc<select id="tpl-voice"></select></label>
-        <label class="edit-field">Tốc độ đọc<select id="tpl-speed"><option value="1">Bình thường</option><option value="1.1">Hơi nhanh</option><option value="1.2">Nhanh</option></select></label>
+        <label class="edit-field">Tốc độ đọc<select id="tpl-speed"><option value="1">Bình thường</option><option value="1.1">Hơi nhanh</option><option value="1.2">Nhanh</option><option value="1.3">Rất nhanh</option></select></label>
       </div>
       <div class="edit-field">
         <span class="edit-label">Nhạc nền <span class="tpl-music"><span id="tpl-music-name">Không có</span>

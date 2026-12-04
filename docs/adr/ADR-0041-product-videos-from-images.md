@@ -33,6 +33,23 @@ DubFlow already has:
 5. **Only the user's own material.** The feature takes local files the user picks. It never downloads, transforms or re-posts other people's videos.
 
 ## Consequences
-- Script quality depends on Claude and on what is legible in the photos. The editable form and scripts are the safeguard.
+- Script quality depends on the AI and on what is legible in the photos. The editable form and scripts are the safeguard.
 - CPU narration takes about real time; the GPU path is used when available, with the same CPU fallback as dubbing.
-- Per-sentence visuals are possible later. They are not part of this change.
+- Per-sentence visuals came later with mastering (see below).
+
+## Later changes (state at 1.2.15)
+
+Points 1, 3 and 5 above describe the first version. They have since changed:
+
+- **Any AI that reads images, with a saved key.** The page offers every provider that reads images:
+  - Claude (`claude-opus-5-5`);
+  - Gemini (`gemini-3.5-flash-lite`, falling back to `gemini-3.8-flash`);
+  - ChatGPT, DeepSeek, Kimi, Grok, OpenRouter, Mistral AI, and any OpenAI-compatible server.
+
+  The key is stored in Windows Credential Manager and shared by every settings profile (ADR-0061); the chosen provider is per profile. Nothing is sent before the user presses "Đọc bằng AI" or "Viết kịch bản bằng AI". "Đọc bằng AI" sends the pasted text and the first 8 photos.
+- **Three templates.** "Chỉ chữ" shows no media: the name, one animated card per highlight (highlights appear on screen only here), and the price, over a gradient or the user's background. The background library (`<data>\backgrounds`) keeps the chosen image and crop per template in the profile.
+- **Narration speeds 1.0–1.3.** The page, the editor's Mẫu tab, the host and MCP all accept 1.0, 1.1, 1.2 and 1.3.
+- **Clips from Hàng đợi.** "Chọn từ Hàng đợi" adds queue videos as clips, up to the same 30 photos and clips as the page. Those can be videos the user downloaded through Khám phá or a link. The rule in point 5 therefore became a reminder on the page: "Chỉ dùng ảnh, clip và nhạc bạn có quyền sử dụng." Rights stay the user's responsibility, as for dubbing a downloaded video.
+- **Mastering** (ADR-0052, ADR-0054): "Nhẹ", "Cân bằng" or "Mạnh" pick footage per sentence. They can send up to 60 keyframes to the chosen AI, and the user reviews each sentence's shot ("Duyệt cảnh") before opening the video in Chỉnh sửa. "Render lại video này" rebuilds one video in place.
+- **Chỉnh sửa › Mẫu** re-renders a product video with another template, text, background, script, voice or speed into a new run beside the old one. It reuses the narration when the script, voice and speed are unchanged.
+- **MCP** (`create_product_video`, #996): an agent writes the scripts itself and starts a run without the AI step or mastering.

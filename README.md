@@ -120,7 +120,17 @@ Bấm **Khám phá** ở thanh bên trái. Tab đầu tiên là **Tất cả ngu
 - **Tìm thêm trên trang**: Douyin, Kuaishou và Xinpianchang chỉ tìm được qua trang của chính nó. Bấm tên nguồn để mở trang với cùng từ khóa; video bạn lướt qua tự vào danh sách.
 - **Xinpianchang** (phim quảng cáo, phim doanh nghiệp): lần đầu trang hiện ô xác minh kéo hình, bạn tự kéo cho khớp. Chưa đăng nhập Xinpianchang thì tải được 720p; đăng nhập ngay trên trang để tải 1080p trở lên.
 
-Các tab từng nguồn (Bilibili, YouTube, SkyPixel, Douyin, Kuaishou, Xinpianchang) vẫn có **Đang hot**, gợi ý từ khóa và **Trang kênh** (dán link kênh để lấy video của kênh đó) như trước. Tích chọn video rồi bấm **Thêm vào Hàng đợi**: video được tải về và xếp vào hàng đợi như khi dán link.
+Các tab từng nguồn làm được những việc khác nhau:
+
+| Tab | Đang hot | Gợi ý từ khóa | Trang kênh (dán link kênh) |
+| --- | --- | --- | --- |
+| Bilibili | của Bilibili | có | có, kèm nút **Thịnh hành** |
+| Douyin | của Douyin | có | có |
+| Kuaishou | của Kuaishou | không | có |
+| Xinpianchang | của Bilibili | không | có |
+| YouTube, SkyPixel | của Bilibili | không | không |
+
+Tab **Tất cả nguồn** dùng danh sách hot và gợi ý của Bilibili. Tích chọn video rồi bấm **Thêm vào Hàng đợi**: video được tải về và xếp vào hàng đợi như khi dán link.
 
 ### Link Bilibili / Douyin
 - **Link video trực tiếp** (`.mp4`, …): dán và tải ngay.

@@ -49,7 +49,8 @@ export function isTemplate(value: unknown): value is Template {
   return TEMPLATES.some((template) => template.id === value);
 }
 
-export const SPEEDS = [1, 1.1, 1.2] as const;
+/** The narration speeds the page offers: every speed the host, the engine and MCP accept (1.0–1.3). */
+export const SPEEDS = [1, 1.1, 1.2, 1.3] as const;
 
 export const MAX_PHOTOS_TO_READ = 8;
 export const MAX_VISUALS = 30;
