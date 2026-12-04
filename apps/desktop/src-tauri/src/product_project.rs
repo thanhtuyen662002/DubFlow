@@ -146,6 +146,8 @@ fn footage_item(value: &Value, index: usize) -> Option<Value> {
     Some(json!({
         "id": id, "path": path, "kind": kind, "origin": choice(&value["origin"], &ORIGINS, "local"), "page_url": page,
         "use": value["use"].as_bool().unwrap_or(true), "order": index, "sfx": sfx,
+        // "Làm sạch hình" (#1110): a photo is covered only when the user chose it
+        "clean": value["clean"].as_bool().unwrap_or(false),
         "match": {
             "status": choice(&check["status"], &MATCH_STATES, "UNCHECKED"), "reason_vi": clean_text(&check["reason_vi"], 300, false),
             "confidence": count(&check["confidence"], 1000), "override": check["override"].as_bool().unwrap_or(false),

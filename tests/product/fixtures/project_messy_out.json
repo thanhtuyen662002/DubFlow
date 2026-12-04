@@ -48,6 +48,7 @@
    "use": true,
    "order": 0,
    "sfx": 0.3,
+   "clean": false,
    "match": {
     "status": "UNCHECKED",
     "reason_vi": "",
@@ -66,6 +67,7 @@
    "use": true,
    "order": 1,
    "sfx": 0.123,
+   "clean": false,
    "match": {
     "status": "UNCHECKED",
     "reason_vi": "",
@@ -84,6 +86,7 @@
    "use": true,
    "order": 2,
    "sfx": null,
+   "clean": false,
    "match": {
     "status": "UNCHECKED",
     "reason_vi": "",

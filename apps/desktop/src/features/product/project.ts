@@ -62,6 +62,8 @@ export type PageState = {
   media: MediaItem[]; scripts: Array<{ text: string; use: boolean }>;
   voiceId: string; speed: number; template: string; background: string | null; focus: Focus;
   music: string | null; volumePercent: number; mastering: string;
+  /** "Làm sạch hình" (#1110): off, cover or crop. */
+  cleanMode: string;
 };
 
 const BOOKKEEPING = new Set(["schema_version", "id", "revision", "created_at", "updated_at", "updated_by", "renders"]);
@@ -114,7 +116,7 @@ export function pageToProject(base: ProjectDoc | null, page: PageState, origins:
     .map((item) => [pathKey(item.path as string), item]));
   const footage = page.media.map((item) => {
     const previous = known.get(pathKey(item.path));
-    return { ...(previous ?? { origin: origins.get(pathKey(item.path)) ?? "local" }), path: item.path, use: item.video };
+    return { ...(previous ?? { origin: origins.get(pathKey(item.path)) ?? "local" }), path: item.path, use: item.video, clean: item.clean === true };
   });
   return {
     invalid,
@@ -130,7 +132,7 @@ export function pageToProject(base: ProjectDoc | null, page: PageState, origins:
       footage_items: footage, scripts: page.scripts.map((script) => ({ text: script.text, use: script.use })),
       voice_id: page.voiceId, speed: page.speed, template: page.template, background: page.background,
       background_focus: { x: page.focus.x, y: page.focus.y }, music: page.music, music_volume: Math.round(page.volumePercent) / 100,
-      mastering_level: page.mastering,
+      mastering_level: page.mastering, clean_footage_mode: page.cleanMode,
     },
   };
 }
@@ -147,13 +149,14 @@ export function projectToPage(doc: Record<string, unknown>): PageState {
     sku: text(doc.sku_id), platform, productUrl: text(doc.product_url), affiliateLink: text(doc.affiliate_link), shopName: text(doc.shop_name),
     commission: text(doc.commission_rate),
     media: list(doc.footage_items).map(record).filter((item) => typeof item.path === "string" && item.path)
-      .map((item) => ({ path: item.path as string, video: item.use !== false })),
+      .map((item) => ({ path: item.path as string, video: item.use !== false, clean: item.clean === true })),
     scripts: list(doc.scripts).map(record).map((item) => ({ text: text(item.text), use: item.use !== false })),
     voiceId: text(doc.voice_id), speed: SPEEDS.reduce((best, item) => (Math.abs(item - speed) < Math.abs(best - speed) ? item : best), 1),
     template: text(doc.template) || "ban-tin", background: typeof doc.background === "string" && /^[0-9a-f]{64}$/.test(doc.background) ? doc.background : null,
     focus: { x: number(focus.x, 0.5), y: number(focus.y, 0.5) },
     music: typeof doc.music === "string" && doc.music ? doc.music : null, volumePercent: Math.round(number(doc.music_volume, 0.15) * 100),
     mastering: text(doc.mastering_level) || "off",
+    cleanMode: ["cover", "crop"].includes(text(doc.clean_footage_mode)) ? text(doc.clean_footage_mode) : "off",
   };
 }
 

@@ -27,6 +27,8 @@ import { closeDrawerOutside } from "../../shell/drawer.ts";
 import { mountPlayerBar } from "../media/player_bar.ts";
 import { exportGate, isLevel, levelText, masteringNote, masteringOf } from "../mastering/model.ts";
 import { openReviewPanel } from "../mastering/review_panel.ts";
+import { COVER_STORAGE_KEY, storedCoverStyle, type CoverStyle } from "../edit/cover.ts";
+import { cleanHint, cleanRequest, isCleanMode, type CleanMode } from "./clean.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Script = { text: string; use: boolean };
@@ -115,6 +117,20 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   };
   masteringSelect.addEventListener("change", showMastering);
   showMastering();
+  // "Làm sạch hình" (#1110): the mode, and a "Che chữ" toggle on each photo while it is on
+  const cleanSelect = $<HTMLSelectElement>("#product-clean");
+  const cleanMode = (): CleanMode => (isCleanMode(cleanSelect.value) ? cleanSelect.value : "off");
+  /** The profile's cover style (Che in Chỉnh sửa), edge stretch unless changed. */
+  const coverStyle = (): CoverStyle => {
+    try {
+      return storedCoverStyle(window.localStorage.getItem(COVER_STORAGE_KEY));
+    } catch {
+      return storedCoverStyle(null);
+    }
+  };
+  const showClean = () => {
+    $("#product-clean-hint").textContent = cleanHint(cleanMode(), template, coverStyle());
+  };
   const player = $<HTMLVideoElement>("#product-player");
   mountPlayerBar(player, player.parentElement as HTMLElement);
   let playStarted = performance.now();
@@ -240,6 +256,20 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
         tag.textContent = label.text;
         tag.title = badgeTitle(check);
         row.append(tag);
+      }
+      if (isImage(item.path) && cleanMode() !== "off") {
+        const toggle = document.createElement("label");
+        toggle.className = "product-clean-photo";
+        toggle.title = "Che chữ và logo trên ảnh này khi dựng video (Làm sạch hình)";
+        const box = document.createElement("input");
+        box.type = "checkbox";
+        box.checked = item.clean === true;
+        box.addEventListener("change", () => {
+          item.clean = box.checked;
+          touched();
+        });
+        toggle.append(box, "Che chữ");
+        row.append(toggle);
       }
       const use = document.createElement("label");
       use.className = "product-use";
@@ -651,6 +681,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     template = next;
     playStarted = performance.now();
     renderTemplates();
+    showClean();
     touched();
   }
 
@@ -1172,7 +1203,9 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     $("#product-results").replaceChildren();
     state.textContent = "Đang khởi động…";
     try {
-      follow(await invoke<string>("product_render", { request: projectDir ? { ...request, projectDir, matchConfirmed } : request }));
+      const cleanFootage = cleanRequest(cleanMode(), request.template, media, coverStyle());
+      const full = { ...request, ...(cleanFootage ? { cleanFootage } : {}) };
+      follow(await invoke<string>("product_render", { request: projectDir ? { ...full, projectDir, matchConfirmed } : full }));
     } catch (error) {
       state.textContent = String(error).slice(0, 300);
       button.disabled = false;
@@ -1210,6 +1243,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       // The library id, kept even before the library has loaded; Toàn màn hình shows no background.
       background: template === "toan-man-hinh" ? null : memory.choice[template] ?? null, focus: chosenFocus(),
       music, volumePercent: Number($<HTMLInputElement>("#product-volume").value), mastering: masteringSelect.value,
+      cleanMode: cleanMode(),
     };
   }
 
@@ -1257,6 +1291,11 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       $<HTMLInputElement>("#product-volume").value = String(page.volumePercent);
       if (isLevel(page.mastering)) masteringSelect.value = page.mastering;
       showMastering();
+      if (isCleanMode(page.cleanMode) && page.cleanMode !== cleanSelect.value) {
+        cleanSelect.value = page.cleanMode;
+        renderPhotos();
+      }
+      showClean();
       updateReadButton();
       checkLinks();
       updatePreview();
@@ -1371,6 +1410,11 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     node.addEventListener("input", touched);
   }
   for (const node of [platformSelect, voiceSelect, masteringSelect, $<HTMLSelectElement>("#product-speed")]) node.addEventListener("change", touched);
+  cleanSelect.addEventListener("change", () => {
+    showClean();
+    renderPhotos();
+  });
+  showClean();
   for (const id of ["#product-url", "#product-affiliate"]) field(id).addEventListener("input", checkLinks);
   projectSelect.addEventListener("change", () => {
     const chosen = projectSelect.value;

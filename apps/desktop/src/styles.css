@@ -862,6 +862,9 @@ button.job.selected { background: var(--select); }
 .product-remove:hover { background: var(--danger); }
 .product-use { position: absolute; bottom: 3px; left: 3px; display: flex; align-items: center; gap: 3px; padding: 1px 5px 1px 2px; border-radius: 5px; background: rgba(0, 0, 0, .65); color: #fff; font-size: 11px; cursor: pointer; }
 .product-use input { width: 12px; height: 12px; margin: 0; accent-color: var(--accent); }
+/* "Làm sạch hình" (#1110): a photo is covered only with this ticked. */
+.product-clean-photo { position: absolute; top: 4px; left: 4px; display: flex; align-items: center; gap: 3px; padding: 1px 5px 1px 2px; border-radius: 5px; background: rgba(0, 0, 0, .65); color: #fff; font-size: 11px; cursor: pointer; }
+.product-clean-photo input { width: 12px; height: 12px; margin: 0; accent-color: var(--accent); }
 .product-order { position: absolute; right: 3px; bottom: 3px; display: flex; gap: 2px; }
 .product-order button { width: 18px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: rgba(0, 0, 0, .65); color: #fff; font-size: 13px; line-height: 1; cursor: pointer; }
 .product-order button:disabled { opacity: .35; cursor: default; }

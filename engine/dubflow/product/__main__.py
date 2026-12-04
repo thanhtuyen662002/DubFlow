@@ -68,10 +68,35 @@ def _main(argv: list[str] | None = None) -> int:
     vision = None
     if spec.mastering is not None:
         vision = vision_factory(spec.editorial, ai_key)
+    scanner, identity = text_detector(args.app_root, args.model_root, args.ffmpeg) if spec.clean is not None else (None, None)
     result = run(spec, output, speaker=speaker, probe=lambda path: probe_duration_ms(args.ffprobe, path),
-                 measure=lambda path: probe_size(args.ffprobe, path), ffmpeg=args.ffmpeg, inspect=inspect, vision=vision)
+                 measure=lambda path: probe_size(args.ffprobe, path), ffmpeg=args.ffmpeg, inspect=inspect, vision=vision,
+                 scanner=scanner, ocr_identity=identity)
     print(json.dumps(result))
     return 0 if result["state"] == "COMPLETED" else 1
+
+
+def text_detector(app_root: Path, model_root: Path, ffmpeg: Path):
+    """"Làm sạch hình" (#1110): DubFlow's text detector, made on first use, and its identity for the scan cache, as the
+    documentary's clean framing uses them; (None, None) when the install has no detector profile."""
+    import hashlib
+    from engine.dubflow.docu.visual import OCR_PROFILE
+
+    profile = app_root / OCR_PROFILE
+    if not profile.is_file():
+        return None, None
+    from engine.dubflow.ocr import caption_scan
+
+    manifest = json.loads(profile.read_text(encoding="utf-8"))
+    identity = {"recipe": caption_scan.SCAN_RECIPE, "profile": hashlib.sha256(profile.read_bytes()).hexdigest()}
+
+    def scanner():
+        from engine.dubflow import resources
+        from engine.dubflow.models.runtime import ensure_model_profile
+
+        ensure_model_profile(profile, model_root)
+        return caption_scan.CaptionScanner(model_root / manifest["model_path"], ffmpeg, threads=resources.cpu_threads(4))
+    return scanner, identity
 
 
 def vision_factory(editorial, key: str):

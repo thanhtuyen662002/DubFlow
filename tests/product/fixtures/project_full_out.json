@@ -51,6 +51,7 @@
    "use": true,
    "order": 0,
    "sfx": 0.12,
+   "clean": false,
    "match": {
     "status": "MATCH",
     "reason_vi": "Cùng kiểu nồi, cùng màu đen",
@@ -69,6 +70,7 @@
    "use": false,
    "order": 1,
    "sfx": null,
+   "clean": true,
    "match": {
     "status": "UNCHECKED",
     "reason_vi": "",
@@ -87,6 +89,7 @@
    "use": true,
    "order": 2,
    "sfx": null,
+   "clean": false,
    "match": {
     "status": "MISMATCH",
     "reason_vi": "Nắp màu trắng, mẫu là màu đen",

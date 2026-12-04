@@ -553,9 +553,11 @@
       "id": "product-video",
       "roots": [
         "engine/dubflow/product",
+        "engine/dubflow/docu/clean.py",
         "tests/product"
       ],
       "commands": [
+        ["python", "-m", "pip", "install", "--only-binary=:all:", "--no-deps", "--require-hashes", "-r", "tests/audio_mix/requirements-ci.txt"],
         [
           "python",
           "-m",
