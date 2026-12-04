@@ -85,7 +85,7 @@ class CreateOptionsTests(Base):
         self.assertNotIn("audio", text_only)
 
     def test_bad_options_start_nothing(self):
-        for overrides in ({"mastering_level": "strong"}, {"clean_footage_mode": "blur"}, {"auto_ducking": "yes"}, {"clip_sfx_volume": 0.31},
+        for overrides in ({"mastering_level": "max"}, {"clean_footage_mode": "blur"}, {"auto_ducking": "yes"}, {"clip_sfx_volume": 0.31},
                           {"clip_sfx_volume": True}, {"cta_text": "x" * 81}, {"cta_text": "a\u0007b"}, {"background_crop": {"x": 2, "y": 0}},
                           {"background_crop": {"x": 0.5}}):
             with self.subTest(overrides), self.assertRaises(DocuError):
@@ -113,6 +113,10 @@ class CreateOptionsTests(Base):
             self.assertIn(f'"{key}"', keys)
         # chi-chu never asks for mastering
         self.assertIn("run", self.make(mastering_level="dynamic", template="chi-chu", visuals=[]))
+        # "strong" (the brief's name) is Mạnh, as product.json reads it
+        strong = self.make(mastering_level="strong")
+        written = json.loads((self.data / "control" / "inbox" / f"{strong['request']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(written["request"]["mastering"], "dynamic")
 
     def test_the_request_is_followed_to_its_run(self):
         made = self.make(mastering_level="light")
@@ -196,7 +200,7 @@ class ExportTests(Base):
         for name in ("product_project", "mastering_level", "clean_footage_mode", "auto_ducking", "clip_sfx_volume", "cta_text", "background_crop"):
             self.assertIn(name, properties)
         self.assertEqual(tools["create_product_video"]["inputSchema"]["required"], ["name", "scripts", "voice_id"], "the old ones")
-        self.assertEqual(properties["mastering_level"]["enum"], list(sku.LEVELS))
+        self.assertEqual(properties["mastering_level"]["enum"], [*sku.LEVELS, "strong"])
         self.assertEqual(properties["clean_footage_mode"]["enum"], list(sku.CLEAN_MODES))
         self.assertEqual(properties["clip_sfx_volume"]["maximum"], 0.3)
         self.assertEqual(properties["cta_text"]["maxLength"], 80)

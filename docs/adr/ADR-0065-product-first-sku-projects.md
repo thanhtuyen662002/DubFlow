@@ -586,7 +586,7 @@ renders exactly as before:
 | Argument | Rule |
 | --- | --- |
 | `product_project` | a `project_dir` from `list_product_projects` / `create_product_project`, opened only in an allowed DubFlow Output folder like the other project tools |
-| `mastering_level` | `off` (default), `light`, `balanced` or `dynamic`; nothing for `chi-chu` |
+| `mastering_level` | `off` (default), `light`, `balanced` or `dynamic`; `strong` (the brief's name) is read as `dynamic`, as `product.json` does; nothing for `chi-chu` |
 | `clean_footage_mode` | `off` (default), `cover` or `crop`; photos are not covered (`photos: []`); nothing for `chi-chu` |
 | `auto_ducking` | boolean, default false; used only with `music` |
 | `clip_sfx_volume` | 0–0.3, default 0; one level for every clip, photos stay silent |

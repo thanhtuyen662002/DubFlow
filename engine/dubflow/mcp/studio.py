@@ -28,6 +28,8 @@ TEMPLATES = {"ban-tin": "Bản tin: ảnh/clip ở trên, bảng xanh ở dướ
 # The page's choices (#1115), as product.rs checks them: product/project.py LEVELS and CLEAN_MODES, product.rs
 # MAX_CLIP_SOUND and CTA_MAX_CHARS.
 MASTERING_LEVELS = ("off", "light", "balanced", "dynamic")
+# "strong" (the name in the Product-First brief) is "dynamic" (Mạnh), as product.json reads it
+LEVEL_ALIASES = {"strong": "dynamic"}
 CLEAN_MODES = ("off", "cover", "crop")
 MAX_CLIP_SOUND = 0.3
 CTA_MAX_CHARS = 80
@@ -78,7 +80,8 @@ def project_schema() -> dict[str, Any]:
             "x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1}}},
         "music": {"type": "string", "description": "Absolute path of a music file (MP3, M4A, AAC, WAV, OGG, FLAC)"},
         "music_volume": {"type": "number", "minimum": 0, "maximum": 1},
-        "mastering_level": {"type": "string", "enum": list(sku.LEVELS), "description": "Tối ưu hậu kỳ tự động for the page's next render"},
+        "mastering_level": {"type": "string", "enum": [*sku.LEVELS, "strong"],
+                            "description": "Tối ưu hậu kỳ tự động for the page's next render; strong is dynamic (Mạnh)"},
     }
     assert set(properties) == set(sku.EDITABLE), "the schema lists exactly the editable fields"
     return {"type": "object", "additionalProperties": False, "properties": properties}
@@ -116,7 +119,7 @@ TOOLS = [
                                "package (export_product_post_package) is written when the run finishes. Photos and clips from "
                                "Khám phá, 1688, Taobao or Hàng đợi must have passed verify_product_match (or been confirmed by the "
                                "user in the app) when the project has reference photos. output_root is not used with it."},
-           "mastering_level": {"type": "string", "enum": list(MASTERING_LEVELS), "description": "Tối ưu hậu kỳ tự động; default off. "
+           "mastering_level": {"type": "string", "enum": [*MASTERING_LEVELS, *LEVEL_ALIASES], "description": "Tối ưu hậu kỳ tự động; default off; strong is dynamic (Mạnh). "
                                "Anything but off is handed to the DubFlow app (it must be open), which adds the vision AI chosen in "
                                "Bán hàng with the user's own key: the answer is a request id, and get_product_video with request "
                                "gives its run. Not for chi-chu."},
@@ -276,6 +279,7 @@ def _spawn(argv: list[str], work: Path, cwd: Path, env: dict[str, str] | None = 
 def _options(args: dict[str, Any], template: str, visuals: list[str], music: str | None) -> dict[str, Any]:
     """The Product-First options (#1115) as the spec keys product.rs writes; each one left out (or off) adds nothing."""
     level = args.get("mastering_level", "off")
+    level = LEVEL_ALIASES.get(level, level) if isinstance(level, str) else level
     if level not in MASTERING_LEVELS:
         raise DocuError("mastering_level phải là " + ", ".join(MASTERING_LEVELS))
     clean = args.get("clean_footage_mode", "off")
