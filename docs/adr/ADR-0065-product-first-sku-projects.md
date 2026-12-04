@@ -240,8 +240,12 @@ a time per project; "Dừng" stops it after the current item, and finished items
   **Not done:** mid-shot frames from a scene analysis. The fixed fractions are always used; no scene analysis exists
   for footage on the Bán hàng page today.
 - The model answers `{status, reason_vi, confidence 0–100, differences[{kind, detail}]}` (prompt `match-v1`). The
-  confidence is stored ×10 (0–1000). Below 500 the answer becomes WARNING with "AI chưa chắc chắn (N/1000): …". An
-  answer that is not that shape becomes WARNING with confidence 0. A MISMATCH without the user's override is unticked
+  confidence is stored ×10 (0–1000): 85 is MATCH 850/1000; a 0–1 fraction is read as such (0.85 is 850). Below 500
+  the answer becomes WARNING with "AI chưa chắc chắn (N/1000): …". An answer off that shape (no known status, an
+  empty reason, no number, or a number off 0–100 such as 300) is ERROR with confidence 0 and "AI trả lời không đúng
+  mẫu nên chưa kiểm định được; hãy kiểm định lại hoặc tự xác nhận khớp mẫu." (#1128; it was WARNING before, which
+  passed the gate). Such an answer is not cached, so checking again asks the AI again. A cached answer is read back
+  on its 0–1000 scale as it is. A MISMATCH without the user's override is unticked
   (`use: false`). One item that cannot be read or answered is ERROR; the check goes on. An AI error with code KEY,
   BALANCE, QUOTA, MODEL or REFUSED stops the check (`status.json` `error_code`; KEY adds "Hãy nhập lại khóa API trong
   trang Bán hàng.").

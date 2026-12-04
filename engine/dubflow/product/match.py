@@ -5,8 +5,10 @@ Each footage item of a SKU project is compared with the project's reference phot
 - a clip of 15 s or less gives 3 keyframes (20/50/80 % of its length), a longer clip 5 (10/30/50/70/90 %), and a
   photo is itself; frames are JPEG at most 512 px on the long side;
 - the first 4 reference photos go along, at most 768 px;
-- one question per item, answered MATCH, WARNING or MISMATCH with a Vietnamese reason and a confidence;
-- an answer off the schema, or under 500/1000 confidence, is WARNING, never MATCH;
+- one question per item, answered MATCH, WARNING or MISMATCH with a Vietnamese reason and a 0–100 confidence, kept
+  ×10 (0–1000);
+- an answer under 500/1000 confidence is WARNING, never MATCH; an answer off the schema (or with a confidence off
+  0–100) is ERROR, which the gate stops, and is not cached;
 - answers are cached in the project (``.match\\<key>.json``) by the item's content, the reference set, the prompt
   version, the provider and the model, so checking again asks nothing new until one of them changes.
 
@@ -96,31 +98,45 @@ def _clean(value: Any, limit: int) -> str:
 
 
 def _confidence(value: Any) -> int | None:
-    """The model's 0–100 confidence on the project's 0–1000 scale; a 0–1 fraction is read as such. None: no number."""
+    """The model's confidence, asked for 0–100 (a 0–1 fraction is read as such), on the project's 0–1000 scale: 85 is
+    850. None: no number, or a number off 0–100 (300 may mean 300/1000 or a broken answer; neither is read as sure)."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
         return None
     number = float(value)
     if 0 < number < 1 or (number == 1 and isinstance(value, float)):
         number *= 100
-    return int(max(0, min(1000, round(number * 10))))
+    if not 0 <= number <= 100:
+        return None
+    return int(round(number * 10))
 
 
-def verdict(answer: Any) -> dict[str, Any]:
+def _stored_confidence(value: Any) -> int | None:
+    """A confidence already on the 0–1000 scale (a cached verdict): taken as it is, never scaled again."""
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 1000:
+        return None
+    return value
+
+
+OFF_SCHEMA = "AI trả lời không đúng mẫu nên chưa kiểm định được; hãy kiểm định lại hoặc tự xác nhận khớp mẫu."
+
+
+def verdict(answer: Any, *, stored: bool = False) -> dict[str, Any]:
     """A model's answer made safe: ``{status, reason_vi, confidence, differences}``. Never MATCH unless the answer is
-    whole and sure: off the schema, or under :data:`MIN_CONFIDENCE`, it is WARNING."""
+    whole and sure: under :data:`MIN_CONFIDENCE` it is WARNING; off the schema (no status, reason or number, or a
+    number off 0–100) it is ERROR, which the gate stops like an unchecked item. ``stored``: a cached verdict, whose
+    confidence is already 0–1000."""
     if not isinstance(answer, Mapping):
         answer = {}
     status = answer.get("status")
     reason = _clean(answer.get("reason_vi"), 300)
-    confidence = _confidence(answer.get("confidence"))
+    confidence = (_stored_confidence if stored else _confidence)(answer.get("confidence"))
     differences = []
     for item in answer.get("differences") if isinstance(answer.get("differences"), list) else []:
         if isinstance(item, Mapping) and item.get("kind") in DIFFERENCE_KINDS and _clean(item.get("detail"), 200):
             differences.append({"kind": item["kind"], "detail": _clean(item.get("detail"), 200)})
     differences = differences[:8]
     if status not in STATES or not reason or confidence is None:
-        return {"status": "WARNING", "reason_vi": "AI trả lời không đúng mẫu nên chưa xác nhận được; hãy tự xem lại.",
-                "confidence": 0, "differences": differences}
+        return {"status": "ERROR", "reason_vi": OFF_SCHEMA, "confidence": 0, "differences": differences}
     if confidence < MIN_CONFIDENCE and status != "WARNING":
         reason = _clean(f"AI chưa chắc chắn ({confidence}/1000): {reason}", 300)
         status = "WARNING"
@@ -252,7 +268,8 @@ def _cached(folder: Path, key: str) -> dict[str, Any] | None:
         return None
     if not isinstance(value, dict) or value.get("key") != key:
         return None
-    return verdict(value) | {"cached": True} if value.get("status") in STATES else None
+    found = verdict(value, stored=True)
+    return found | {"cached": True} if found["status"] in STATES else None
 
 
 def _store(folder: Path, key: str, found: Mapping[str, Any], made_by: Mapping[str, str]) -> None:
@@ -309,8 +326,11 @@ def check(folder: Path, *, ask: Ask, provider: str, model: str, ffmpeg: Path, pr
                         raise ProductError(f"Không lấy được khung hình từ {source.name}")
                     answer, used_model = ask(SYSTEM, SCHEMA, parts_for(references, frames, item, context))
                     found = verdict(answer)
-                    _store(cache, key, found, {"prompt": PROMPT_VERSION, "provider": provider, "model": model,
-                                               "answered_by": used_model or model, "frames": str(len(frames))})
+                    if found["status"] == "ERROR":
+                        key = ""  # an answer off the schema is not kept: checking again asks again
+                    else:
+                        _store(cache, key, found, {"prompt": PROMPT_VERSION, "provider": provider, "model": model,
+                                                   "answered_by": used_model or model, "frames": str(len(frames))})
                 result = {"status": found["status"], "reason_vi": found["reason_vi"], "confidence": found["confidence"], "cache_key": key}
             except ProductError as error:
                 result = {"status": "ERROR", "reason_vi": _clean(error.message, 300), "confidence": 0, "cache_key": ""}
