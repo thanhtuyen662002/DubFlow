@@ -271,7 +271,7 @@ pub(crate) fn project_dir(value: &str) -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn read_file(dir: &Path) -> Result<Value, String> {
+pub(crate) fn read_file(dir: &Path) -> Result<Value, String> {
     let path = dir.join(PROJECT_FILE);
     let metadata = fs::symlink_metadata(&path).map_err(|_| fail("Thư mục này chưa có dự án sản phẩm (product.json)"))?;
     if !metadata.is_file() || crate::product::is_redirect(&metadata) || metadata.len() > MAX_FILE {
@@ -347,7 +347,7 @@ pub(crate) fn create_in(base: &Path, input: &Value, by: &str) -> Result<(PathBuf
 
 /// One writer at a time (the page's autosave, a finished render, an MCP client): an exclusive lock file beside
 /// `product.json`, the same one `project.py` takes. A lock older than 10 s is left by a stopped writer and is removed.
-fn locked<T>(dir: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+pub(crate) fn locked<T>(dir: &Path, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     use std::time::Duration;
     let lock = dir.join(LOCK_FILE);
     for _ in 0..250 {
@@ -383,10 +383,39 @@ fn save_unlocked(dir: &Path, input: &Value, base_revision: u64, by: &str) -> Res
     if current["revision"].as_u64() != Some(base_revision) {
         return Ok(json!({"saved": false, "project": current}));
     }
-    let mut project = normalize(input)?;
-    // The render history is the host's own ([`record_render`]): what the page or an MCP client sends for it is ignored.
+    commit(dir, &current, keep_host_fields(normalize(input)?, &current), by)
+}
+
+/// What only the app's own steps write is taken from the stored project, whatever the page or a client sends: the
+/// render history ([`record_render`]), the reference photos (`product_match.rs`) and each file's match check, by path
+/// (a file new to the project is UNCHECKED). `project.py::keep_host_fields` does the same.
+pub(crate) fn keep_host_fields(mut project: Value, current: &Value) -> Value {
     project["renders"] = current["renders"].clone();
-    commit(dir, &current, project, by)
+    project["reference_images"] = current["reference_images"].clone();
+    let key = |item: &Value| item["path"].as_str().unwrap_or_default().trim().to_lowercase();
+    let known: std::collections::HashMap<String, Value> = current["footage_items"].as_array().into_iter().flatten()
+        .map(|item| (key(item), item["match"].clone())).collect();
+    for item in project["footage_items"].as_array_mut().into_iter().flatten() {
+        item["match"] = known.get(&key(item)).cloned().unwrap_or_else(unchecked);
+    }
+    project
+}
+
+pub(crate) fn unchecked() -> Value {
+    json!({"status": "UNCHECKED", "reason_vi": "", "confidence": 0, "override": false, "checked_at": 0, "cache_key": ""})
+}
+
+/// `change` applied to the stored project under the lock, by the app; returns the project as saved.
+pub(crate) fn update(dir: &Path, change: impl FnOnce(&mut Value) -> Result<(), String>) -> Result<Value, String> {
+    locked(dir, || {
+        let current = read_file(dir)?;
+        let mut project = current.clone();
+        change(&mut project)?;
+        let mut project = normalize(&project)?;
+        project["renders"] = current["renders"].clone();
+        commit(dir, &current, project, "app")?;
+        read_file(dir)
+    })
 }
 
 /// Writes `project` as the revision after `current`'s, unless nothing but the bookkeeping differs.

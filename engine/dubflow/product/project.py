@@ -488,16 +488,48 @@ def _commit(folder: Path, current: dict[str, Any], project: dict[str, Any], by: 
     return {"saved": True, "revision": revision + 1}
 
 
+UNCHECKED = {"status": "UNCHECKED", "reason_vi": "", "confidence": 0, "override": False, "checked_at": 0, "cache_key": ""}
+
+
+def keep_host_fields(project: dict[str, Any], current: dict[str, Any]) -> dict[str, Any]:
+    """``product_project.rs::keep_host_fields``: what only the app's own steps write is taken from the stored project:
+    the render history, the reference photos and each file's match check (by path; a new file is UNCHECKED)."""
+    project["renders"] = current["renders"]
+    project["reference_images"] = current["reference_images"]
+    known = {_trim(item["path"]).lower(): item["match"] for item in current["footage_items"]}
+    for item in project["footage_items"]:
+        item["match"] = dict(known.get(_trim(item["path"]).lower(), UNCHECKED))
+    return project
+
+
 def save_in(folder: Path, value: Any, base_revision: int, by: str = "mcp") -> dict[str, Any]:
     """Saves when the project is still at ``base_revision``; else ``{"saved": False, "project": <as it is now>}``. The
-    render history is the host's own and is never taken from ``value``."""
+    render history, reference photos and match checks are the app's own and are never taken from ``value``."""
     with _Lock(folder):
         current = read_project(folder)
         if current["revision"] != base_revision:
             return {"saved": False, "project": current}
-        project = normalize(value)
+        return _commit(folder, current, keep_host_fields(normalize(value), current), by)
+
+
+def record_matches(folder: Path, results: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The match gate's results (``match.py``), by file path: each file's check is replaced, the user's override kept; a
+    MISMATCH the user has not confirmed is unticked from the video. Files no longer in the project are skipped."""
+    found = {_trim(path).lower(): result for path, result in results.items()}
+    with _Lock(folder):
+        current = read_project(folder)
+        project = json.loads(json.dumps(current))
+        for item in project["footage_items"]:
+            result = found.get(_trim(item["path"]).lower())
+            if result is None:
+                continue
+            override = item["match"]["override"]
+            item["match"] = {**UNCHECKED, **{key: result[key] for key in UNCHECKED if key in result}, "override": override}
+            if item["match"]["status"] == "MISMATCH" and not override:
+                item["use"] = False
+        project = normalize(project)
         project["renders"] = current["renders"]
-        return _commit(folder, current, project, by)
+        return _commit(folder, current, project, "app")
 
 
 def update_in(folder: Path, changes: Any, base_revision: Any, by: str = "mcp") -> dict[str, Any]:

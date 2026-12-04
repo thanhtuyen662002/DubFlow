@@ -225,6 +225,19 @@
                   </div>
                   <ul id="product-photos" class="product-thumbs" aria-label="Ảnh và clip sản phẩm"></ul>
                   <p id="product-photos-hint" class="hint"></p>
+                  <div class="product-references" role="group" aria-labelledby="product-references-title">
+                    <div class="product-card-head">
+                      <h3 id="product-references-title">Ảnh mẫu SKU</h3>
+                      <span class="product-pick-actions"><button id="product-reference-add" class="btn" type="button" title="Ảnh gốc đúng sản phẩm (tối đa 10): AI so từng ảnh/clip với các ảnh này">Thêm ảnh mẫu…</button></span>
+                    </div>
+                    <ul id="product-references" class="product-thumbs product-reference-thumbs" aria-label="Ảnh mẫu SKU"></ul>
+                    <p id="product-references-empty" class="hint">Thêm ảnh gốc đúng sản phẩm (đúng màu, đúng phiên bản), tối đa 10 ảnh; AI so với 4 ảnh đầu. Khi dự án có ảnh mẫu, clip lấy từ Khám phá, 1688, Taobao hoặc Hàng đợi phải khớp mẫu trước khi tạo video.</p>
+                    <div class="product-actions product-match-actions">
+                      <button id="product-match-check" class="btn" type="button" disabled title="AI bạn chọn ở “Thông tin sản phẩm” so từng ảnh/clip với ảnh mẫu: Khớp mẫu, Cần xem lại hoặc Không khớp">Kiểm định khớp mẫu</button>
+                      <button id="product-match-cancel" class="btn danger" type="button" hidden>Dừng</button>
+                    </div>
+                    <p id="product-match-state" class="hint product-match-state" role="status" aria-live="polite"></p>
+                  </div>
                 </section>
                 <section class="product-card" aria-labelledby="product-source-title">
                   <div class="product-card-head">

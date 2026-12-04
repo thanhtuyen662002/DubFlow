@@ -1123,8 +1123,14 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       if (!stored) throw new Error("Thư mục này chưa có dự án sản phẩm (product.json)");
       if (stored.revision !== args.baseRevision) return { saved: false, project: stored } as T;
       const revision = Number(stored.revision) + 1;
+      // host fields (#1109): reference photos and each item's check stay as stored; a new photo/clip starts unchecked
+      const checks = new Map((stored.footage_items as Record<string, unknown>[] | undefined ?? []).map((item) => [String(item.path).toLowerCase(), item.match]));
+      const footage = ((args.project as Record<string, unknown>).footage_items as Record<string, unknown>[] | undefined ?? []).map((item) => ({
+        ...item, id: typeof item.id === "string" && item.id ? item.id
+          : `f-${[...String(item.path).toLowerCase()].reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619) >>> 0, 2166136261).toString(16).padStart(8, "0")}`,
+        match: checks.get(String(item.path).toLowerCase()) ?? { status: "UNCHECKED", reason_vi: "", confidence: 0, override: false, cache_key: "", checked_at: null } }));
       previewProjects.set(dir, { ...(args.project as Record<string, unknown>), id: stored.id, created_at: stored.created_at, renders: stored.renders,
-        revision, updated_at: Date.now(), updated_by: "app" });
+        reference_images: stored.reference_images ?? [], footage_items: footage, revision, updated_at: Date.now(), updated_by: "app" });
       return { saved: true, revision } as T;
     }
     case "product_project_from_run": {
@@ -1140,9 +1146,53 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
     }
     case "product_projects": return [...previewProjects.entries()].sort((a, b) => Number(b[1].updated_at) - Number(a[1].updated_at)).map(([dir, project]) => ({
       dir, id: project.id, name: project.name ?? "", sku_id: project.sku_id ?? "", source_platform: project.source_platform ?? "manual",
-      updated_at: project.updated_at, footage: Array.isArray(project.footage_items) ? project.footage_items.length : 0, references: 0,
+      updated_at: project.updated_at, footage: Array.isArray(project.footage_items) ? project.footage_items.length : 0,
+      references: Array.isArray(project.reference_images) ? project.reference_images.length : 0,
       renders: Array.isArray(project.renders) ? project.renders.length : 0,
     })) as T;
+    // #1109: reference photos and the match check, answered like product_match.rs (the check "runs" for 3 s).
+    case "product_reference_add": {
+      const dir = String(args.dir);
+      const project = previewProject(dir);
+      const references = Array.isArray(project.reference_images) ? project.reference_images as Record<string, unknown>[] : [];
+      for (const path of args.paths as string[]) {
+        const sha = [...path].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7).toString(16).padStart(16, "0").repeat(4).slice(0, 64);
+        if (references.length >= 10 || references.some((item) => item.sha256 === sha)) continue;
+        references.push({ file: `reference/${sha.slice(0, 16)}.${/\.png$/i.test(path) ? "png" : "jpg"}`, sha256: sha, from_url: "", w: 1080, h: 1080 });
+      }
+      previewMatchReset(project);
+      return previewSaved(dir, { ...project, reference_images: references }) as T;
+    }
+    case "product_reference_remove": {
+      const dir = String(args.dir);
+      const project = previewProject(dir);
+      const references = (project.reference_images as Record<string, unknown>[] | undefined ?? []).filter((item) => item.file !== args.file);
+      previewMatchReset(project);
+      return previewSaved(dir, { ...project, reference_images: references }) as T;
+    }
+    case "product_match_override": {
+      const dir = String(args.dir);
+      const project = previewProject(dir);
+      const items = (project.footage_items as Record<string, unknown>[] | undefined ?? []).map((item) => item.id !== args.footageId ? item
+        : { ...item, use: args.confirmed ? true : item.use, match: { ...(item.match as Record<string, unknown>), override: args.confirmed === true } });
+      return previewSaved(dir, { ...project, footage_items: items }) as T;
+    }
+    case "product_match_check": {
+      const dir = String(args.dir);
+      const project = previewProject(dir);
+      if (!Array.isArray(project.reference_images) || !project.reference_images.length) throw new Error("Dự án chưa có ảnh mẫu SKU: hãy bấm “Thêm ảnh mẫu…” trước khi kiểm định.");
+      if (previewMatches.get(dir)?.state === "RUNNING") throw new Error("Đang kiểm định khớp mẫu; hãy chờ xong hoặc bấm Dừng.");
+      const only = Array.isArray(args.only) ? args.only as string[] : null;
+      const total = (project.footage_items as Record<string, unknown>[] | undefined ?? []).filter((item) => !only || only.includes(String(item.id))).length;
+      previewMatches.set(dir, { state: "RUNNING", started: Date.now(), total, only, requestId: typeof args.requestId === "string" ? args.requestId : null });
+      return null as T;
+    }
+    case "product_match_status": return previewMatchStatus(String(args.dir)) as T;
+    case "product_match_cancel": {
+      const run = previewMatches.get(String(args.dir));
+      if (run?.state === "RUNNING") previewMatches.set(String(args.dir), { ...run, state: "CANCELLED" });
+      return null as T;
+    }
     case "product_render": {
       const request = args.request as { variants: string[]; reuseAudioFrom?: string; name: string; projectDir?: string };
       const run = `run-${productRuns.size.toString(16).padStart(12, "0")}`;
@@ -1313,6 +1363,57 @@ const previewVoiceKeys = new Map<string, string[]>();
 /** Product runs: one video every 3 s (1.5 s when the narration is reused), cancellable. */
 /** ADR-0065 SKU projects in the browser preview, by folder. */
 const previewProjects = new Map<string, Record<string, unknown>>();
+/** #1109 match checks in the preview, by project folder: each item is "checked" in turn, one per second. */
+type PreviewMatch = { state: "RUNNING" | "COMPLETED" | "CANCELLED"; started: number; total: number; only: string[] | null; requestId: string | null };
+const previewMatches = new Map<string, PreviewMatch>();
+const PREVIEW_VERDICTS = [
+  { status: "MATCH", reason_vi: "Đúng kiểu dáng, màu đen và nắp kính như ảnh mẫu.", confidence: 920 },
+  { status: "WARNING", reason_vi: "AI chưa chắc chắn (450/1000): góc quay khuất logo.", confidence: 450 },
+  { status: "MISMATCH", reason_vi: "Khác màu nắp (đỏ thay vì đen) và nút xoay ở mặt trước.", confidence: 880 },
+];
+
+function previewProject(dir: string): Record<string, unknown> {
+  const stored = previewProjects.get(dir);
+  if (!stored) throw new Error("Thư mục này chưa có dự án sản phẩm (product.json)");
+  return structuredClone(stored);
+}
+
+/** A host change to a project: a new revision by the app, answered `{dir, project}` like product_match.rs. */
+function previewSaved(dir: string, project: Record<string, unknown>): { dir: string; project: Record<string, unknown> } {
+  const stored = { ...project, revision: Number(project.revision) + 1, updated_at: Date.now(), updated_by: "app" };
+  previewProjects.set(dir, stored);
+  return { dir, project: structuredClone(stored) };
+}
+
+function previewMatchReset(project: Record<string, unknown>): void {
+  for (const item of project.footage_items as Record<string, unknown>[] | undefined ?? []) {
+    const before = (item.match ?? {}) as Record<string, unknown>;
+    item.match = { status: "UNCHECKED", reason_vi: "Ảnh mẫu SKU đã đổi; hãy kiểm định lại.", confidence: 0, override: before.override === true, cache_key: "", checked_at: null };
+  }
+}
+
+function previewMatchStatus(dir: string): Record<string, unknown> {
+  const run = previewMatches.get(dir);
+  if (!run) return { state: "NONE" };
+  const done = Math.min(run.total, Math.floor((Date.now() - run.started) / 1000));
+  if (run.state === "RUNNING" && done >= run.total) {
+    const project = previewProject(dir);
+    let index = 0;
+    for (const item of project.footage_items as Record<string, unknown>[] | undefined ?? []) {
+      if (run.only && !run.only.includes(String(item.id))) continue;
+      const verdict = PREVIEW_VERDICTS[index++ % PREVIEW_VERDICTS.length];
+      const override = (item.match as Record<string, unknown> | undefined)?.override === true;
+      item.match = { ...verdict, override, cache_key: "0".repeat(64), checked_at: Date.now() };
+      if (verdict.status === "MISMATCH" && !override) item.use = false;
+    }
+    previewSaved(dir, project);
+    previewMatches.set(dir, { ...run, state: "COMPLETED" });
+    return { state: "COMPLETED", done: run.total, total: run.total, message: `Đã kiểm định ${run.total} mục.`, request_id: run.requestId };
+  }
+  if (run.state === "CANCELLED") return { state: "CANCELLED", done, total: run.total, message: "Đã dừng kiểm định khớp mẫu.", request_id: run.requestId };
+  if (run.state === "COMPLETED") return { state: "COMPLETED", done: run.total, total: run.total, message: `Đã kiểm định ${run.total} mục.`, request_id: run.requestId };
+  return { state: "RUNNING", done, total: run.total, message: "Đang kiểm định khớp mẫu", request_id: run.requestId };
+}
 type PreviewProductRun = { started: number; cancelled: number; count: number; reused: boolean; name: string; durationMs: number; variants: string[] };
 const PREVIEW_PRODUCT_RUN = "D:\\Videos\\DubFlow Output\\Ban hang - Nồi chiên không dầu 5L\\run-0a1b2c3d4e5f";
 const productRuns = new Map<string, PreviewProductRun>([[PREVIEW_PRODUCT_RUN, {

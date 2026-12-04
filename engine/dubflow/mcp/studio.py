@@ -116,8 +116,10 @@ TOOLS = [
           {"root": {"type": "string", "description": "A 'DubFlow Output' folder; default the one in the active profile's "
                     "output_folder and the user's Videos\\DubFlow Output"}}, [], read_only=True),
     _tool("get_product_project", "One SKU project as the app keeps it (product.json): the product, links, scripts, footage with each "
-          "clip's match check, voice and music choices, and its renders. Use its revision as base_revision for update_product_project.",
-          {"project_dir": {"type": "string", "description": "From list_product_projects or create_product_project"}}, ["project_dir"],
+          "clip's match check, voice and music choices, and its renders. Use its revision as base_revision for update_product_project. "
+          "match_check is the progress of the last match check (verify_product_match); with match_request, that request's state too.",
+          {"project_dir": {"type": "string", "description": "From list_product_projects or create_product_project"},
+           "match_request": {"type": "string", "description": "An id verify_product_match returned"}}, ["project_dir"],
           read_only=True),
     _tool("create_product_project", "Start a SKU project (it then shows in the app's Bán hàng project list). Links must be https on "
           "Shopee VN / TikTok Shop (product_url may also be the 1688/Taobao/Tmall listing); every text is trimmed and capped as the app "
@@ -133,6 +135,15 @@ TOOLS = [
            "base_revision": {"type": "integer", "minimum": 1, "description": "The revision get_product_project returned"},
            "changes": {**project_schema(), "minProperties": 1, "description": "Only the fields to change"}},
           ["project_dir", "base_revision", "changes"]),
+    _tool("verify_product_match", "Ask the DubFlow app to check a SKU project's photos and clips against its reference photos with the "
+          "user's vision AI (the key stays in the app; reference photos are added in the app). Each item gets MATCH, WARNING or MISMATCH with "
+          "a Vietnamese reason; a MISMATCH is unticked from the video. Before a render, footage from Khám phá, 1688, Taobao or Hàng đợi must "
+          "be MATCH or WARNING (or confirmed by the user in the app). The app must be open. Follow it with get_product_project "
+          "(match_request: the id returned).",
+          {"project_dir": {"type": "string", "description": "From list_product_projects or create_product_project"},
+           "footage_ids": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string", "pattern": "^f-[0-9a-f]{8}$"},
+                           "description": "Only these footage items (ids from get_product_project); default all"}},
+          ["project_dir"]),
 ]
 
 
@@ -289,13 +300,80 @@ def record_run(data_root: Path):
     return write
 
 
-PROJECT_TOOLS = frozenset({"list_product_projects", "get_product_project", "create_product_project", "update_product_project"})
+PROJECT_TOOLS = frozenset({"list_product_projects", "get_product_project", "create_product_project", "update_product_project",
+                           "verify_product_match"})
+_FOOTAGE_ID = re.compile(r"f-[0-9a-f]{8}")
+_REQUEST_ID = re.compile(r"mcp-[0-9a-z-]{8,64}")  # dubbing.ID: the ids the inbox accepts
+
+
+def _small_json(path: Path) -> dict[str, Any] | None:
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 256 * 1024:
+            return None
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def match_check(folder: Path) -> dict[str, Any] | None:
+    """The last match check's progress (``.match\\status.json``), as the app shows it."""
+    value = _small_json(folder / ".match" / "status.json")
+    if value is None:
+        return None
+    return {key: value[key] for key in ("state", "done", "total", "message", "counts", "request_id", "error_code") if key in value}
+
+
+def match_request(data_root: Path, value: Any) -> dict[str, Any]:
+    """The state of a verify_product_match request in the app's inbox."""
+    job_id = str(value or "")
+    if not _REQUEST_ID.fullmatch(job_id):
+        raise DocuError("match_request phải là mã mcp-… mà verify_product_match trả về")
+    inbox = data_root / "control" / "inbox"
+    if (inbox / f"{job_id}.json").is_file():
+        return {"id": job_id, "state": "WAITING_FOR_APP", "message": "Chờ DubFlow nhận yêu cầu: hãy mở ứng dụng DubFlow"}
+    if (inbox / "rejected" / f"{job_id}.json").is_file():
+        try:
+            reason = (inbox / "rejected" / f"{job_id}.json.reason.txt").read_text(encoding="utf-8").strip()[:400]
+        except OSError:
+            reason = ""
+        return {"id": job_id, "state": "REJECTED", "message": reason or "Ứng dụng không nhận yêu cầu này"}
+    if not (inbox / "accepted" / f"{job_id}.json").is_file():
+        raise DocuError("Không có yêu cầu kiểm định này")
+    answer = _small_json(inbox / "results" / f"{job_id}.json") or {}
+    state = answer.get("state") if answer.get("state") in ("STARTED", "REJECTED", "FAILED") else "IN_APP"
+    return {"id": job_id, "state": state, "message": str(answer.get("message") or "DubFlow đang nhận yêu cầu")[:400]}
+
+
+def verify_product_match(folder: Path, project: dict[str, Any], ids: Any, *, data_root: Path,
+                         now: Any = time.time, token: Any = None) -> dict[str, Any]:
+    """Hands a match check to the running app through its inbox (the app holds the AI key)."""
+    import secrets
+    if not project["reference_images"]:
+        raise DocuError("Dự án chưa có ảnh mẫu SKU; hãy thêm ảnh mẫu trong app (Bán hàng → Thêm ảnh mẫu…) trước khi kiểm định.")
+    if not project["footage_items"]:
+        raise DocuError("Dự án chưa có ảnh hoặc clip để kiểm định.")
+    if ids is not None:
+        known = {item["id"] for item in project["footage_items"]}
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 200 \
+                or not all(isinstance(item, str) and _FOOTAGE_ID.fullmatch(item) and item in known for item in ids):
+            raise DocuError("footage_ids phải là các id f-… có trong footage_items của dự án")
+        ids = list(dict.fromkeys(ids))
+    when = now()
+    job_id = f"mcp-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(when))}-{(token or (lambda: secrets.token_hex(4)))()}"
+    write_json(data_root / "control" / "inbox" / f"{job_id}.json",
+               {"schema_version": 1, "kind": "product_match", "id": job_id, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)),
+                "project_dir": str(folder), "footage_ids": ids})
+    return {"id": job_id, "state": "WAITING_FOR_APP",
+            "next": "get_product_project with match_request: this id. DubFlow must be open; it starts the check within seconds "
+                    "with the AI chosen in Bán hàng, then match_check shows the progress and footage_items[].match the results."}
 
 
 def product_projects(name: str, args: dict[str, Any], *, roots: list[Path], allowed: list[Path], base: Path,
-                     remember: Any) -> Any:
-    """The four SKU project tools (ADR-0065). ``roots`` are the folders to list, ``allowed`` the DubFlow Output folders a
-    project may be opened in, ``base`` where a new one goes; ``remember`` lets this session open a folder it just made."""
+                     remember: Any, data_root: Path | None = None) -> Any:
+    """The SKU project tools (ADR-0065). ``roots`` are the folders to list, ``allowed`` the DubFlow Output folders a
+    project may be opened in, ``base`` where a new one goes; ``remember`` lets this session open a folder it just made;
+    ``data_root`` holds the app's inbox (verify_product_match)."""
     from engine.dubflow.product import project as sku
 
     if name == "list_product_projects":
@@ -307,7 +385,14 @@ def product_projects(name: str, args: dict[str, Any], *, roots: list[Path], allo
                 "next": "update_product_project with base_revision 1 to add scripts, footage or links; the app lists it in Bán hàng"}
     folder = sku.project_dir(args.get("project_dir"), allowed)
     if name == "get_product_project":
-        return {"project_dir": str(folder), "project": sku.read_project(folder)}
+        found = {"project_dir": str(folder), "project": sku.read_project(folder), "match_check": match_check(folder)}
+        if args.get("match_request") is not None and data_root is not None:
+            found["match_request"] = match_request(data_root, args["match_request"])
+        return found
+    if name == "verify_product_match":
+        if data_root is None:
+            raise DocuError("Không tìm thấy hộp thư của DubFlow")
+        return verify_product_match(folder, sku.read_project(folder), args.get("footage_ids"), data_root=data_root)
     return sku.update_in(folder, args.get("changes"), args.get("base_revision"), "mcp")
 
 

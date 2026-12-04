@@ -219,3 +219,57 @@ Standing rules for every Product-First change:
 ## Later changes
 
 (Each Product-First change adds its part here.)
+
+### #1109 — SKU match gate
+
+**Reference photos.** "Thêm ảnh mẫu…" under the photos on the Bán hàng page (`product_reference_add`) takes 1–10
+photos at a time, at most 10 per project. Each must be a plain file (no link or junction) of at most 20 MB whose first
+bytes are a JPEG, PNG, WebP or BMP image of 1–20000 px a side (`product_match.rs::image_info`; never the name alone).
+It is copied into `reference\<sha256 first 16 hex>.<format>` (written to a partial file, then renamed), so the same
+photo twice is one entry. "×" on a photo (`product_reference_remove`) takes it out and deletes the app's own copy.
+Adding or removing a photo sends every photo and clip back to UNCHECKED with "Ảnh mẫu SKU đã đổi; hãy kiểm định lại."
+(the user's `override` is kept).
+
+**The check.** "Kiểm định khớp mẫu" (`product_match_check`, with the page's AI provider; a preset without vision is
+refused) starts `python -B -m engine.dubflow.product.match` with the key only in that process's environment
+(`DUBFLOW_AI_KEY`, read from Windows Credential Manager and removed from the environment at start). One check runs at
+a time per project; "Dừng" stops it after the current item, and finished items keep their results.
+
+- Frames: a photo is sent once at most 768 px a side; a clip of 15 s or less as 3 frames (20/50/80% of its length),
+  a longer one as 5 frames (10/30/50/70/90%), each at most 512 px, JPEG. At most 4 reference photos are sent (768 px).
+  **Not done:** mid-shot frames from a scene analysis. The fixed fractions are always used; no scene analysis exists
+  for footage on the Bán hàng page today.
+- The model answers `{status, reason_vi, confidence 0–100, differences[{kind, detail}]}` (prompt `match-v1`). The
+  confidence is stored ×10 (0–1000). Below 500 the answer becomes WARNING with "AI chưa chắc chắn (N/1000): …". An
+  answer that is not that shape becomes WARNING with confidence 0. A MISMATCH without the user's override is unticked
+  (`use: false`). One item that cannot be read or answered is ERROR; the check goes on. An AI error with code KEY,
+  BALANCE, QUOTA, MODEL or REFUSED stops the check (`status.json` `error_code`; KEY adds "Hãy nhập lại khóa API trong
+  trang Bán hàng.").
+- `<project>\.match\` (plain folder, refused when it is a link) holds `request.json`, `status.json`
+  (`state` RUNNING/COMPLETED/FAILED/CANCELLED, `done`, `total`, `message`, `counts`, `request_id`), `cancel`, the
+  engine log and one cache file per answer. The cache key is sha256 of the file's content, the reference photos'
+  digest, `match-v1`, the provider and the model. The same clip against the same photos is not asked twice.
+- Results go into `product.json` under the project lock as each item's `match`
+  (`status`, `reason_vi`, `confidence`, `override`, `cache_key`, `checked_at`), by `updated_by: "app"`.
+
+**Host fields.** `reference_images` and each footage item's `match` join `renders` as fields only the host writes. On
+a page save (`product_project.rs::keep_host_fields`, `project.py::keep_host_fields`) and an MCP update
+(`project.py::client_footage`), they are taken from the stored project. A path the project did not have starts
+UNCHECKED. A client can neither mark a clip as matching nor override a mismatch.
+
+**The gate.** A render from a project with reference photos (`product.rs` → `product_match::gate`) refuses the
+photos and clips it would use that came from outside the user's folders (`origin` discover, 1688, taobao or queue) and
+are not MATCH or WARNING, unless the user confirmed. The page shows the dialog first, with "Tôi đã tự kiểm tra khớp
+mẫu, vẫn dựng" and "Để tôi kiểm tra" (focused). Confirming sends `matchConfirmed`; the host records `override: true` on
+those items. Footage with `origin: local` is never stopped: the user checks their own files. Ticking a MISMATCH clip
+again asks "Tôi đã tự kiểm tra khớp mẫu, vẫn dùng" (`product_match_override`).
+
+**Labels.** Each photo and clip on the page shows Khớp mẫu, Cần xem lại, Không khớp, Lỗi kiểm định, Chưa kiểm định
+(only when the project has reference photos) or Đã tự xác nhận. The tooltip shows the AI's reason and "độ tin cậy
+N/1000".
+
+**MCP.** `verify_product_match(project_dir, footage_ids?)` (72 tools) asks the app to run the check. It writes an
+inbox request of kind `product_match` (`inbox.rs::MatchRequest`), and the open app starts it with the Bán hàng
+page's AI, answering STARTED or REJECTED. The MCP server never sees a key. `get_product_project` returns
+`match_check` (the project's `status.json`), and with `match_request: <id>` that request's state (WAITING_FOR_APP,
+STARTED, REJECTED, FAILED, IN_APP).

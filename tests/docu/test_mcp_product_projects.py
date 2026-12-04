@@ -21,7 +21,8 @@ class ProductProjectToolTests(unittest.TestCase):
         self.results = self.root / "Ket qua"
         self.results.mkdir()
         (self.results / "DubFlow Output").mkdir()
-        self.server = Server(mcp_tools.Install(self.root, Path("ffmpeg"), Path("ffprobe"), self.root),
+        # the models folder's parent is the data root, which holds the app's inbox
+        self.server = Server(mcp_tools.Install(self.root, Path("ffmpeg"), Path("ffprobe"), self.root / "models"),
                              roots=lambda: [self.results / "DubFlow Output"], activity=False)
 
     def tearDown(self):
@@ -89,6 +90,41 @@ class ProductProjectToolTests(unittest.TestCase):
         (error, text), = self.rpc(("create_product_project", {"output_root": str(self.results), "project": {"name": "X", "renders": []}}))
         self.assertTrue(error)
         self.assertIn("renders", text)
+
+    def test_verify_goes_through_the_app_inbox(self):
+        folder, made = sku.create_in(self.results, {"name": "Nồi chiên", "sku_id": "NC5L",
+                                                    "footage_items": [{"path": "C:\\a\\clip.mp4", "origin": "discover"}]}, by="app")
+        (error, text), = self.rpc(("verify_product_match", {"project_dir": str(folder)}))
+        self.assertTrue(error)
+        self.assertIn("ảnh mẫu", text)
+        with sku._Lock(folder):
+            stored = sku.read_project(folder)
+            stored["reference_images"] = [{"file": "reference/a.jpg", "sha256": "a" * 64, "from_url": "", "w": 10, "h": 10}]
+            sku._write(folder, stored)
+        clip = made["footage_items"][0]["id"]
+        (bad_error, _), (asked_error, asked) = self.rpc(
+            ("verify_product_match", {"project_dir": str(folder), "footage_ids": ["f-00000000"]}),
+            ("verify_product_match", {"project_dir": str(folder), "footage_ids": [clip]}))
+        self.assertTrue(bad_error, "an id the project does not have")
+        self.assertFalse(asked_error, asked)
+        inbox = self.root / "control" / "inbox"
+        request = json.loads((inbox / f"{asked['id']}.json").read_text(encoding="utf-8"))
+        self.assertEqual((request["kind"], request["footage_ids"], request["project_dir"]), ("product_match", [clip], str(folder.resolve())))
+        (_, waiting), = self.rpc(("get_product_project", {"project_dir": str(folder), "match_request": asked["id"]}))
+        self.assertEqual(waiting["match_request"]["state"], "WAITING_FOR_APP")
+        self.assertIsNone(waiting["match_check"])
+        # the app takes it, answers STARTED and the check runs
+        (inbox / "accepted").mkdir()
+        (inbox / f"{asked['id']}.json").rename(inbox / "accepted" / f"{asked['id']}.json")
+        (inbox / "results").mkdir()
+        (inbox / "results" / f"{asked['id']}.json").write_text(json.dumps({"state": "STARTED", "message": "Đang kiểm định"}), encoding="utf-8")
+        (folder / ".match").mkdir()
+        (folder / ".match" / "status.json").write_text(json.dumps({"state": "RUNNING", "done": 1, "total": 2, "message": "1/2",
+                                                                   "request_id": asked["id"], "started_at": 1}), encoding="utf-8")
+        (_, started), = self.rpc(("get_product_project", {"project_dir": str(folder), "match_request": asked["id"]}))
+        self.assertEqual(started["match_request"]["state"], "STARTED")
+        self.assertEqual(started["match_check"], {"state": "RUNNING", "done": 1, "total": 2, "message": "1/2", "request_id": asked["id"]})
+        self.assertEqual(label("verify_product_match", {"project_dir": str(folder)}), "Kiểm định khớp mẫu dự án sản phẩm Nồi chiên [NC5L]")
 
     def test_activity_labels_name_the_project(self):
         folder = "C:\\Videos\\DubFlow Output\\Ban hang - Nồi chiên [NC5L]"

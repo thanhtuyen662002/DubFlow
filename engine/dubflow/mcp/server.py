@@ -25,7 +25,8 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "(reports the quality it got). Sales videos (Bán hàng): list_vietnamese_voices -> write 1-5 Vietnamese scripts yourself "
                 "-> create_product_video with the product's photos/clips -> get_product_video until COMPLETED. A product the user keeps "
                 "between sessions is a SKU project (list_product_projects, create_product_project, get_product_project, then "
-                "update_product_project with its revision as base_revision). "
+                "update_product_project with its revision as base_revision; verify_product_match has the app check its footage against "
+                "the reference photos). "
                 "Dubbing (lồng tiếng) a video into Vietnamese: download_video if it is a link -> queue_dubbing_job (the DubFlow app "
                 "must be open; it runs the job in its queue) -> get_dubbing_job until COMPLETED. "
                 "From a dubbed video (list_dubbed_videos, get_dubbed_video for its subtitles): make_shorts, make_landscape_16x9 "
@@ -538,7 +539,8 @@ class Server:
                     self.chosen.append(root)
             base = (self.results_base(args.get("output_root")) or intake.default_base()) if name == "create_product_project" else Path()
             return _text(studio.product_projects(name, args, roots=roots, allowed=self.allowed_roots(), base=base,
-                                                 remember=lambda root: root in self.allowed_roots() or self.chosen.append(root)))
+                                                 remember=lambda root: root in self.allowed_roots() or self.chosen.append(root),
+                                                 data_root=install.model_root.parent))
         if name == "queue_dubbing_job":
             return _text(dubbing.queue_dubbing_job(args, data_root=install.model_root.parent,
                                                    voices=lambda: studio.voices(install.app_root)))

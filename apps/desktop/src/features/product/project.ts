@@ -348,8 +348,15 @@ export function createProjectSync(options: {
     },
     /** A project the host just made (from an earlier run). */
     adopt,
+    /**
+     * The open project as the host just wrote it (reference photos, a match confirmation: fields the page does not
+     * edit): the page's next save is based on it. Nothing on the page changes.
+     */
+    took(project: ProjectDoc): void {
+      if (dir) synced = project;
+    },
     /** Back on the page: a project changed elsewhere meanwhile is shown (merged with any change not yet saved). */
-    async refresh(): Promise<void> {
+    async refresh(message = "Đã cập nhật thay đổi được lưu ở nơi khác (ví dụ trợ lý AI qua MCP)."): Promise<void> {
       if (!dir || saving || timer || !synced) return;
       try {
         const found = parseProject(await options.invoke<unknown>("product_project_read", { dir }));
@@ -357,7 +364,7 @@ export function createProjectSync(options: {
         const { project } = pageToProject(synced, options.read(), options.origins);
         if (sameContent(project, synced)) {
           adopt(found);
-          options.state({ kind: "saved", text: "Đã cập nhật thay đổi được lưu ở nơi khác (ví dụ trợ lý AI qua MCP)." });
+          options.state({ kind: "saved", text: message });
         } else {
           await flush();
         }
