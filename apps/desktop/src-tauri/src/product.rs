@@ -330,15 +330,15 @@ fn clean_footage(choice: Option<CleanFootage>, visuals: usize, template: &str) -
     if let Some(style) = &choice.cover_style {
         style.validate()?;
     }
-    if choice.photos.len() > visuals || choice.photos.iter().any(|&index| index >= visuals) {
+    let mut photos = choice.photos;
+    photos.sort_unstable();
+    photos.dedup();
+    if photos.iter().any(|&index| index >= visuals) {
         return Err(fail("Danh sách ảnh cần che chữ không hợp lệ"));
     }
     if choice.mode == "off" || template == TEXT_ONLY {
         return Ok(None);
     }
-    let mut photos = choice.photos;
-    photos.sort_unstable();
-    photos.dedup();
     Ok(Some(json!({"mode": choice.mode, "cover_style": choice.cover_style, "photos": photos})))
 }
 
