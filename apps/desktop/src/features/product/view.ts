@@ -85,8 +85,14 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   fromQueue?(): void;
   /** Moves of the app window (Nguồn sản phẩm keeps its page over its box). */
   onWindowMoved?(listener: () => void): void;
+  /** "Tìm trên Khám phá" (Nguồn sản phẩm, 1688 / Taobao): go to Khám phá and search this text. */
+  search?(text: string): void;
 }): {
   show(): void; addClips(paths: readonly string[]): number;
+  /** The project open now ("Gắn vào SKU đang mở" in Khám phá), or null. */
+  projectTarget(): { dir: string; label: string } | null;
+  /** A finished Khám phá download joins `dir`'s `footage\` (#1112); resolves to its path there. */
+  importFootage(dir: string, path: string, pageUrl: string): Promise<string>;
   /** An agent's match check request (MCP verify_product_match, through the inbox): started with this page's AI. */
   agentMatch(request: MatchRequest): Promise<{ state: "STARTED" | "REJECTED" | "FAILED"; message: string }>;
 } {
@@ -366,6 +372,26 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
 
   function matchState(text: string): void {
     $("#product-match-state").textContent = text;
+  }
+
+  /**
+   * Footage the host just put in the open project (`footage\`, #1112): the page shows it. It is already saved, so this
+   * is not an edit; the item keeps the origin and page the host recorded.
+   */
+  function tookFootage(reply: unknown, paths: readonly string[]): number {
+    const found = parseProject(reply);
+    if (!found || !sameDir(found.dir, sync.dir())) return 0;
+    took(reply);
+    const before = media.length;
+    const was = applying;
+    applying = true;
+    try {
+      media = addMedia(media, [...paths], MAX_VISUALS);
+      renderPhotos();
+    } finally {
+      applying = was;
+    }
+    return media.length - before;
   }
 
   function updateMatchButton(): void {
@@ -1598,8 +1624,25 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       took(reply);
       matchState("Đã thêm ảnh mẫu từ trang sản phẩm. Bấm “Kiểm định khớp mẫu” để AI so từng ảnh/clip với ảnh mẫu.");
     },
+    ensure: async () => {
+      await sync.flush();
+      return sync.dir();
+    },
+    footageRoom: () => Math.max(0, MAX_VISUALS - media.length),
+    keywordsSaved: (reply) => took(reply),
+    footageAdded: (reply, paths) => {
+      if (tookFootage(reply, paths)) {
+        matchState("Đã thêm video giới thiệu từ 1688 / Taobao vào footage. Video lấy từ bên ngoài phải khớp mẫu trước khi tạo video: bấm “Kiểm định khớp mẫu”.");
+      }
+    },
+    search: (text) => settings.search?.(text),
   });
   $("#product-hub-open").addEventListener("click", () => void hub.open());
+  // "Tìm nguồn gốc bằng ảnh": 1688's own search by image, with the project's reference photos open beside it.
+  $("#product-reference-search").addEventListener("click", async () => {
+    await hub.open("1688");
+    await hub.openFolder();
+  });
 
   $("#product-from-queue").addEventListener("click", () => settings.fromQueue?.());
   $("#product-reference-add").addEventListener("click", () => void addReferences());
@@ -1609,6 +1652,21 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     if (dir) void invoke("product_match_cancel", { dir }).then(() => matchState("Đang dừng sau mục hiện tại…")).catch(() => undefined);
   });
   return {
+    projectTarget: () => (sync.dir()
+      ? { dir: sync.dir(), label: projectLabel({ name: field("#product-name").value, sku: field("#product-sku").value }) } : null),
+    importFootage: async (dir, path, pageUrl) => {
+      const open = sameDir(dir, sync.dir());
+      if (open) {
+        if (media.length >= MAX_VISUALS) throw new Error("Trang Bán hàng đã đủ 30 ảnh/clip; hãy bỏ bớt rồi thêm video từ Hàng đợi");
+        await sync.flush();
+      }
+      const reply = await invoke<Record<string, unknown>>("product_footage_import", { dir, path, origin: "discover", pageUrl });
+      const kept = typeof reply.path === "string" ? reply.path : "";
+      if (kept && tookFootage(reply, [kept])) {
+        matchState(`Đã gắn “${fileName(kept)}” từ Khám phá vào footage của dự án. Video lấy từ bên ngoài phải khớp mẫu trước khi tạo video: bấm “Kiểm định khớp mẫu”.`);
+      }
+      return kept;
+    },
     agentMatch: async (request) => {
       const provider = apiKey.provider();
       if (!apiKey.read()) {

@@ -169,6 +169,7 @@
                   <label><input id="select-all" type="checkbox" /> Chọn tất cả</label>
                   <span id="selected-count" class="hint"></span>
                   <button id="discover-clear" class="btn ghost" type="button">Xóa kết quả</button>
+                  <button id="discover-attach" class="btn" type="button" disabled title="Tải các video đã chọn qua Hàng đợi; xong thì gắn vào thư mục footage của dự án đang mở ở trang Bán hàng">Gắn vào SKU đang mở</button>
                   <button id="discover-add" class="btn primary" type="button" disabled>Thêm vào Hàng đợi</button>
                 </div>
                 <div id="result-tools" class="result-tools" hidden>
@@ -229,7 +230,7 @@
                   <div class="product-references" role="group" aria-labelledby="product-references-title">
                     <div class="product-card-head">
                       <h3 id="product-references-title">Ảnh mẫu SKU</h3>
-                      <span class="product-pick-actions"><button id="product-reference-add" class="btn" type="button" title="Ảnh gốc đúng sản phẩm (tối đa 10): AI so từng ảnh/clip với các ảnh này">Thêm ảnh mẫu…</button></span>
+                      <span class="product-pick-actions"><button id="product-reference-search" class="btn" type="button" title="Mở 1688 trong Nguồn sản phẩm và thư mục ảnh mẫu của dự án: bạn tự tải ảnh lên ô tìm bằng ảnh của trang">Tìm nguồn gốc bằng ảnh</button><button id="product-reference-add" class="btn" type="button" title="Ảnh gốc đúng sản phẩm (tối đa 10): AI so từng ảnh/clip với các ảnh này">Thêm ảnh mẫu…</button></span>
                     </div>
                     <ul id="product-references" class="product-thumbs product-reference-thumbs" aria-label="Ảnh mẫu SKU"></ul>
                     <p id="product-references-empty" class="hint">Thêm ảnh gốc đúng sản phẩm (đúng màu, đúng phiên bản), tối đa 10 ảnh; AI so với 4 ảnh đầu. Khi dự án có ảnh mẫu, clip lấy từ Khám phá, 1688, Taobao hoặc Hàng đợi phải khớp mẫu trước khi tạo video.</p>
@@ -2087,6 +2088,7 @@
             <div class="pop-actions">
               <button id="pop-toggle" class="btn primary" type="button">Chọn video này</button>
               <button id="pop-download" class="btn" type="button">Tải về ngay</button>
+              <button id="pop-attach" class="btn" type="button" title="Tải video này qua Hàng đợi; xong thì gắn vào thư mục footage của dự án đang mở ở trang Bán hàng">Gắn vào SKU đang mở</button>
             </div>
           </div>
           <p id="pop-state" class="discover-state pop-state" role="status"></p>
@@ -2133,7 +2135,7 @@
         <header class="review-head">
           <div>
             <h2 id="affiliate-title">Nguồn sản phẩm</h2>
-            <p class="subtitle">Trang thật của Shopee và TikTok Shop. Bạn tự đăng nhập, tự tìm sản phẩm và tự tạo link affiliate; DubFlow chỉ đọc những gì trang đang hiện khi bạn bấm “Lưu sản phẩm vào dự án”.</p>
+            <p class="subtitle">Trang thật của Shopee, TikTok Shop, 1688 và Taobao. Bạn tự đăng nhập, tự tìm sản phẩm và tự tạo link affiliate; DubFlow chỉ đọc những gì trang đang hiện khi bạn bấm “Lưu sản phẩm vào dự án” hoặc “Lấy từ khóa &amp; video từ trang”.</p>
           </div>
           <button id="affiliate-close" class="icon-btn" type="button" aria-label="Đóng">
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -2146,6 +2148,8 @@
             <button id="affiliate-reload" class="btn" type="button">Tải lại</button>
             <button id="affiliate-paste" class="btn" type="button" title="Đọc link https của Shopee hoặc TikTok Shop đang có trong clipboard (sau khi bấm “Lấy link” / “Sao chép link” trên trang)">Dán link Affiliate từ Clipboard</button>
             <button id="affiliate-save" class="btn primary" type="button" title="Đọc tên, giá, mô tả, hoa hồng, ảnh và link mà trang đang hiện; bạn xem lại trước khi lưu">Lưu sản phẩm vào dự án</button>
+            <button id="affiliate-folder" class="btn" type="button" title="Mở thư mục reference của dự án trong Explorer: chọn ảnh từ đây ở nút máy ảnh của trang, hoặc kéo ảnh vào trang" hidden>Mở thư mục ảnh mẫu</button>
+            <button id="affiliate-source" class="btn primary" type="button" title="Đọc tiêu đề tiếng Trung và video giới thiệu mà trang đang hiện; bạn chọn lại trước khi lưu" hidden>Lấy từ khóa &amp; video từ trang</button>
           </div>
         </div>
         <p id="affiliate-state" class="discover-state douyin-state affiliate-state" role="status" aria-live="polite"></p>
@@ -2171,6 +2175,29 @@
           <div class="product-actions affiliate-review-actions">
             <button id="affiliate-review-back" class="btn" type="button">Quay lại trang</button>
             <button id="affiliate-review-save" class="btn primary" type="submit">Lưu vào dự án</button>
+          </div>
+        </form>
+        <form id="affiliate-source-review" class="affiliate-review" hidden novalidate>
+          <p id="affiliate-source-target" class="hint"></p>
+          <p id="affiliate-source-note" class="hint affiliate-missing"></p>
+          <div class="affiliate-photos-head">
+            <h3>Từ khóa tiếng Trung</h3>
+            <span class="hint">Lưu vào dự án (tối đa 10) để tìm clip sạch trên Khám phá.</span>
+          </div>
+          <ul id="affiliate-keywords" class="affiliate-keywords" aria-label="Tiêu đề tiếng Trung trên trang"></ul>
+          <div class="affiliate-search">
+            <label>Hậu tố tìm clip sạch<select id="affiliate-suffix"></select></label>
+            <span id="affiliate-search-preview" class="hint affiliate-search-preview"></span>
+          </div>
+          <div class="affiliate-photos-head">
+            <h3>Video giới thiệu trên trang</h3>
+            <span id="affiliate-videos-room" class="hint"></span>
+          </div>
+          <ul id="affiliate-videos" class="affiliate-videos" aria-label="Video giới thiệu trên trang"></ul>
+          <div class="product-actions affiliate-review-actions">
+            <button id="affiliate-source-back" class="btn" type="button">Quay lại trang</button>
+            <button id="affiliate-source-search" class="btn" type="button" title="Đóng cửa sổ này và tìm từ khóa đầu tiên được chọn trên Khám phá, kèm hậu tố">Tìm trên Khám phá</button>
+            <button id="affiliate-source-save" class="btn primary" type="submit">Lưu vào dự án</button>
           </div>
         </form>
       </div>

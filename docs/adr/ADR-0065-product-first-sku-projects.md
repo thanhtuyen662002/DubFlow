@@ -316,7 +316,7 @@ fits is covered instead, and the video's status says how many.
 **Entry.** "Nguồn sản phẩm…" in the Bán hàng page's "Dự án sản phẩm" card opens a dialog with four tabs: Shopee
 (`https://shopee.vn/`), Shopee Affiliate (`https://affiliate.shopee.vn/`), TikTok Shop (`https://www.tiktok.com/shop`)
 and TikTok Creator Center (`https://affiliate.tiktok.com/`), plus "Quay lại", "Tải lại",
-"Dán link Affiliate từ Clipboard" and "Lưu sản phẩm vào dự án".
+"Dán link Affiliate từ Clipboard" and "Lưu sản phẩm vào dự án". #1112 adds the 1688 and Taobao tabs (below).
 
 **The page.** A child webview of its own (`affiliate`, or the frameless window `affiliate-window` where child webviews
 cannot be made) over the dialog's box, sharing the app's browser profile so a login is kept. No initialization script
@@ -384,3 +384,72 @@ review the link fills the review's field. Otherwise it goes straight to the page
 
 The reply is `{dir, project, added, failed: [{url, error}]}`. A photo that fails is named and the others are kept. The
 reference set changing sends the checks back to UNCHECKED, as #1109 does.
+
+### #1112 — Tìm nguồn gốc bằng ảnh (1688 / Taobao) and "Gắn vào SKU đang mở"
+
+**Tabs.** Nguồn sản phẩm gains two tabs after the four of #1111: 1688 (`https://www.1688.com/`) and Taobao
+(`https://www.taobao.com/`). On these two, "Dán link Affiliate từ Clipboard" and "Lưu sản phẩm vào dự án" give way to
+"Mở thư mục ảnh mẫu" and "Lấy từ khóa & video từ trang". "Tìm nguồn gốc bằng ảnh", next to "Thêm ảnh mẫu…" on the
+Bán hàng page, opens the dialog on 1688 together with the project's photos.
+
+**Search by image is the user's.** DubFlow never puts a file into the page (no file-input filling, no DevTools). The
+user presses the page's own camera button and picks a photo. "Mở thư mục ảnh mẫu" (`product_reference_folder(dir)`)
+opens `<project>\reference\` in Explorer for that: the project folder is checked (`project_dir`) and `reference\` is
+made when missing and refused when it is a junction or symlink. The affiliate page also accepts files dragged from
+Explorer: its webview is built with `disable_drag_drop_handler()` (`Embed::drops`), so the drop reaches the page instead
+of the app. The Douyin, Khám phá and Bilibili pages keep the app's handler.
+
+**Reading** (`affiliate_source_read`). Only on press, and only when the page's address is https on `SOURCE_HOSTS`
+(1688, Taobao, Tmall; no port, user or password); `*.1688.com` is `1688`, the others `taobao`. A fixed read-only script
+(`affiliate.rs::SOURCE_SCRIPT`) collects:
+
+- titles with Chinese characters: the shown `h1`, shown `[class*=title]` / `[title]` elements in the top three
+  screens, `og:title` and the document title (store suffixes such as "-淘宝网" removed), at most 30;
+- intro video addresses: each `video`'s `currentSrc` / `src`, its `source[src]`, `og:video` and `og:video:url`, at most
+  20.
+
+It never clicks, scrolls, fetches or submits. `parse_source` checks the reply (at most 1 MB): titles lose control and
+bidi characters, are cut to 100 characters, must hold at least two CJK characters, and at most 10 distinct ones are
+kept; videos must be https on `VIDEO_HOSTS` (`*.alicdn.com`, `cloud.video.taobao.com`), at most 5; the page link is the
+canonical link or the address without `#…`, on `SOURCE_HOSTS`. The reply is `{platform, pageUrl, keywords, videos}`.
+
+**Review.** The page is hidden and a form takes its place. Each keyword has a tick and an editable field (all ticked).
+"Hậu tố tìm clip sạch" offers 空镜, 无字幕 and 4K 超清 (all three are Khám phá suffixes). The videos are listed as text
+(host and file name, never played), the first ones ticked, at most 5 and only as many as the Bán hàng page still takes
+(30 photos/clips). Three buttons:
+
+- "Quay lại trang" shows the page again.
+- "Tìm trên Khám phá" closes the dialog, opens Khám phá and searches the first ticked keyword (its first 30 characters)
+  followed by the suffix, at most 100 characters.
+- "Lưu vào dự án" saves the page first (a project is made when the page holds something worth keeping; otherwise the
+  user is told to type a name or SKU). Then `product_project_keywords(dir, keywords)` keeps the ticked keywords in
+  `source_keywords_zh` (1–10; newest first, each once, at most 10, each checked by `product.json`'s own rules), and
+  `product_footage_fetch(dir, urls, origin, pageUrl)` fetches the ticked videos.
+
+**Intro videos** (`product_footage_fetch`). `origin` must be `1688` or `taobao`; 1–5 links, each https on
+`VIDEO_HOSTS`. Steps:
+
+1. `python -m engine.dubflow.product.images --kind video` downloads them into a fresh folder under
+   `<project>\.footage-fetch\`, with the photo rules of #1111 applied to videos: no cookie jar or referrer, redirects
+   only to `VIDEO_HOSTS` (at most 3), at most 300 MB each (`Content-Length` first, then the bytes read), 120 s each,
+   630 s in all, and only MP4/MOV (an ISO `ftyp` box) or WebM (EBML) by the first bytes, so an HLS playlist or an HTML
+   page is refused.
+2. The host checks each `NN.vid` again: a plain file (not a link), at most 300 MB, the container by its first bytes. It
+   is moved to `footage\<origin>-<sha256 16 hex>.<mp4|mov|webm>`; the same video downloaded again is kept once.
+3. The fresh folder is removed. Each kept video joins `footage_items` with `origin` 1688 / taobao, `page_url` and
+   `use: true` (at most 200 items).
+
+The reply is `{dir, project, added: [paths], failed: [{url, error}]}`.
+
+**"Gắn vào SKU đang mở"** (Khám phá). Next to "Thêm vào Hàng đợi" in the result bar and next to "Tải về ngay" in the
+large player. It is enabled while a project is open on the Bán hàng page; the button names that project. The video
+downloads through Hàng đợi exactly as "Thêm vào Hàng đợi" does (a retry keeps the target). Once it has finished,
+`product_footage_import(dir, path, "discover", pageUrl)` puts it in that project's `footage\`: the file keeps its name
+(stem at most 120 characters; " (2)", " (3)"… when another file has it, reused when the same size is already there),
+through a hard link where the volume allows, else a copy, so the queue keeps its own file. It joins `footage_items` with
+origin `discover` and the Khám phá page as `page_url` (kept only when it is an https page of Douyin, Bilibili, Kuaishou,
+Xinpianchang, YouTube, SkyPixel, 1688, Taobao or Tmall; empty otherwise). The reply is `{dir, project, path}`. When that project is open, the item appears on the Bán hàng page
+without being saved again as an edit; a page that already shows 30 photos/clips refuses the import.
+
+**Match gate.** Items from `discover`, `1688` and `taobao` are external: when the project has reference photos they
+must pass "Kiểm định khớp mẫu" (or the user's own confirmation) before a render, as #1109 decided.

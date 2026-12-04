@@ -157,5 +157,63 @@ class FetchTests(unittest.TestCase):
         self.assertTrue(stdout.getvalue().isascii(), "the answer is ASCII JSON whatever the console's code page")
 
 
+MP4 = b"\x00\x00\x00\x20ftypisom" + b"\x00" * 64
+MOV = b"\x00\x00\x00\x14ftypqt  " + b"\x00" * 64
+WEBM = b"\x1a\x45\xdf\xa3" + b"\x00" * 64
+VIDEO = "https://cloud.video.taobao.com/play/u/1/p/1/e/6/t/1/123.mp4"
+
+
+class VideoTests(unittest.TestCase):
+    """1688 / Taobao intro videos (#1112): alicdn / cloud.video.taobao.com only, MP4/MOV/WebM by their bytes."""
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.out = Path(self._dir.name)
+
+    def tearDown(self) -> None:
+        self._dir.cleanup()
+
+    def test_only_the_intro_video_hosts(self) -> None:
+        for allowed in (VIDEO, "https://img.alicdn.com/video/x.mp4", "https://cloud.video.taobao.com/x.mp4"):
+            self.assertEqual(images.video_url(allowed), allowed)
+        for refused in ("https://down-vn.img.susercontent.com/file/x", "https://v16.tiktokcdn.com/x.mp4", "http://cloud.video.taobao.com/x.mp4",
+                        "https://video.taobao.com/x.mp4", "https://cloud.video.taobao.com.evil.com/x.mp4"):
+            self.assertIsNone(images.video_url(refused), refused)
+
+    def test_containers_by_their_first_bytes(self) -> None:
+        self.assertEqual([images.video_kind(head) for head in (MP4, MOV, WEBM)], ["mp4", "mov", "webm"])
+        for refused in (PNG, b"<html>", b"", b"#EXTM3U\n"):
+            self.assertIsNone(images.video_kind(refused))
+
+    def test_a_video_is_saved_and_a_page_or_playlist_is_refused(self) -> None:
+        open_url, seen = _serving(MP4, url=VIDEO)
+        self.assertEqual(images.fetch(VIDEO, self.out / "01.vid", open_url=open_url, video=True), "mp4")
+        self.assertIn("video/mp4", dict(seen[0].header_items())["Accept"])
+        for body in (b"#EXTM3U\n#EXT-X", PNG):
+            open_url, _ = _serving(body, url=VIDEO)
+            with self.assertRaisesRegex(images.ImageFetchError, "Không phải video"):
+                images.fetch(VIDEO, self.out / "02.vid", open_url=open_url, video=True)
+        open_url, _ = _serving(MP4, url=VIDEO, length=str(images.MAX_VIDEO_BYTES + 1))
+        with self.assertRaisesRegex(images.ImageFetchError, r"Video quá lớn \(tối đa 300 MB\)"):
+            images.fetch(VIDEO, self.out / "03.vid", open_url=open_url, video=True)
+        open_url, _ = _serving(MP4, url="https://down-vn.img.susercontent.com/file/x")
+        with self.assertRaisesRegex(images.ImageFetchError, "ngoài danh sách"):
+            images.fetch(VIDEO, self.out / "04.vid", open_url=open_url, video=True)
+        self.assertEqual(sorted(path.name for path in self.out.iterdir()), ["01.vid"])
+
+    def test_video_redirects_stay_on_the_video_hosts(self) -> None:
+        handler = images._AllowedRedirects(images.VIDEO_HOSTS, "Video")
+        with self.assertRaisesRegex(images.ImageFetchError, "Video chuyển hướng"):
+            handler.redirect_request(urllib.request.Request(VIDEO), None, 302, "Found", {}, "https://down-vn.img.susercontent.com/file/x")
+
+    def test_the_command_line_names_videos_vid_and_caps_them_at_five(self) -> None:
+        stdout = io.StringIO()
+        with mock.patch.object(images, "fetch", return_value="mp4"), redirect_stdout(stdout):
+            self.assertEqual(images.main(["--kind", "video", "--out", str(self.out), VIDEO, VIDEO]), 0)
+            self.assertEqual(images.main(["--kind", "video", "--out", str(self.out)] + [VIDEO] * 6), 2)
+        first = json.loads(stdout.getvalue().splitlines()[0])
+        self.assertEqual([item["file"] for item in first["items"]], ["01.vid", "02.vid"])
+
+
 if __name__ == "__main__":
     unittest.main()
