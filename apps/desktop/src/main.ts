@@ -15,7 +15,7 @@ import { createVoiceSampler } from "./features/voices/sample.ts";
 import { QueueController, type QueueJob, type SnapshotStorage } from "./features/queue/model.ts";
 import { agentJobPlan, isAgentJob, parseInboxRequests, type AgentJobPlan } from "./features/queue/inbox.ts";
 import { applyAgentEdit, parseEditRequests } from "./features/edit/agent.ts";
-import { parseMatchRequests } from "./features/product/match.ts";
+import { parseMatchRequests, parseRenderRequests } from "./features/product/match.ts";
 import {
   DEFAULTS_KEY, FIRST_RUN_DEFAULTS, LEGACY_DEFAULTS_KEY, readJobDefaults, serializeJobDefaults, type JobDefaults,
 } from "./features/queue/defaults.ts";
@@ -1412,6 +1412,12 @@ async function takeInbox(): Promise<void> {
       const report = await productStudio.agentMatch(request);
       await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
       if (report.state === "STARTED") showNotice(`Agent yêu cầu kiểm định khớp mẫu SKU. ${report.message}`);
+    }
+    // An agent's product render with Tối ưu hậu kỳ (#1115): the app adds Bán hàng's AI, whose key the agent never sees.
+    for (const request of parseRenderRequests(taken)) {
+      const report = await productStudio.agentRender(request);
+      await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
+      if (report.state === "STARTED") showNotice(`Agent đã tạo video bán hàng. ${report.message}`);
     }
   } catch {
     // An older host or a busy disk: the requests wait for the next look.

@@ -83,8 +83,22 @@ def _main(argv: list[str] | None = None) -> int:
                  scanner=scanner, ocr_identity=identity, after=after)
     if packages:
         result = {**result, "post_package": packages[0]}
+    _record_render(output, len(spec.variants), str(result.get("state") or "UNKNOWN"))
     print(json.dumps(result))
     return 0 if result["state"] == "COMPLETED" else 1
+
+
+def _record_render(output: Path, variants: int, state: str) -> None:
+    """A project's run: its final state in product.json's render history, whoever started it (the app writes the same
+    again when the process ends; a run an MCP client started has only this). Never fails the run."""
+    folder = output.parent
+    if not (folder / "product.json").is_file():
+        return
+    try:
+        from .project import record_render
+        record_render(folder, output.name, variants, state)
+    except Exception:  # noqa: BLE001 - the videos are made; the history is bookkeeping
+        pass
 
 
 def text_detector(app_root: Path, model_root: Path, ffmpeg: Path):

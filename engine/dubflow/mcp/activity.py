@@ -83,7 +83,9 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "suggest_keywords": lambda: f"Gợi ý từ khóa {arg('platform', 20)}: {arg('query', 60)}",
         # #996: Bán hàng.
         "list_vietnamese_voices": lambda: "Xem giọng đọc tiếng Việt",
-        "create_product_video": lambda: f"Tạo video bán hàng “{arg('name', 80)}” ({len(args.get('scripts') or [])} kịch bản)",
+        "create_product_video": lambda: f"Tạo video bán hàng “{arg('name', 80)}” ({len(args.get('scripts') or [])} kịch bản)"
+                                        + (f" trong dự án {_folder_name(args.get('product_project'))}" if args.get("product_project") else "")
+                                        + (" (hậu kỳ, qua app)" if args.get("mastering_level") not in (None, "off") else ""),
         "get_product_video": lambda: "Xem tiến độ video bán hàng",
         "list_product_videos": lambda: "Xem danh sách video bán hàng",
         # ADR-0065: SKU projects.
@@ -94,6 +96,7 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "update_product_project": lambda: f"Sửa dự án sản phẩm {_folder_name(args.get('project_dir'))}: "
                                           + ", ".join(sorted(args.get("changes") or {}) if isinstance(args.get("changes"), dict) else [])[:80],
         "verify_product_match": lambda: f"Kiểm định khớp mẫu dự án sản phẩm {_folder_name(args.get('project_dir'))}",
+        "export_product_post_package": lambda: f"Xuất gói đăng bài của dự án sản phẩm {_folder_name(args.get('project_dir'))}",
         # #998: lồng tiếng through the app's queue.
         "queue_dubbing_job": lambda: f"Gửi video vào Hàng đợi lồng tiếng: {Path(str(args.get('video') or '')).name[:100]}",
         "get_dubbing_job": lambda: f"Xem tiến độ lồng tiếng {arg('id', 40)}",

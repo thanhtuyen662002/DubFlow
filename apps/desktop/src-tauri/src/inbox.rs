@@ -1,5 +1,6 @@
 //! Requests an agent leaves for the app: dubbing jobs for the queue (ADR-0058, Issue #998), edits for
-//! Chỉnh sửa (ADR-0059, Issue #1002) and SKU match checks for Bán hàng (ADR-0065, Issue #1109).
+//! Chỉnh sửa (ADR-0059, Issue #1002), SKU match checks for Bán hàng (ADR-0065, Issue #1109) and product renders with
+//! Tối ưu hậu kỳ (#1115), which the app runs with the vision AI chosen in Bán hàng.
 //!
 //! DubFlow's MCP server writes `<data root>\control\inbox\<id>.json`; `take_inbox` hands them to the
 //! frontend. Every request is untrusted input: bounded in number and size, checked again here, and only
@@ -21,6 +22,10 @@ const MAX_EDIT_BYTES: u64 = 1024 * 1024;
 const MAX_REPORT_BYTES: usize = 16 * 1024;
 const QUALITIES: [&str; 3] = ["source", "1080p", "720p"];
 const REPORT_STATES: [&str; 5] = ["SAVED", "EXPORTING", "REJECTED", "FAILED", "STARTED"];
+/// What a product render request may ask (`product.rs::ProductRequest`, camelCase). Never `cpuOnly`, `visionAi`
+/// (the app's own choices), `matchConfirmed` (only the user confirms), `reuseAudioFrom` or `look`.
+const RENDER_KEYS: [&str; 18] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background", "template",
+    "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta"];
 const OPTION_KEYS: [&str; 8] = ["dub", "voice_id", "source_language", "burn_in", "blur_auto", "separate_background", "multi_voice", "translation_engine"];
 
 /// The options of a request; `None` keeps the user's own default for that option.
@@ -74,12 +79,21 @@ pub struct MatchRequest {
     pub footage_ids: Option<Vec<String>>,
 }
 
+/// An agent's product render with Tối ưu hậu kỳ (#1115): `request` is checked here for its keys only; `product_render`
+/// checks everything in it, as for the page's own request.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct RenderRequest {
+    pub id: String,
+    pub request: Value,
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Taken {
     Dubbing(InboxRequest),
     Edit(EditRequest),
     ProductMatch(MatchRequest),
+    ProductRender(RenderRequest),
 }
 
 impl Taken {
@@ -88,6 +102,7 @@ impl Taken {
             Taken::Dubbing(request) => &request.id,
             Taken::Edit(request) => &request.id,
             Taken::ProductMatch(request) => &request.id,
+            Taken::ProductRender(request) => &request.id,
         }
     }
 }
@@ -190,6 +205,7 @@ fn read_request(path: &Path, name: &str) -> Result<Taken, String> {
     match value.get("kind").and_then(Value::as_str) {
         Some("edit") => parse_edit(&value, id).map(Taken::Edit),
         Some("product_match") if size <= MAX_BYTES => parse_match(&value, id).map(Taken::ProductMatch),
+        Some("product_render") if size <= MAX_BYTES => parse_render(&value, id).map(Taken::ProductRender),
         _ if size > MAX_BYTES => Err("request is larger than 64 KiB".into()),
         _ => parse_request(&value, id).map(Taken::Dubbing),
     }
@@ -261,6 +277,30 @@ pub(crate) fn parse_match(value: &Value, file_id: &str) -> Result<MatchRequest, 
         Some(_) => return Err("footage_ids must be 1-200 f-… ids or null".into()),
     };
     Ok(MatchRequest { id: id.to_string(), project_dir: dir.to_string(), footage_ids })
+}
+
+/// A product render request: an object of [`RENDER_KEYS`] with Tối ưu hậu kỳ on (anything else is the MCP server's own
+/// render and never comes here).
+pub(crate) fn parse_render(value: &Value, file_id: &str) -> Result<RenderRequest, String> {
+    let object = value.as_object().ok_or("request must be an object")?;
+    if object.get("schema_version") != Some(&Value::from(1)) {
+        return Err("unsupported request (schema_version 1, kind product_render)".into());
+    }
+    if let Some(key) = object.keys().find(|key| !["schema_version", "kind", "id", "created_at", "request"].contains(&key.as_str())) {
+        return Err(format!("unknown field {}", key.chars().take(40).collect::<String>()));
+    }
+    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+    if !valid_id(id) || id != file_id {
+        return Err("id must be mcp-… and match the file name".into());
+    }
+    let request = object.get("request").and_then(Value::as_object).ok_or("request must be the render request object")?;
+    if let Some(key) = request.keys().find(|key| !RENDER_KEYS.contains(&key.as_str())) {
+        return Err(format!("unknown request field {}", key.chars().take(40).collect::<String>()));
+    }
+    if !request.get("mastering").and_then(Value::as_str).is_some_and(|level| ["light", "balanced", "dynamic"].contains(&level)) {
+        return Err("request.mastering must be light, balanced or dynamic".into());
+    }
+    Ok(RenderRequest { id: id.to_string(), request: Value::Object(request.clone()) })
 }
 
 fn optional_bool(options: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
@@ -523,6 +563,37 @@ mod tests {
             assert!(reason.contains(words), "{id}: {reason}");
         }
         write_report(&inbox, good, &json!({"state": "STARTED", "message": "Đang kiểm định"})).unwrap();
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn render_requests_carry_only_the_page_request_keys() {
+        let base = temp("render");
+        let inbox = base.join("inbox");
+        let request = |id: &str, body: Value| json!({"schema_version": 1, "kind": "product_render", "id": id,
+            "created_at": "2026-12-05T10:00:00Z", "request": body});
+        let good = "mcp-20261205-100000-aaaaaaaa";
+        let body = json!({"name": "Nồi", "voiceId": "vi-a", "variants": ["Mua ngay."], "visuals": [], "template": "ban-tin",
+            "mastering": "balanced", "cta": {"text": "Link mua ở bình luận", "position": "bottom"}});
+        fs::write(inbox.join(format!("{good}.json")), request(good, body.clone()).to_string()).unwrap();
+        let cases = [
+            ("mcp-20261205-100000-00000001", request("mcp-20261205-100000-00000001", { let mut v = body.clone(); v["matchConfirmed"] = json!(true); v }), "matchConfirmed"),
+            ("mcp-20261205-100000-00000002", request("mcp-20261205-100000-00000002", { let mut v = body.clone(); v["visionAi"] = json!({"provider": "x"}); v }), "visionAi"),
+            ("mcp-20261205-100000-00000003", request("mcp-20261205-100000-00000003", { let mut v = body.clone(); v["mastering"] = json!("off"); v }), "mastering"),
+            ("mcp-20261205-100000-00000004", request("mcp-20261205-100000-00000004", json!("x")), "render request object"),
+        ];
+        for (id, value, _) in &cases {
+            fs::write(inbox.join(format!("{id}.json")), value.to_string()).unwrap();
+        }
+        let taken = take_from(&inbox);
+        let [Taken::ProductRender(found)] = taken.as_slice() else { panic!("one render request: {taken:?}") };
+        assert_eq!((found.id.as_str(), &found.request), (good, &body));
+        assert_eq!(serde_json::to_value(&taken[0]).unwrap()["kind"], "product_render");
+        for (id, _, words) in &cases {
+            let reason = fs::read_to_string(inbox.join("rejected").join(format!("{id}.json.reason.txt"))).unwrap();
+            assert!(reason.contains(words), "{id}: {reason}");
+        }
+        write_report(&inbox, good, &json!({"state": "STARTED", "message": "Đang tạo", "run": "D:\x\run-0123456789ab"})).unwrap();
         let _ = fs::remove_dir_all(base);
     }
 

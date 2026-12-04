@@ -12,7 +12,7 @@ import {
 } from "./project.ts";
 import {
   badge, badgeTitle, blockedBy, CONFIRM_RENDER, CONFIRM_USE, matchesOf, parseMatchStatus, progressText, referencePath, referencesOf,
-  type FootageMatch, type MatchRequest,
+  type FootageMatch, type MatchRequest, type RenderRequest,
 } from "./match.ts";
 import type { PreviewState } from "./preview.ts";
 import {
@@ -100,6 +100,8 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   importFootage(dir: string, path: string, pageUrl: string): Promise<string>;
   /** An agent's match check request (MCP verify_product_match, through the inbox): started with this page's AI. */
   agentMatch(request: MatchRequest): Promise<{ state: "STARTED" | "REJECTED" | "FAILED"; message: string }>;
+  /** An agent's render with Tối ưu hậu kỳ (MCP create_product_video, through the inbox): run with this page's vision AI. */
+  agentRender(request: RenderRequest): Promise<{ state: "STARTED" | "REJECTED" | "FAILED"; message: string; run?: string }>;
 } {
   let media: MediaItem[] = [];
   let scripts: Script[] = [];
@@ -1795,6 +1797,17 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       try {
         await startCheck(request.projectDir, request.footageIds, request.id);
         return { state: "STARTED", message: `DubFlow đang kiểm định khớp mẫu bằng ${PROVIDERS[provider].name}.` };
+      } catch (error) {
+        return { state: "REJECTED", message: String(error).slice(0, 300) };
+      }
+    },
+    agentRender: async (request) => {
+      const provider = apiKey.provider();
+      try {
+        // the host checks it all, as for the page's own request (the SKU match gate included: only the user confirms)
+        const run = await invoke<string>("product_render", { request: { ...request.request, cpuOnly: settings.cpuOnly(), visionAi: { provider } } });
+        void loadRuns();
+        return { state: "STARTED", message: `DubFlow đang tạo video bán hàng có tối ưu hậu kỳ (AI xem cảnh: ${PROVIDERS[provider].name}).`, run };
       } catch (error) {
         return { state: "REJECTED", message: String(error).slice(0, 300) };
       }

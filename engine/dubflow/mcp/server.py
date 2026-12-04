@@ -26,7 +26,7 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "-> create_product_video with the product's photos/clips -> get_product_video until COMPLETED. A product the user keeps "
                 "between sessions is a SKU project (list_product_projects, create_product_project, get_product_project, then "
                 "update_product_project with its revision as base_revision; verify_product_match has the app check its footage against "
-                "the reference photos). "
+                "the reference photos; create_product_video with product_project renders into it, and export_product_post_package gives a finished run's titles, descriptions, hashtags and pinned comment for TikTok, Facebook Reels and YouTube Shorts). "
                 "Dubbing (lồng tiếng) a video into Vietnamese: download_video if it is a link -> queue_dubbing_job (the DubFlow app "
                 "must be open; it runs the job in its queue) -> get_dubbing_job until COMPLETED. "
                 "From a dubbed video (list_dubbed_videos, get_dubbed_video for its subtitles): make_shorts, make_landscape_16x9 "
@@ -526,8 +526,11 @@ class Server:
         if name == "create_product_video":
             return _text(studio.create_product_video(self._with_results_base(args), install,
                                                      record_run=studio.record_run(install.model_root.parent),
-                                                     base_default=intake.default_base()))
+                                                     base_default=intake.default_base(), allowed=self.allowed_roots(),
+                                                     data_root=install.model_root.parent))
         if name == "get_product_video":
+            if args.get("request") is not None:
+                return _text(studio.product_render_request(install.model_root.parent, args["request"]))
             return _text(studio.product_video(args.get("run")))
         if name == "list_product_videos":
             roots = [mcp_tools.output_root(args["root"])] if args.get("root") else self.allowed_roots()
