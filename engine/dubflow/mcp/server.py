@@ -28,7 +28,9 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "update_product_project with its revision as base_revision; verify_product_match has the app check its footage against "
                 "the reference photos; create_product_video with product_project renders into it, and export_product_post_package "
                 "gives a finished run's titles, descriptions, hashtags and pinned comment for TikTok, Facebook Reels and YouTube "
-                "Shorts). "
+                "Shorts). Products to choose from: list_affiliate_candidates reads Kho ứng viên, which the user fills in the app with "
+                "\"Quét danh sách trên trang\" (filter by commission, price, keyword; page with offset); mark_affiliate_candidate "
+                "records shortlisted / rejected / project_created with a note. "
                 "Dubbing (lồng tiếng) a video into Vietnamese: download_video if it is a link -> queue_dubbing_job (the DubFlow app "
                 "must be open; it runs the job in its queue) -> get_dubbing_job until COMPLETED. "
                 "From a dubbed video (list_dubbed_videos, get_dubbed_video for its subtitles): make_shorts, make_landscape_16x9 "
@@ -537,6 +539,8 @@ class Server:
         if name == "list_product_videos":
             roots = [mcp_tools.output_root(args["root"])] if args.get("root") else self.allowed_roots()
             return _text(studio.list_product_videos(roots))
+        if name in studio.CANDIDATE_TOOLS:
+            return _text(studio.affiliate_candidates(name, args, data_root=install.model_root.parent, allowed=self.allowed_roots()))
         if name in studio.PROJECT_TOOLS:
             roots = [mcp_tools.output_root(args["root"])] if args.get("root") else self.allowed_roots()
             for root in roots:  # a project listed from a given root can be opened next

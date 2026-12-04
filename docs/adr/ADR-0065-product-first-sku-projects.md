@@ -657,3 +657,175 @@ Without the app, `clean_footage_mode: cover` uses DubFlow's default cover style 
 - four project tools (#1108);
 - `verify_product_match` (#1109);
 - `export_product_post_package`.
+
+### #1133 — Quét danh sách trên trang and Kho ứng viên
+
+**Entry.** Two buttons follow "Lưu sản phẩm vào dự án" on the Shopee, Shopee Affiliate, TikTok Shop and TikTok Creator
+Center tabs:
+
+- "Quét danh sách trên trang" reads every product card the open page shows into Kho ứng viên.
+- "Kho ứng viên" hides the page and shows the store in its place.
+
+The user searches, filters and scrolls the page themselves. DubFlow never does.
+
+**Anti-ban rules, unchanged.**
+
+- No initialization script, no hidden window, no Shopee/TikTok API call, no automatic click, scroll or request.
+- `affiliate.rs::LIST_SCRIPT` is a fixed read-only script. It runs only from `affiliate_list_scan`, the button's
+  command, and only when the page's address passes `readable()`: https, no port, user or password, on the Shopee or
+  TikTok allowlist. The address is checked again before every run.
+- The script contains none of `.click(`, `scrollBy`, `scrollTo`, `fetch(`, `XMLHttpRequest`, `sendBeacon`,
+  `.submit(`, `dispatchEvent`, `setInputFiles`, `scrollIntoView`, `WebSocket`, `localStorage`, `document.cookie`,
+  `.focus(`, `window.open`. Both `affiliate.test.mjs` and the Rust test check this.
+
+**What the script reads.**
+
+- **Links.** Every shown `a[href]` whose https link is a product page with an id:
+  - Shopee: `…-i.<shop>.<item>`, `/product/<shop>/<item>`, or Shopee Affiliate's `/offer/product_offer/<item>`;
+  - TikTok: a `/product/` or `/pdp/` path ending in a ≥ 6-digit id, or `product_id=` in the query.
+- **The card.** For each product, the largest element up to 8 levels above its first link that holds no other
+  product.
+- **What it returns per card:**
+  - the link;
+  - a title from the link's `title` / `aria-label` or an `img alt` (at least 8 characters with a space);
+  - the card's text lines (at most 24, 160 characters each);
+  - its first https photo (`img`, else a `background-image`);
+  - a shop-name element's text.
+
+**Batches, so no card is dropped silently.**
+
+- Each run reads cards `START..START+BATCH` and the page's total. The command runs again until every card is read.
+- `BATCH` starts at 150 (`LIST_BATCH`). An answer over 8 MB (`MAX_LIST_BYTES`) is read again with half the batch,
+  down to 10.
+- A scan stops after 2000 runs (`MAX_LIST_RUNS`, 300 000 cards at full runs). Past that it keeps what it read, and
+  `remaining` says how many cards are left.
+- Cards whose link is not a product page of the allowlists are counted in `dropped`, not kept.
+
+**Checking a card** (`affiliate_candidates.rs::read_card`, untrusted input).
+
+- `product_url`: the link via `candidate_link`:
+  - https on the Shopee / TikTok allowlist, host lower-cased;
+  - query and fragment removed;
+  - a TikTok link with its id only in the query keeps `?product_id=<id>` alone.
+- `key`: `shopee:<item id>` (the three Shopee link forms of one item share it) or `tiktok_shop:<product id>`.
+- `image_url`: only on `MEDIA_HOSTS` (the image CDN allowlist).
+- Text: every line loses control and direction (bidi) characters, and white space is collapsed. Limits:
+
+  | Field | Characters |
+  | --- | --- |
+  | title | 300 |
+  | price | 60 |
+  | rate | 40 |
+  | amount | 60 |
+  | sold | 60 |
+  | rating | 20 |
+  | shop | 120 |
+  | line | 200, at most 40 lines |
+
+  The app shows every value with `textContent` or input values, never HTML.
+- Facts picked from the lines. A `₫` shown alone is joined to its number first.
+
+  | Field | Rule |
+  | --- | --- |
+  | `commission_rate_text` / `commission_rate_pct` | The largest percentage, at most 100, in the value of a "Hoa hồng" / "Commission" label: on the label's line, or the next line when the label stands alone. "5% - 10%" keeps the range. |
+  | `commission_amount_text` | The first money in the value of a commission or "Kiếm" / "Earn" label. "Tìm kiếm" is not "Kiếm". |
+  | `price_text` / `price_vnd` | The first money on a line that is not a label's value, or before a label. Money is a number with `₫` before it, or `₫`, `đ`, `vnđ`, `vnd` or `đồng` after it. `.`/`,` group thousands by three, and a last group of one or two digits is the decimal part. `k`, `tr` and `triệu` multiply. A following range ("₫129.000 - ₫159.000") stays in the text; the value is its first number. A value above 10¹² đồng leaves `price_vnd` empty. |
+  | `sold_text` | The part with "đã bán", "lượt bán" or "sold". |
+  | `rating_text` | A rating 1.0–5.0 with one decimal ("4.9", "★4,8 (1.2K)", "4.9/5"), written with a dot. |
+  | `title` | The link's title when it has at least 8 characters and a space, else the longest line with letters that is no price, sold count or rating. |
+
+- Also stored:
+  - `source_page_url`: the scanned page's address, with only its `keyword=` / `q=` query kept;
+  - `scanned_at` / `first_seen_at`, in ms.
+
+**The store.**
+
+- **Location.** `<data root>\control\affiliate-candidates\candidates.jsonl`, one compact JSON object per line. The
+  fields, in order:
+  - `key`, `platform`, `title`;
+  - `price_text`, `price_vnd`;
+  - `commission_rate_text`, `commission_rate_pct`, `commission_amount_text`;
+  - `sold_text`, `rating_text`, `shop_name`;
+  - `product_url`, `image_url`, `source_page_url`;
+  - `scanned_at`, `first_seen_at`;
+  - `status`, `note_vi`, `project_dir`, `status_updated_at`, `status_by`.
+- **No ceiling.** A scan appends the new products as `new`. Known keys are updated:
+  - non-empty new values win;
+  - price and commission rate are replaced as pairs;
+  - a value the new reading lacks never erases a known one;
+  - status, note and project folder stay.
+
+  The status line reads "Đã quét thêm +X sản phẩm mới (cập nhật Y) · Tổng Z sản phẩm trong kho".
+- **Writes.**
+  - One writer at a time, under the exclusive lock file `.candidates.lock`. Created with `create_new`; a lock older
+    than 10 s is stale; 250 tries 20 ms apart. The app and MCP both take it.
+  - The whole file goes to a fresh `candidates.jsonl.partial`, created new after any old one is removed. It is
+    synced, then moved over the old file.
+- **Links.**
+  - `control` and the folder must be plain folders, and the file a plain file. A symlink or junction is refused.
+  - Reading checks every line again (`normalize`). A line that is not a product of the allowlists, longer than 64 KB,
+    or not JSON is skipped and counted.
+- **Never stored:** cookies, keys or tokens. A line's other fields (a pasted `cookie`, `api_key`, …) are dropped.
+- **Parity.**
+  - Rust `affiliate_candidates.rs` and Python `engine/dubflow/product/candidates.py` normalise, filter, sort and page
+    alike.
+  - The shared fixtures `tests/product/fixtures/candidates_in.jsonl`, `candidates_out.jsonl` and
+    `candidates_queries.json` fail either side when they differ.
+
+**The panel.**
+
+- **Count line.** "N sản phẩm · đang hiện M", or "F/N sản phẩm khớp bộ lọc".
+- **Filters:**
+  - Nền tảng: Tất cả / Shopee / TikTok Shop;
+  - Trạng thái: Tất cả / Mới / Đã chọn / Loại / Đã tạo dự án;
+  - Hoa hồng từ (%);
+  - Từ khóa: title, shop or note;
+  - Sắp xếp: Mới quét trước / Hoa hồng cao trước / Giá cao trước.
+- **Paging.** Pages of 50, with "Xem thêm".
+- **Each row:**
+  - the photo (no referrer, lazy), the title and one line of facts;
+  - a status select (`affiliate_candidates_mark`, `status_by: "app"`);
+  - "Mở trang sản phẩm": `affiliate_view_go` checks the link with `candidate_link` and moves the page there;
+  - "Sao chép link".
+- **"Xóa toàn bộ kho ứng viên".** Only that button in the app clears the store (`affiliate_candidates_clear`), after a
+  confirmation. MCP has no tool that removes products.
+
+**MCP: 75 tools.** Two tools are added. Their data root is `install.model_root.parent`, the app's data root.
+
+- `list_affiliate_candidates` (read only).
+  - **Filters:**
+    - `platform` (all | shopee | tiktok_shop);
+    - `status` (all | new | shortlisted | rejected | project_created);
+    - `min_commission_pct` (0–100; known rates only);
+    - `min_price_vnd` and `max_price_vnd` (known prices only);
+    - `keyword` (≤ 100; title, shop or note).
+  - **Order and page:**
+    - `sort_by`: commission_desc | price_desc | scanned_desc. The default is scanned_desc. An unknown value sorts
+      last. Ties go to the newest scan, then by key.
+    - `offset` (default 0) and `limit` (default 50, 1–200).
+  - **Returns:** `total_count`, `filtered_count`, `offset`, `limit`, `has_more`, `items[]` and `skipped`, plus a
+    `next` hint when the store is empty.
+  - **Unknown values.** Unlike the app's lenient query, an unknown value is refused, as is
+    `min_price_vnd > max_price_vnd`.
+- `mark_affiliate_candidate`. It writes a judgement and never deletes or adds a product.
+  - **Arguments:**
+    - `keys`: 1–200 keys;
+    - `status`;
+    - `note_vi`: optional, ≤ 500; `""` clears it;
+    - `project_dir`: optional; `""` clears it. A folder must be a SKU project folder in an allowed DubFlow Output
+      folder, checked like the project tools.
+  - **Refusals.** An empty store, or no matching key, is refused.
+  - **Returns:** `{updated, missing, items}`, with `status_by: "mcp"`.
+- **Activity labels.**
+  - "Xem kho ứng viên sản phẩm", with " (từ khóa “…”)";
+  - "Đánh dấu N ứng viên là “Mới / Đã chọn / Loại / Đã tạo dự án”".
+
+**Not verified on live pages.** Shopee and TikTok change their markup often, and the cards cannot be fetched in CI. The
+card reading is tested on synthetic cards shaped like the four sites' lists:
+
+- the Shopee search grid;
+- Shopee Affiliate's offer list with commission;
+- TikTok Shop and TikTok Creator Center product cards.
+
+The live sites were not checked. A page whose cards keep the price or commission outside the link's card leaves those
+fields empty. They are never guessed.

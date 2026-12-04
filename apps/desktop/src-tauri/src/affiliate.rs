@@ -13,6 +13,12 @@
 //! - **Clipboard.** "Dán link Affiliate từ Clipboard" reads the clipboard's text ([`affiliate_clipboard_link`]) and keeps
 //!   the first https link on the Shopee / TikTok Shop allowlist ([`clipboard_link`]); nothing else of the clipboard
 //!   leaves this module.
+//! - **Quét danh sách trên trang** (#1133). Only when the user presses it, and only on an https page of the Shopee or
+//!   TikTok allowlist (checked before every run): [`LIST_SCRIPT`], a fixed read-only script, reads the product cards
+//!   the page shows (link, text, photo, shop) in runs of [`LIST_BATCH`] until every card is read, so a page of any
+//!   length loses none. `affiliate_candidates` checks each card and adds it to Kho ứng viên (no ceiling); a card whose
+//!   link is not a product page of the allowlists is counted, not kept. "Mở trang sản phẩm" there moves this page to a
+//!   product of the store ([`affiliate_view_go`]).
 //! - **Photos.** The photos the user keeps are downloaded by `product_match::product_reference_fetch`.
 //! - **1688 / Taobao** (#1112). Two more tabs open those sites for a search by photo: the user presses the page's own
 //!   camera button and picks a reference photo (the project's `reference\` folder opens beside it), or drags one from
@@ -25,6 +31,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::product_footage::VIDEO_HOSTS;
 use crate::product_project::{allowed_url, host_allowed, MEDIA_HOSTS, SHOPEE_HOSTS, SOURCE_HOSTS, TIKTOK_HOSTS};
+use crate::affiliate_candidates;
 use crate::{fail, open_embedded, Embed, EmbeddedView, ViewBounds};
 
 pub const VIEW: &str = "affiliate";
@@ -303,6 +310,105 @@ pub const READ_SCRIPT: &str = r##"(() => {
   return JSON.stringify(result);
 })()"##;
 
+/// Reads the product cards a list page shows (a search, a category, Shopee Affiliate's or TikTok's offer list), run
+/// only when the user presses "Quét danh sách trên trang". Read only: no click, scroll, network request or form; the
+/// page shows what the user scrolled to, and that is what is read. A card is the largest element (up to 8 levels
+/// above a product link) that holds one product only; it gives its link, text lines, first photo and shop name. The
+/// host replaces `__START__` and `__BATCH__` to read the cards `START..START+BATCH` of the page's `total`, so a page
+/// with any number of cards is read in several runs. Everything returned is checked by
+/// `affiliate_candidates::parse_batch`.
+pub const LIST_SCRIPT: &str = r##"(() => {
+  const START = __START__, BATCH = __BATCH__;
+  const flat = (value, limit) => String(value == null ? "" : value).replace(/\s+/g, " ").trim().slice(0, limit);
+  const abs = (value) => { try { return new URL(String(value || ""), location.href).href; } catch (e) { return ""; } };
+  const keyOf = (href) => {
+    let url = null;
+    try { url = new URL(href); } catch (e) { return ""; }
+    if (url.protocol !== "https:") return "";
+    const host = url.hostname.toLowerCase(), path = url.pathname;
+    if (/(^|\.)shopee\.vn$|^shopee\.com\.vn$/.test(host)) {
+      const found = /-i\.\d+\.(\d+)/.exec(path) || /^\/product\/\d+\/(\d+)/.exec(path) || /^\/offer\/product_offer\/(\d+)/.exec(path);
+      return found ? "shopee:" + found[1] : "";
+    }
+    if (/(^|\.)tiktok\.com$/.test(host)) {
+      const found = /\/(?:product|pdp)\/(?:[^?#]*\/)?(\d{6,})/.exec(path) || /^(\d{6,})$/.exec(url.searchParams.get("product_id") || "");
+      return found ? "tiktok_shop:" + found[1] : "";
+    }
+    return "";
+  };
+  const shown = (el) => {
+    if (!el.getClientRects().length) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== "hidden" && style.display !== "none";
+  };
+  const result = { url: location.href, total: 0, start: START, cards: [] };
+  try {
+    const anchors = [];
+    for (const a of document.querySelectorAll("a[href]")) {
+      const href = abs(a.getAttribute("href"));
+      const key = keyOf(href);
+      if (key && shown(a)) anchors.push({ a, href, key });
+    }
+    // Each element up to 8 levels above a product link learns which products it holds.
+    const holds = new Map();
+    for (const { a, key } of anchors) {
+      let el = a;
+      for (let depth = 0; el && el !== document.body && depth < 9; depth++, el = el.parentElement) {
+        let keys = holds.get(el);
+        if (!keys) holds.set(el, keys = new Set());
+        keys.add(key);
+      }
+    }
+    const groups = new Map();
+    for (const { a, href, key } of anchors) {
+      if (groups.has(key)) continue;
+      let card = a;
+      for (let el = a.parentElement, depth = 1; el && el !== document.body && depth < 9; depth++, el = el.parentElement) {
+        const keys = holds.get(el);
+        if (!keys || keys.size > 1) break;
+        card = el;
+      }
+      groups.set(key, { a, href, card });
+    }
+    const cards = Array.from(groups.values());
+    result.total = cards.length;
+    for (const { a, href, card } of cards.slice(START, START + BATCH)) {
+      const lines = String(card.innerText || card.textContent || "").split("\n").map((line) => flat(line, 160)).filter(Boolean).slice(0, 24);
+      let title = "";
+      const alts = Array.from(card.querySelectorAll("img[alt]")).map((img) => img.getAttribute("alt"));
+      for (const value of [a.getAttribute("title"), a.getAttribute("aria-label"), ...alts]) {
+        const named = flat(value, 300);
+        if (named.length >= 8 && named.includes(" ")) { title = named; break; }
+      }
+      let image = "";
+      for (const img of card.querySelectorAll("img")) {
+        const src = abs(img.currentSrc || img.src || img.getAttribute("data-src"));
+        if (src.startsWith("https://")) { image = src; break; }
+      }
+      if (!image) {
+        for (const el of [card, ...card.querySelectorAll("[style*='background-image']")]) {
+          const found = /url\(["']?([^"')]+)["']?\)/.exec((el.style && el.style.backgroundImage) || "");
+          if (found && abs(found[1]).startsWith("https://")) { image = abs(found[1]); break; }
+        }
+      }
+      const named = card.querySelector("[class*='shop-name' i], [class*='shopname' i], [class*='seller-name' i], [class*='store-name' i], [data-e2e*='shop-name' i]");
+      result.cards.push({ href, title, lines, image, shop: flat(named && (named.innerText || named.textContent), 200) });
+    }
+  } catch (error) {
+    return JSON.stringify({ error: String(error).slice(0, 200) });
+  }
+  return JSON.stringify(result);
+})()"##;
+
+/// The cards one run of [`LIST_SCRIPT`] reads at most; a page with more is read in several runs.
+const LIST_BATCH: usize = 150;
+const MIN_LIST_BATCH: usize = 10;
+/// A run's answer is at most this large; a larger one is read again in smaller runs.
+const MAX_LIST_BYTES: usize = 8 * 1024 * 1024;
+/// Runs of one scan at most (300 000 cards at full runs): past it the scan keeps what it read and says how many cards
+/// are left.
+const MAX_LIST_RUNS: usize = 2000;
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct RawRead {
@@ -335,13 +441,13 @@ pub struct ProductRead {
 }
 
 /// Characters that change the direction text is shown in (they can make a link or name read as something else).
-fn direction_mark(ch: char) -> bool {
+pub(crate) fn direction_mark(ch: char) -> bool {
     matches!(ch, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 /// Text without control or direction characters (line breaks and tabs kept when `lines`, else one line), at most
 /// `limit` characters.
-fn text(value: &str, limit: usize, lines: bool) -> String {
+pub(crate) fn text(value: &str, limit: usize, lines: bool) -> String {
     let value = value.replace("\r\n", "\n");
     let kept: String = value.chars().filter(|ch| !direction_mark(*ch) && (!ch.is_control() || (lines && (*ch == '\n' || *ch == '\t')))).collect();
     let kept = if lines { kept } else { kept.split_whitespace().collect::<Vec<_>>().join(" ") };
@@ -551,6 +657,84 @@ pub async fn affiliate_source_read(app: tauri::AppHandle) -> Result<SourceRead, 
     parse_source(platform, &result)
 }
 
+/// Runs a fixed read-only script on the page and waits for its answer.
+async fn run_script(view: &EmbeddedView, script: &str, seconds: u64) -> Result<String, String> {
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    view.webview().eval_with_callback(script, move |result| { let _ = sender.send(result); })
+        .map_err(|error| fail(error.to_string()))?;
+    tauri::async_runtime::spawn_blocking(move || receiver.recv_timeout(std::time::Duration::from_secs(seconds)))
+        .await.map_err(|error| fail(error.to_string()))?
+        .map_err(|_| fail("Trang không phản hồi; hãy đợi trang tải xong rồi thử lại"))
+}
+
+/// What "Quét danh sách trên trang" did.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ListScan {
+    /// Product cards the page shows.
+    pub page_total: usize,
+    /// Products added to the store.
+    pub added: usize,
+    /// Products of the store read again (their price and commission refreshed).
+    pub updated: usize,
+    /// Products in the store now.
+    pub total: usize,
+    /// Cards whose link is not a product page of the allowlists (not kept).
+    pub dropped: usize,
+    /// Cards not read: only when a page holds more than one scan reads (see [`MAX_LIST_RUNS`]).
+    pub remaining: usize,
+}
+
+/// "Quét danh sách trên trang": read every product card the open page shows (see [`LIST_SCRIPT`]), in runs of
+/// [`LIST_BATCH`], and add them to Kho ứng viên; only on an https page of the Shopee or TikTok allowlist, checked
+/// again before every run.
+#[tauri::command]
+pub async fn affiliate_list_scan(app: tauri::AppHandle) -> Result<ListScan, String> {
+    let view = page(&app)?;
+    let now = affiliate_candidates::now_ms();
+    let (mut cards, mut dropped, mut start, mut batch, mut page_total, mut finished) = (Vec::new(), 0, 0, LIST_BATCH, 0, false);
+    for _ in 0..MAX_LIST_RUNS {
+        let url = view.webview().url().map_err(|error| fail(error.to_string()))?;
+        if readable(&url).is_none() {
+            return Err(fail(format!(
+                "Chỉ quét được trang https của Shopee hoặc TikTok Shop; trang đang mở là {}.", url.host_str().map_or("(không rõ)", |host| host))));
+        }
+        let script = LIST_SCRIPT.replace("__START__", &start.to_string()).replace("__BATCH__", &batch.to_string());
+        let answer = run_script(&view, &script, 20).await?;
+        if answer.len() > MAX_LIST_BYTES {
+            if batch > MIN_LIST_BATCH {
+                batch = (batch / 2).max(MIN_LIST_BATCH);
+                continue;
+            }
+            return Err(fail("Mỗi thẻ sản phẩm trên trang này chứa quá nhiều chữ; hãy mở trang tìm kiếm hoặc danh sách sản phẩm rồi thử lại"));
+        }
+        let read = affiliate_candidates::parse_batch(&answer, url.as_str(), now)?;
+        page_total = read.total;
+        dropped += read.dropped;
+        cards.extend(read.cards);
+        start += read.read;
+        if read.read == 0 || start >= read.total {
+            finished = true;
+            break;
+        }
+    }
+    if page_total == 0 {
+        return Err(fail("Không thấy thẻ sản phẩm nào có link trên trang này. Hãy mở trang tìm kiếm hoặc danh sách sản phẩm (cuộn để trang tải thêm thẻ) rồi bấm quét lại."));
+    }
+    let remaining = if finished { 0 } else { page_total.saturating_sub(start) };
+    let merged = tauri::async_runtime::spawn_blocking(move || affiliate_candidates::merge_scan(cards, now))
+        .await.map_err(|error| fail(error.to_string()))??;
+    Ok(ListScan { page_total, added: merged.added, updated: merged.updated, total: merged.total, dropped, remaining })
+}
+
+/// "Mở trang sản phẩm" in Kho ứng viên: the page goes to a product of the store (a product page of the allowlists only).
+#[tauri::command]
+pub async fn affiliate_view_go(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let link = affiliate_candidates::candidate_link(&url).ok_or_else(|| fail("Link sản phẩm không hợp lệ (chỉ trang sản phẩm Shopee / TikTok Shop)"))?;
+    let target = tauri::Url::parse(&link).map_err(|error| fail(error.to_string()))?;
+    page(&app)?.webview().navigate(target).map_err(|error| fail(error.to_string()))
+}
+
 /// "Dán link Affiliate từ Clipboard": the first Shopee / TikTok Shop https link in the clipboard's text.
 #[tauri::command]
 pub fn affiliate_clipboard_link() -> Result<String, String> {
@@ -681,6 +865,19 @@ mod tests {
             videos: vec!["https://cloud.video.taobao.com/play/u/1/p/1/e/6/t/1/1.mp4".into(), "https://img.alicdn.com/v.mp4".into()],
         });
         assert!(parse_source("taobao", &serde_json::to_string("{\"error\": \"x\"}").unwrap()).is_err());
+    }
+
+    #[test]
+    fn the_list_script_reads_only_and_runs_in_batches() {
+        assert_eq!(LIST_SCRIPT.matches("__START__").count(), 1);
+        assert_eq!(LIST_SCRIPT.matches("__BATCH__").count(), 1);
+        let script = LIST_SCRIPT.replace("__START__", "150").replace("__BATCH__", "150");
+        assert!(script.contains("const START = 150, BATCH = 150;") && script.contains("cards.slice(START, START + BATCH)"));
+        for forbidden in [".click(", "scrollBy", "scrollTo", "scrollIntoView", "fetch(", "XMLHttpRequest", "sendBeacon", ".submit(", "dispatchEvent",
+                          "setInputFiles", "WebSocket", "localStorage", "document.cookie", ".focus(", "window.open", "location.assign", "location.href ="] {
+            assert!(!LIST_SCRIPT.contains(forbidden), "LIST_SCRIPT never uses {forbidden}");
+        }
+        assert!(MIN_LIST_BATCH <= LIST_BATCH && LIST_BATCH * MAX_LIST_RUNS >= 100_000);
     }
 
     #[test]
