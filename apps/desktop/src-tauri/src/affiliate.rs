@@ -157,9 +157,9 @@ pub struct SourceRead {
     pub videos: Vec<String>,
 }
 
-/// Text with at least two Chinese characters (a title, not a menu label).
+/// Text with at least three Chinese characters: a title, not a menu label such as 首页 or 店铺.
 fn chinese(value: &str) -> bool {
-    value.chars().filter(|ch| ('\u{3400}'..='\u{9FFF}').contains(ch)).count() >= 2
+    value.chars().filter(|ch| ('\u{3400}'..='\u{9FFF}').contains(ch)).count() >= 3
 }
 
 /// The reading of a 1688 / Taobao page, checked (see the module notes).

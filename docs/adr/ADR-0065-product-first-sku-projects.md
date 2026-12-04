@@ -409,7 +409,7 @@ of the app. The Douyin, Khám phá and Bilibili pages keep the app's handler.
   20.
 
 It never clicks, scrolls, fetches or submits. `parse_source` checks the reply (at most 1 MB): titles lose control and
-bidi characters, are cut to 100 characters, must hold at least two CJK characters, and at most 10 distinct ones are
+bidi characters, are cut to 100 characters, must hold at least three CJK characters (so a menu label such as 首页 is not one), and at most 10 distinct ones are
 kept; videos must be https on `VIDEO_HOSTS` (`*.alicdn.com`, `cloud.video.taobao.com`), at most 5; the page link is the
 canonical link or the address without `#…`, on `SOURCE_HOSTS`. The reply is `{platform, pageUrl, keywords, videos}`.
 

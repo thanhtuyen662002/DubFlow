@@ -310,8 +310,11 @@ mod tests {
         place(&source, &target).unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"video bytes");
         assert!(footage_target(&folder, &source).unwrap().1, "the same file (same size) is reused");
-        fs::write(&source, b"another, longer video").unwrap();
-        let (other, there) = footage_target(&folder, &source).unwrap();
+        // another download of the same name (the first one is hard-linked into footage\, so it is not rewritten)
+        let other_source = base.join("other").join("空气炸锅 开箱.mp4");
+        fs::create_dir_all(other_source.parent().unwrap()).unwrap();
+        fs::write(&other_source, b"another, longer video").unwrap();
+        let (other, there) = footage_target(&folder, &other_source).unwrap();
         assert_eq!((other.file_name().unwrap().to_string_lossy().into_owned(), there), ("空气炸锅 开箱 (2).mp4".to_owned(), false));
         assert_eq!(page_link("https://detail.1688.com/offer/1.html"), "https://detail.1688.com/offer/1.html");
         assert_eq!(page_link("https://www.douyin.com/video/7300000000000000000"), "https://www.douyin.com/video/7300000000000000000");
