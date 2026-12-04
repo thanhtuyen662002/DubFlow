@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -208,6 +209,34 @@ class PlannerTests(unittest.TestCase):
         room, _ = automix.ambience_argv(Path("ffmpeg"), layers, -16.0, timeline["duration"], self.base / "ambience.partial.wav")
         self.assertIn(f"volume={soundscape.GAINS['wind_high_altitude']:.4f},volume=-2.00dB", room[room.index("-filter_complex") + 1])
         self.assertIn(automix.AMBIENT_EQ, room[room.index("-filter_complex") + 1])
+
+    def test_every_bus_lasts_the_film_through_a_silent_first_input(self):
+        # #1131: `amix=duration=longest,apad=whole_dur=…` sometimes ended a bus at its last sound (FFmpeg 9, exit 0).
+        # Every bus now mixes after a silent input of the film's length, in the bus's own layout, and ends with it.
+        film, timeline = _film(12)
+        film["chapters"][0]["scenes"][0]["ambient_sfx_tag"] = "wind_high_altitude"
+        total = timeline["duration"]
+        planner = automix.Planner(None, film, timeline, total)
+        parts, spans = planner.music()
+        cues = planner.cues({"scenes": [{"slices": [{"kind": "map", "at": 4.0, "start": 0, "end": 3}]}]},
+                            [overlays.Event(2.0, 6.0, "Accent", "x", (0, 0), overlays.HERO_SLIDE)])
+        buses = {"music": (automix.music_argv(Path("ffmpeg"), spans, parts, planner.gaps, total, self.base / "bed.wav"), "stereo"),
+                 "ambience": (automix.ambience_argv(Path("ffmpeg"), planner.ambience(), -16.0, total, self.base / "room.wav"), "mono")}
+        for bus, name in (("transitions", "hits"), ("ui", "ui")):
+            buses[name] = (automix.cues_argv(Path("ffmpeg"), [cue for cue in cues if cue.bus == bus], total, self.base / f"{name}.wav", name),
+                           "stereo")
+        for name, (built, layout) in buses.items():
+            with self.subTest(name):
+                argv = built[0]
+                graph = argv[argv.index("-filter_complex") + 1]
+                inputs = [argv[at + 1] for at, value in enumerate(argv) if value == "-i"]
+                self.assertEqual(inputs[-1], f"anullsrc=r={automix.RATE}:cl={layout}:d={total:.3f}")
+                mix = re.search(rf"\[{len(inputs) - 1}:a\]((?:\[\w+\])+)amix=inputs=(\d+):normalize=0:duration=first,"
+                                rf"atrim=0:{re.escape(f'{total:.3f}')}", graph)
+                self.assertIsNotNone(mix, graph)
+                self.assertEqual(int(mix.group(2)), mix.group(1).count("[") + 1, "every sound and the silence")
+                self.assertNotIn("duration=longest", graph)
+                self.assertNotIn("apad", graph)
 
     def test_the_library_drives_music_ambience_hits_and_clicks(self):
         hit = {"measurement_mode": "max_momentary_lufs", "measured_level": -12.0, "true_peak_dbtp": -1.0, "duration_sec": 1.5, "r_vocal": 0.3}

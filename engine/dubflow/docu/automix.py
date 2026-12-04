@@ -537,8 +537,9 @@ def music_argv(ffmpeg: Path, spans: Sequence[MusicSpan], parts: Sequence[Segment
             index += 2
         labels.append(f"[m{number}]")
     shape = f"pow(10,(({act_expression(parts)})+({swell_expression(gaps, total)}))/20)"
-    graph.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest,apad=whole_dur={total:.3f},atrim=0:{total:.3f},"
-                 f"{MUSIC_EQ},volume='{shape}':eval=frame[bed]")
+    silence, mix = soundscape.full_length_mix(labels, index, total, "stereo")
+    argv += silence
+    graph.append(f"{mix},{MUSIC_EQ},volume='{shape}':eval=frame[bed]")
     return argv + ["-filter_complex", ";".join(graph)] + _tail("bed", output), files
 
 
@@ -564,8 +565,9 @@ def ambience_argv(ffmpeg: Path, layers: Sequence[dict[str, Any]], l_vo: float, t
             chain = f"[{index}:a]{filters},volume={soundscape.GAINS[tag]:.4f},volume={layer['target_lufs'] - soundscape.SFX_LUFS:.2f}dB"
         graph.append(f"{chain},volume='{soundscape.envelope(spans)}':eval=frame[s{index}]")
         labels.append(f"[s{index}]")
-    graph.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest,apad=whole_dur={total:.3f},atrim=0:{total:.3f},"
-                 f"pan=stereo|c0=0.7071*c0|c1=0.7071*c0,{AMBIENT_EQ}[room]")
+    silence, mix = soundscape.full_length_mix(labels, len(layers), total, "mono")
+    argv += silence
+    graph.append(f"{mix},pan=stereo|c0=0.7071*c0|c1=0.7071*c0,{AMBIENT_EQ}[room]")
     return argv + ["-filter_complex", ";".join(graph)] + _tail("room", output), files
 
 
@@ -602,7 +604,9 @@ def cues_argv(ffmpeg: Path, cues: Sequence[Cue], total: float, output: Path, lab
         labels.append(f"[c{number}]")
     if not labels:
         return None
-    graph.append(f"{''.join(labels)}amix=inputs={len(labels)}:normalize=0:duration=longest,apad=whole_dur={total:.3f},atrim=0:{total:.3f}[{label}]")
+    silence, mix = soundscape.full_length_mix(labels, index, total, "stereo")
+    argv += silence
+    graph.append(f"{mix}[{label}]")
     return argv + ["-filter_complex", ";".join(graph)] + _tail(label, output), files
 
 

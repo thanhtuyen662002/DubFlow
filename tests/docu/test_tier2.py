@@ -117,6 +117,12 @@ class SoundscapeTests(unittest.TestCase):
         self.assertIn("anoisesrc=r=48000:c=pink", " ".join(argv))
         self.assertIn("clip((t-0.000)/0.5,0,1)*clip((12.000-t)/0.5,0,1)", graph)
         self.assertIn("adelay=12000:all=1", graph)
+        # #1131: a silent mono input the film's length leads the mix and ends it; no `apad` after a "longest" mix.
+        inputs = [argv[at + 1] for at, value in enumerate(argv) if value == "-i"]
+        self.assertEqual(inputs[-1], "anullsrc=r=48000:cl=mono:d=25.000")
+        self.assertIn(f"[{len(inputs) - 1}:a][s0][s1]", graph)
+        self.assertIn(f"amix=inputs={len(inputs)}:normalize=0:duration=first,atrim=0:25.000,pan=stereo", graph)
+        self.assertNotIn("apad", graph)
         self.assertIsNone(soundscape.ambience_argv(Path("ffmpeg"), _scene_script([None] * 4), {"chapters": [], "scenes": []}, 10.0, Path("x.wav")))
 
     def test_bed_layers_and_mix(self):
