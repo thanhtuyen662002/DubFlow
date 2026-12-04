@@ -147,6 +147,24 @@ class ProjectRenderTests(Base):
         with self.assertRaises(DocuError):
             self.make(product_project=str(self.results))  # not a project
 
+    def test_the_gate_stops_unconfirmed_outside_footage_only(self):
+        # product_match.rs::blocked on Windows paths (product.json keeps only those), so it runs on every lane
+        project = sku.normalize({"name": "Nồi", "reference_images": [{"file": "reference/a.jpg", "w": 1, "h": 1}], "footage_items": [
+            {"path": "C:\\Hang\\Douyin.mp4", "origin": "discover"},
+            {"path": "C:\\Hang\\1688.mp4", "origin": "1688", "match": {"status": "MISMATCH", "override": True}},
+            {"path": "C:\\Hang\\taobao.mp4", "origin": "taobao", "match": {"status": "WARNING"}},
+            {"path": "C:\\Hang\\queue.mp4", "origin": "queue", "match": {"status": "MISMATCH"}},
+            {"path": "C:\\Hang\\mine.mp4", "origin": "local"}]})
+        # a client's match and override are host fields, so set them as the app would have
+        for item, (status, override) in zip(project["footage_items"], [("UNCHECKED", False), ("MISMATCH", True), ("WARNING", False),
+                                                                      ("MISMATCH", False), ("UNCHECKED", False)]):
+            item["match"].update(status=status, override=override)
+        visuals = ["c:\\hang\\douyin.mp4", "C:\\Hang\\1688.mp4", "C:\\Hang\\taobao.mp4", "C:\\Hang\\queue.mp4", "C:\\Hang\\mine.mp4"]
+        self.assertEqual([item["name"] for item in sku.blocked(project, visuals)], ["Douyin.mp4", "queue.mp4"])
+        self.assertEqual(sku.blocked(project, visuals[2:3]), [], "only the visuals sent count")
+        self.assertEqual(sku.blocked({**project, "reference_images": []}, visuals), [], "no reference photos, no gate")
+
+    @unittest.skipUnless(os.name == "nt", "product.json keeps Windows paths only; the gate above runs on every lane")
     def test_outside_footage_must_have_passed_the_match_check(self):
         clip = str(self.media / "b.mp4")
         folder = self.project(footage_items=[{"path": clip, "origin": "discover"}])
