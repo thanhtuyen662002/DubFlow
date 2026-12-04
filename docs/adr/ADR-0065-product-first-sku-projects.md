@@ -310,3 +310,77 @@ fits is covered instead, and the video's status says how many.
 
 **Report.** Each finished video's status gains
 `clean {mode, covered, cropped, clean, fallback, warnings?}`.
+
+### #1111 — Nguồn sản phẩm (Affiliate Hub)
+
+**Entry.** "Nguồn sản phẩm…" in the Bán hàng page's "Dự án sản phẩm" card opens a dialog with four tabs: Shopee
+(`https://shopee.vn/`), Shopee Affiliate (`https://affiliate.shopee.vn/`), TikTok Shop (`https://www.tiktok.com/shop`)
+and TikTok Creator Center (`https://affiliate.tiktok.com/`), plus "Quay lại", "Tải lại",
+"Dán link Affiliate từ Clipboard" and "Lưu sản phẩm vào dự án".
+
+**The page.** A child webview of its own (`affiliate`, or the frameless window `affiliate-window` where child webviews
+cannot be made) over the dialog's box, sharing the app's browser profile so a login is kept. No initialization script
+is added. New-window links load in the page itself. The page closes with the dialog: no hidden window stays behind.
+DubFlow makes no API call and no automatic click, scroll or request on Shopee or TikTok. "Quay lại" runs
+`history.back()` only when pressed.
+
+**Reading** (`affiliate_read`). Only on press, and only when the page's address is https on the Shopee or TikTok
+allowlist (no port, user or password). A fixed script (`affiliate.rs::READ_SCRIPT`) reads the following:
+
+- the shown `h1`;
+- the largest price text in the top two screens;
+- the block after a "Mô tả sản phẩm" / "Chi tiết sản phẩm" label;
+- the shop name (a shop-name element, or the box with "Xem Shop");
+- a commission percentage after "Hoa hồng" / "Commission";
+- the shown photos in the top two screens;
+- short affiliate links (`s.shopee.vn`, `shope.ee`, `shp.ee`, `vn.shp.ee`, `vt.tiktok.com`, `vm.tiktok.com`) shown as
+  text, in a link, or in a visible non-password input.
+
+Where the visible page does not show something plainly, the page's own schema.org `Product` (`ld+json`) and `og:` tags
+fill the gap. The script never clicks, scrolls, fetches, or reads a password field.
+
+`parse_read` treats every value as untrusted:
+
+- The reply is at most 1 MB.
+- Text loses control and direction (bidi) characters. Lengths are capped at the project's limits: name 120, price 60,
+  shop 120, commission 20, description 8000 (with line breaks).
+- The product link is the canonical link or the address without `#…`, on the Shopee/TikTok allowlist, and only when it
+  is a product page: Shopee `…-i.<shop>.<item>` or `/product/…`, TikTok `/product/…` or `/pdp/…`.
+- Photos must be on `MEDIA_HOSTS`, at most 20. Shopee `_tn` and `@resize…` thumbnails become the full photo.
+- At most 5 short affiliate links are kept.
+- `missing` names each field not found: Tên sản phẩm, Giá, Mô tả, Tên shop, Hoa hồng, Ảnh sản phẩm, Link sản phẩm,
+  Link affiliate.
+
+**Review.** The page is hidden and a form takes its place, with every field editable. A field the page did not show,
+and that is still empty, is marked. Fields the reading did not find keep the Bán hàng page's value. The first 3 photos
+are ticked, as many as the project still has room for (at most 10 reference photos).
+
+"Lưu vào dự án" does three things:
+
+1. It puts the fields on the Bán hàng page. The description joins "Mô tả sản phẩm" once, at most 12 000 characters.
+   An empty field never clears the page's value.
+2. It saves the project, creating one from the name if none is open.
+3. It calls `product_reference_fetch` for the ticked photos.
+
+Links off the allowlists are named and not saved. All text is shown with `textContent` or input values, never HTML.
+
+**Clipboard** (`affiliate_clipboard_link`). Reads the clipboard's Unicode text (Win32, at most 64 K characters) and
+keeps the first https link on the Shopee / TikTok Shop allowlist, with any trailing punctuation removed. During a
+review the link fills the review's field. Otherwise it goes straight to the page's "Link affiliate" field and is saved.
+
+**Photos** (`product_reference_fetch(dir, urls)`). Accepts 1–10 links, each https on `MEDIA_HOSTS`. Steps:
+
+1. `python -m engine.dubflow.product.images` downloads them into a fresh folder under `<project>\.reference-fetch\`:
+   - no cookie jar, no referrer;
+   - https only, through an opener without file, ftp, data or plain-http handlers;
+   - redirects only to `MEDIA_HOSTS`, at most 3;
+   - `Accept` without AVIF;
+   - at most 20 MB, checked by `Content-Length` first and then the bytes read;
+   - 20 s per photo, 240 s in all;
+   - JPEG/PNG/WebP/BMP by the first bytes.
+2. The host checks each `NN.img` again exactly like "Thêm ảnh mẫu…": a plain file, at most 20 MB, format and 1–20 000 px
+   by its bytes, kept as `reference\<sha16>.<fmt>` with `from_url`.
+3. The fresh folder is removed.
+
+The reply is `{dir, project, added, failed: [{url, error}]}`. A photo that fails is named and the others are kept. The
+reference set changing sends the checks back to UNCHECKED, as #1109 does.

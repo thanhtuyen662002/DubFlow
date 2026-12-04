@@ -211,6 +211,7 @@
                 <section id="product-project-bar" class="product-card product-project-bar" aria-labelledby="product-project-title">
                   <div class="product-card-head">
                     <h2 id="product-project-title">Dự án sản phẩm</h2>
+                    <button id="product-hub-open" class="btn" type="button" title="Mở trang Shopee / TikTok Shop trong DubFlow: tự đăng nhập, tìm sản phẩm, tạo link affiliate, rồi lưu thông tin và ảnh mẫu vào dự án">Nguồn sản phẩm…</button>
                     <button id="product-project-folder" class="btn" type="button" hidden title="Mở thư mục của dự án: product.json, ảnh mẫu, footage và các lần tạo">Mở thư mục</button>
                   </div>
                   <label class="product-project-pick">Dự án
@@ -2125,6 +2126,53 @@
         </header>
         <p id="bilibili-state" class="discover-state douyin-state" role="status"></p>
         <div id="bilibili-view" class="douyin-view"><span>Đang mở passport.bilibili.com…</span></div>
+      </div>
+    </div>
+    <div id="affiliate-dialog" class="review douyin-dialog affiliate-dialog" role="dialog" aria-modal="true" aria-labelledby="affiliate-title" hidden>
+      <div class="review-panel douyin-panel affiliate-panel">
+        <header class="review-head">
+          <div>
+            <h2 id="affiliate-title">Nguồn sản phẩm</h2>
+            <p class="subtitle">Trang thật của Shopee và TikTok Shop. Bạn tự đăng nhập, tự tìm sản phẩm và tự tạo link affiliate; DubFlow chỉ đọc những gì trang đang hiện khi bạn bấm “Lưu sản phẩm vào dự án”.</p>
+          </div>
+          <button id="affiliate-close" class="icon-btn" type="button" aria-label="Đóng">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+        </header>
+        <div class="affiliate-bar">
+          <div id="affiliate-sites" class="affiliate-sites" role="tablist" aria-label="Trang nguồn sản phẩm"></div>
+          <div class="affiliate-actions">
+            <button id="affiliate-back" class="btn" type="button">Quay lại</button>
+            <button id="affiliate-reload" class="btn" type="button">Tải lại</button>
+            <button id="affiliate-paste" class="btn" type="button" title="Đọc link https của Shopee hoặc TikTok Shop đang có trong clipboard (sau khi bấm “Lấy link” / “Sao chép link” trên trang)">Dán link Affiliate từ Clipboard</button>
+            <button id="affiliate-save" class="btn primary" type="button" title="Đọc tên, giá, mô tả, hoa hồng, ảnh và link mà trang đang hiện; bạn xem lại trước khi lưu">Lưu sản phẩm vào dự án</button>
+          </div>
+        </div>
+        <p id="affiliate-state" class="discover-state douyin-state affiliate-state" role="status" aria-live="polite"></p>
+        <div id="affiliate-view" class="douyin-view affiliate-view"><span>Đang mở trang…</span></div>
+        <form id="affiliate-review" class="affiliate-review" hidden novalidate>
+          <p id="affiliate-target" class="hint"></p>
+          <p id="affiliate-missing" class="hint affiliate-missing"></p>
+          <div class="product-form">
+            <label>Tên sản phẩm<input id="affiliate-name" type="text" maxlength="120" /></label>
+            <label>Giá<input id="affiliate-price" type="text" maxlength="60" /></label>
+            <label>Tên shop<input id="affiliate-shop" type="text" maxlength="120" /></label>
+            <label>Hoa hồng<input id="affiliate-commission" type="text" maxlength="20" placeholder="Ví dụ 12%" /></label>
+            <label class="wide">Link sản phẩm<input id="affiliate-url" type="url" maxlength="2048" autocomplete="off" spellcheck="false" /></label>
+            <label class="wide">Link affiliate<input id="affiliate-link" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://s.shopee.vn/… hoặc https://vt.tiktok.com/…" /></label>
+            <label class="wide">Mô tả (thêm vào “Mô tả sản phẩm” của trang Bán hàng)<textarea id="affiliate-description" rows="5" maxlength="12000"></textarea></label>
+            <p id="affiliate-link-state" class="hint wide product-link-state" role="status"></p>
+          </div>
+          <div class="affiliate-photos-head">
+            <h3>Ảnh mẫu SKU</h3>
+            <span id="affiliate-photos-room" class="hint"></span>
+          </div>
+          <ul id="affiliate-photos" class="affiliate-photos" aria-label="Ảnh trên trang sản phẩm"></ul>
+          <div class="product-actions affiliate-review-actions">
+            <button id="affiliate-review-back" class="btn" type="button">Quay lại trang</button>
+            <button id="affiliate-review-save" class="btn primary" type="submit">Lưu vào dự án</button>
+          </div>
+        </form>
       </div>
     </div>
     <div id="blur-dialog" class="review" role="dialog" aria-modal="true" aria-labelledby="blur-title" hidden>

@@ -1,0 +1,541 @@
+//! Nguồn sản phẩm, the Affiliate Hub (ADR-0065, #1111): the real Shopee and TikTok Shop pages inside DubFlow.
+//!
+//! - **The page.** A webview of its own over the dialog's box ([`EMBED`]). It shares the app's browser profile, so a
+//!   login made here is kept, and no script is added to it: the user logs in, searches and makes affiliate links on the
+//!   site itself. There is no hidden window, no API call, and no automatic click, scroll or request on Shopee or TikTok.
+//!   The page closes with the dialog.
+//! - **Reading.** Only when the user presses "Lưu sản phẩm vào dự án", and only on an https page of the Shopee or
+//!   TikTok allowlist ([`readable`]): [`READ_SCRIPT`], a fixed script, reads what the page shows (name, price,
+//!   description, commission when shown, photos, short affiliate links) and returns it as text. It never clicks,
+//!   scrolls, fetches or reads a password field. Everything it returns is untrusted: [`parse_read`] keeps text without
+//!   control or direction characters within the project's limits, links on the allowlists only, photos on the image
+//!   CDN allowlist only, and names each field it did not find so the user can type it.
+//! - **Clipboard.** "Dán link Affiliate từ Clipboard" reads the clipboard's text ([`affiliate_clipboard_link`]) and keeps
+//!   the first https link on the Shopee / TikTok Shop allowlist ([`clipboard_link`]); nothing else of the clipboard
+//!   leaves this module.
+//! - **Photos.** The photos the user keeps are downloaded by `product_match::product_reference_fetch`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::product_project::{allowed_url, host_allowed, MEDIA_HOSTS, SHOPEE_HOSTS, TIKTOK_HOSTS};
+use crate::{fail, open_embedded, Embed, EmbeddedView, ViewBounds};
+
+pub const VIEW: &str = "affiliate";
+/// Stands in for [`VIEW`] where child webviews cannot be created: a frameless window kept over the dialog's box.
+pub const FALLBACK_WINDOW: &str = "affiliate-window";
+const EMBED: Embed = Embed { child: VIEW, window: FALLBACK_WINDOW, title: "Nguồn sản phẩm", script: None, keep_popups: true };
+
+/// The four start pages (tabs of the dialog), by id.
+pub const SITES: [(&str, &str); 4] = [
+    ("shopee", "https://shopee.vn/"),
+    ("shopee_affiliate", "https://affiliate.shopee.vn/"),
+    ("tiktok_shop", "https://www.tiktok.com/shop"),
+    ("tiktok_creator", "https://affiliate.tiktok.com/"),
+];
+/// Short affiliate links ("Lấy link" / "Chia sẻ"): the only links the page reading offers as the affiliate link.
+pub const SHORT_LINK_HOSTS: [&str; 6] = ["s.shopee.vn", "shope.ee", "shp.ee", "vn.shp.ee", "vt.tiktok.com", "vm.tiktok.com"];
+
+const MAX_READ_BYTES: usize = 1024 * 1024;
+const MAX_CLIPBOARD_CHARS: usize = 64 * 1024;
+const MAX_PHOTOS: usize = 20;
+const MAX_LINKS: usize = 5;
+// The project's own limits (product_project.rs::normalize); the description goes into "Mô tả sản phẩm" (12 000).
+const NAME_LIMIT: usize = 120;
+const PRICE_LIMIT: usize = 60;
+const DESCRIPTION_LIMIT: usize = 8000;
+const SHOP_LIMIT: usize = 120;
+const COMMISSION_LIMIT: usize = 20;
+
+/// The start page of a tab.
+pub fn site_url(site: &str) -> Result<tauri::Url, String> {
+    let (_, url) = SITES.iter().find(|(id, _)| *id == site).ok_or_else(|| fail("Trang nguồn sản phẩm không hợp lệ"))?;
+    tauri::Url::parse(url).map_err(|error| fail(error.to_string()))
+}
+
+/// The platform of a page DubFlow may read: an https page on the Shopee or TikTok allowlist.
+pub fn readable(url: &tauri::Url) -> Option<&'static str> {
+    if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let host = url.host_str()?.to_ascii_lowercase();
+    if host_allowed(&host, &SHOPEE_HOSTS) {
+        Some("shopee")
+    } else if host_allowed(&host, &TIKTOK_HOSTS) {
+        Some("tiktok_shop")
+    } else {
+        None
+    }
+}
+
+/// Reads what the product page shows, run once per press of "Lưu sản phẩm vào dự án". Read only: no click, scroll,
+/// network request or password field. The page's own schema.org Product (its `ld+json`) and `og:` tags fill only
+/// what the visible page does not show plainly. Everything returned is checked again by [`parse_read`].
+pub const READ_SCRIPT: &str = r##"(() => {
+  const flat = (value, limit) => String(value == null ? "" : value).replace(/\s+/g, " ").trim().slice(0, limit);
+  const block = (value, limit) => String(value == null ? "" : value).replace(/\r\n?/g, "\n").split("\n")
+    .map((line) => line.replace(/[ \t\f\v ]+/g, " ").trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim().slice(0, limit);
+  const abs = (value) => { try { return new URL(String(value || ""), location.href).href; } catch (e) { return ""; } };
+  const shown = (el) => {
+    if (!el || !el.getClientRects().length) return false;
+    const box = el.getBoundingClientRect();
+    if (box.width < 2 || box.height < 2) return false;
+    const style = getComputedStyle(el);
+    return style.visibility !== "hidden" && style.display !== "none" && style.opacity !== "0";
+  };
+  const meta = (name) => flat((document.querySelector(`meta[property='${name}'], meta[name='${name}']`) || {}).content, 4000);
+  const SHORT = /^https:\/\/(s\.shopee\.vn|shope\.ee|shp\.ee|vn\.shp\.ee|vt\.tiktok\.com|vm\.tiktok\.com)\/[^\s"'<>]+$/i;
+  const result = { url: location.href, canonical: "", name: "", price: "", description: "", shop: "", commission: "", images: [], links: [] };
+  try {
+    let product = null;
+    for (const script of document.querySelectorAll("script[type='application/ld+json']")) {
+      let data = null;
+      try { data = JSON.parse(script.textContent || ""); } catch (e) { continue; }
+      const queue = [].concat(data);
+      for (let i = 0; i < queue.length && i < 50 && !product; i++) {
+        const item = queue[i];
+        if (!item || typeof item !== "object") continue;
+        if (Array.isArray(item["@graph"])) queue.push(...item["@graph"]);
+        if ([].concat(item["@type"] || []).map(String).includes("Product")) product = item;
+      }
+      if (product) break;
+    }
+    product = product || {};
+    const offer = [].concat(product.offers || [])[0] || {};
+    const canonical = document.querySelector("link[rel='canonical']");
+    result.canonical = canonical ? abs(canonical.getAttribute("href")) : "";
+
+    const heading = Array.from(document.querySelectorAll("h1")).find(shown);
+    result.name = flat(heading && heading.innerText, 300) || flat(product.name, 300)
+      || flat(meta("og:title").replace(/\s*[|\-–]\s*(Shopee Việt Nam|Shopee|TikTok Shop|TikTok)\s*$/i, ""), 300);
+
+    // The price is the largest price text near the top of the page (suggestions further down are other products).
+    const PRICE = /^(?:₫\s?\d[\d.,]*(?:\s?[-–]\s?₫?\s?\d[\d.,]*)?|\d[\d.,]*\s?(?:₫|đ|VND|vnđ)(?:\s?[-–]\s?\d[\d.,]*\s?(?:₫|đ|VND|vnđ)?)?)$/i;
+    const LABEL = /^(mô tả sản phẩm|chi tiết sản phẩm|mô tả|product description|description|product details)$/i;
+    const top = window.innerHeight * 2;
+    let size = 0;
+    const all = document.body ? document.body.getElementsByTagName("*") : [];
+    for (let i = 0; i < all.length && i < 20000; i++) {
+      const el = all[i];
+      if (el.childElementCount > 3 || el.tagName === "SCRIPT" || el.tagName === "STYLE") continue;
+      const text = flat(el.textContent, 80);
+      if (!text || text.length > 60) continue;
+      if (PRICE.test(text) && shown(el) && el.getBoundingClientRect().top + window.scrollY <= top) {
+        const fontSize = parseFloat(getComputedStyle(el).fontSize) || 0;
+        if (fontSize > size) { size = fontSize; result.price = text; }
+      } else if (!result.description && el.childElementCount === 0 && LABEL.test(text) && shown(el)) {
+        let node = el;
+        for (let depth = 0; depth < 3 && node && !result.description; depth++) {
+          const next = node.nextElementSibling;
+          if (next && shown(next)) result.description = block(next.innerText, 12000);
+          node = node.parentElement;
+        }
+      }
+    }
+    if (!result.price && offer.price !== undefined && isFinite(Number(offer.price))) {
+      const currency = flat(offer.priceCurrency, 8).toUpperCase();
+      result.price = Number(offer.price).toLocaleString("vi-VN") + (!currency || currency === "VND" ? "₫" : " " + currency);
+    }
+    result.description = result.description || block(product.description, 12000) || meta("og:description") || meta("description");
+
+    const named = Array.from(document.querySelectorAll("[class*='shop-name' i], [class*='shopname' i], [class*='seller-name' i], [class*='store-name' i], [data-e2e*='shop-name' i]")).find(shown);
+    result.shop = flat(named && named.innerText, 200);
+    if (!result.shop) {
+      // Shopee: the box with "Xem Shop" starts with the shop's name.
+      const visit = Array.from(document.querySelectorAll("a, button")).find((el) => /^(xem shop|view shop|visit shop|ghé shop)$/i.test(flat(el.textContent, 30)) && shown(el));
+      let box = visit ? visit.parentElement : null;
+      for (let depth = 0; box && depth < 5 && !result.shop; depth++, box = box.parentElement) {
+        const lines = String(box.innerText || "").split("\n").map((line) => flat(line, 200)).filter(Boolean);
+        const name = lines.find((line) => !/^(xem shop|view shop|visit shop|chat ngay|chat now|yêu thích|mall|online|đang hoạt động|theo dõi|follow)/i.test(line) && !/^\d/.test(line));
+        if (lines.length >= 3 && name) result.shop = name;
+      }
+    }
+
+    const text = String(document.body ? document.body.innerText : "").slice(0, 300000);
+    const commission = text.match(/(?:hoa\s*hồng|commission)[^\n%]{0,40}?(\d{1,2}(?:[.,]\d{1,2})?\s?%)/i);
+    result.commission = commission ? commission[1].replace(/\s/g, "") : "";
+
+    const addImage = (value) => { const url = abs(value); if (url.startsWith("https://") && !result.images.includes(url) && result.images.length < 60) result.images.push(url); };
+    for (const value of [].concat(product.image || [])) addImage(typeof value === "string" ? value : value && (value.url || value.contentUrl));
+    addImage(meta("og:image"));
+    for (const img of document.images) {
+      if (!shown(img)) continue;
+      const box = img.getBoundingClientRect();
+      if (box.width >= 48 && box.height >= 48 && box.top + window.scrollY <= top) addImage(img.currentSrc || img.src);
+    }
+    for (const el of document.querySelectorAll("[style*='background-image']")) {
+      const found = /url\(["']?([^"')]+)["']?\)/.exec(el.style.backgroundImage || "");
+      const box = el.getBoundingClientRect();
+      if (found && shown(el) && box.width >= 48 && box.height >= 48 && box.top + window.scrollY <= top) addImage(found[1]);
+    }
+
+    const addLink = (value) => { const link = flat(value, 2100).replace(/[.,;:!?)\]}>"'”’]+$/, ""); if (SHORT.test(link) && !result.links.includes(link) && result.links.length < 20) result.links.push(link); };
+    for (const el of document.querySelectorAll("input:not([type='password']):not([type='hidden']), textarea")) {
+      if (shown(el)) for (const found of String(el.value || "").match(/https:\/\/[^\s"'<>]+/gi) || []) addLink(found);
+    }
+    for (const found of text.match(/https:\/\/[^\s"'<>]+/gi) || []) addLink(found);
+    for (const a of document.querySelectorAll("a[href]")) { const href = abs(a.getAttribute("href")); if (SHORT.test(href) && shown(a)) addLink(href); }
+  } catch (error) {
+    return JSON.stringify({ error: String(error).slice(0, 200) });
+  }
+  return JSON.stringify(result);
+})()"##;
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawRead {
+    url: String,
+    canonical: String,
+    name: String,
+    price: String,
+    description: String,
+    shop: String,
+    commission: String,
+    images: Vec<String>,
+    links: Vec<String>,
+    error: Option<String>,
+}
+
+/// What "Lưu sản phẩm vào dự án" read from the page, checked; `missing` names the fields the page did not show.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProductRead {
+    pub platform: &'static str,
+    pub product_url: String,
+    pub name: String,
+    pub price: String,
+    pub description: String,
+    pub shop_name: String,
+    pub commission: String,
+    pub affiliate_links: Vec<String>,
+    pub images: Vec<String>,
+    pub missing: Vec<&'static str>,
+}
+
+/// Characters that change the direction text is shown in (they can make a link or name read as something else).
+fn direction_mark(ch: char) -> bool {
+    matches!(ch, '\u{200E}' | '\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Text without control or direction characters (line breaks and tabs kept when `lines`, else one line), at most
+/// `limit` characters.
+fn text(value: &str, limit: usize, lines: bool) -> String {
+    let value = value.replace("\r\n", "\n");
+    let kept: String = value.chars().filter(|ch| !direction_mark(*ch) && (!ch.is_control() || (lines && (*ch == '\n' || *ch == '\t')))).collect();
+    let kept = if lines { kept } else { kept.split_whitespace().collect::<Vec<_>>().join(" ") };
+    kept.trim().chars().take(limit).collect::<String>().trim().to_owned()
+}
+
+/// Whether `url` (an allowed https link) is a product page: Shopee `…-i.<shop>.<item>` or `/product/…`, TikTok
+/// `/product/…` or `/pdp/…`. A home, search or dashboard page is not kept as the product's link.
+fn product_page(url: &str) -> bool {
+    let rest = &url[8..];
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    let path = rest[host.len()..].split(['?', '#']).next().unwrap_or_default();
+    if host_allowed(&host, &SHOPEE_HOSTS) {
+        return path.starts_with("/product/") || path.match_indices("-i.").any(|(at, _)| {
+            let mut parts = path[at + 3..].splitn(2, '.');
+            let shop = parts.next().unwrap_or_default();
+            let item = parts.next().unwrap_or_default();
+            !shop.is_empty() && shop.bytes().all(|byte| byte.is_ascii_digit()) && item.bytes().next().is_some_and(|byte| byte.is_ascii_digit())
+        });
+    }
+    host_allowed(&host, &TIKTOK_HOSTS) && (path.contains("/product/") || path.contains("/pdp/"))
+}
+
+/// The product page's own link: its canonical link, else the address, without `#…`; "" when it is not a product page.
+fn product_link(raw: &RawRead) -> String {
+    let hosts = [&SHOPEE_HOSTS[..], &TIKTOK_HOSTS[..]].concat();
+    for candidate in [&raw.canonical, &raw.url] {
+        let link = candidate.split('#').next().unwrap_or_default();
+        if let Some(link) = allowed_url(link, &hosts).filter(|link| !link.is_empty() && product_page(link)) {
+            return link;
+        }
+    }
+    String::new()
+}
+
+/// A photo on the image CDN allowlist. Shopee's thumbnails (`…/file/<id>_tn`, `…/file/<id>@resize_w450_nl.webp`)
+/// become the photo itself (`…/file/<id>`).
+fn photo_link(value: &str) -> Option<String> {
+    let link = allowed_url(value, &MEDIA_HOSTS).filter(|link| !link.is_empty())?;
+    let rest = &link[8..];
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    if host.ends_with(".susercontent.com") {
+        if let Some(name) = rest[host.len()..].split(['?', '#']).next().and_then(|path| path.strip_prefix("/file/")) {
+            let name = name.split('@').next().unwrap_or_default();
+            let name = name.strip_suffix("_tn").unwrap_or(name);
+            if !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_') {
+                return Some(format!("https://{host}/file/{name}"));
+            }
+        }
+    }
+    Some(link)
+}
+
+/// A short affiliate link, without punctuation that ended the sentence it was in.
+fn short_link(value: &str) -> Option<String> {
+    let trimmed = value.trim().trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'', '”', '’']);
+    allowed_url(trimmed, &SHORT_LINK_HOSTS).filter(|link| !link.is_empty())
+}
+
+/// The reading of the page at `platform`, checked (see the module notes).
+pub fn parse_read(platform: &'static str, json_text: &str) -> Result<ProductRead, String> {
+    if json_text.len() > MAX_READ_BYTES {
+        return Err(fail("Trang trả về quá nhiều dữ liệu; hãy mở đúng trang sản phẩm rồi thử lại"));
+    }
+    // eval_with_callback serialises the script's return value, a JSON string, as JSON again.
+    let inner: String = serde_json::from_str(json_text).map_err(|_| fail("Trang chưa sẵn sàng; hãy đợi trang tải xong rồi thử lại"))?;
+    let raw: RawRead = serde_json::from_str(&inner).map_err(|_| fail("Không đọc được thông tin sản phẩm trên trang"))?;
+    if let Some(error) = raw.error.as_deref() {
+        return Err(fail(format!("Không đọc được trang: {}", text(error, 160, false))));
+    }
+    let mut images: Vec<String> = Vec::new();
+    for link in raw.images.iter().take(60).filter_map(|value| photo_link(value)) {
+        if !images.contains(&link) && images.len() < MAX_PHOTOS {
+            images.push(link);
+        }
+    }
+    let mut links: Vec<String> = Vec::new();
+    for link in raw.links.iter().take(20).filter_map(|value| short_link(value)) {
+        if !links.contains(&link) && links.len() < MAX_LINKS {
+            links.push(link);
+        }
+    }
+    let read = ProductRead {
+        platform,
+        product_url: product_link(&raw),
+        name: text(&raw.name, NAME_LIMIT, false),
+        price: text(&raw.price, PRICE_LIMIT, false),
+        description: text(&raw.description, DESCRIPTION_LIMIT, true),
+        shop_name: text(&raw.shop, SHOP_LIMIT, false),
+        commission: text(&raw.commission, COMMISSION_LIMIT, false),
+        affiliate_links: links,
+        images,
+        missing: Vec::new(),
+    };
+    let missing = [
+        ("Tên sản phẩm", read.name.is_empty()), ("Giá", read.price.is_empty()), ("Mô tả", read.description.is_empty()),
+        ("Tên shop", read.shop_name.is_empty()), ("Hoa hồng", read.commission.is_empty()), ("Ảnh sản phẩm", read.images.is_empty()),
+        ("Link sản phẩm", read.product_url.is_empty()), ("Link affiliate", read.affiliate_links.is_empty()),
+    ];
+    Ok(ProductRead { missing: missing.into_iter().filter(|(_, empty)| *empty).map(|(label, _)| label).collect(), ..read })
+}
+
+/// The first https link on the Shopee / TikTok Shop allowlist in the clipboard's text (a shared message often holds
+/// the link among other words), without punctuation that ended its sentence.
+pub fn clipboard_link(value: &str) -> Option<String> {
+    let hosts = [&SHOPEE_HOSTS[..], &TIKTOK_HOSTS[..]].concat();
+    let value: String = value.chars().take(MAX_CLIPBOARD_CHARS).collect();
+    value.split(|ch: char| ch.is_whitespace() || ch == '"' || ch == '<' || ch == '>' || ch == '(' || ch == '[')
+        .filter_map(|word| word.find("https://").map(|at| &word[at..]))
+        .map(|word| word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\'', '”', '’']))
+        .find_map(|word| allowed_url(word, &hosts).filter(|link| !link.is_empty()))
+}
+
+fn page(app: &tauri::AppHandle) -> Result<EmbeddedView, String> {
+    EmbeddedView::find(app, EMBED).ok_or_else(|| fail("Hãy mở trang Shopee hoặc TikTok Shop trước"))
+}
+
+/// Open the dialog's page at a tab's start page (`site`: shopee, shopee_affiliate, tiktok_shop, tiktok_creator), over
+/// the box at `x, y, width, height` (CSS pixels of the main window).
+#[tauri::command]
+pub async fn affiliate_view_open(app: tauri::AppHandle, site: String, x: f64, y: f64, width: f64, height: f64) -> Result<String, String> {
+    let url = site_url(&site)?;
+    let bounds = ViewBounds::new(x, y, width, height)?;
+    open_embedded(&app, EMBED, url.clone(), true, bounds)?;
+    Ok(url.to_string())
+}
+
+/// Keep the page over the box when the window changes.
+#[tauri::command]
+pub async fn affiliate_view_bounds(app: tauri::AppHandle, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
+    let bounds = ViewBounds::new(x, y, width, height)?;
+    match EmbeddedView::find(&app, EMBED) {
+        Some(view) => view.place(&app, bounds),
+        None => Ok(()),
+    }
+}
+
+/// Show the page again (back from the review of what was read).
+#[tauri::command]
+pub async fn affiliate_view_show(app: tauri::AppHandle, x: f64, y: f64, width: f64, height: f64) -> Result<(), String> {
+    let bounds = ViewBounds::new(x, y, width, height)?;
+    let view = page(&app)?;
+    view.place(&app, bounds)?;
+    view.show(true).map_err(|error| fail(error.to_string()))
+}
+
+/// Hide the page while the review of what was read covers its box.
+#[tauri::command]
+pub async fn affiliate_view_hide(app: tauri::AppHandle) -> Result<(), String> {
+    match EmbeddedView::find(&app, EMBED) {
+        Some(view) => view.hide().map_err(|error| fail(error.to_string())),
+        None => Ok(()),
+    }
+}
+
+/// The dialog closed: the page closes with it (the login stays in the shared profile).
+#[tauri::command]
+pub async fn affiliate_view_close(app: tauri::AppHandle) -> Result<(), String> {
+    match EmbeddedView::find(&app, EMBED) {
+        Some(view) => view.close().map_err(|error| fail(error.to_string())),
+        None => Ok(()),
+    }
+}
+
+/// "Quay lại": the page's previous address, when the user presses it.
+#[tauri::command]
+pub async fn affiliate_view_back(app: tauri::AppHandle) -> Result<(), String> {
+    page(&app)?.webview().eval(crate::discovery::BACK_SCRIPT).map_err(|error| fail(error.to_string()))
+}
+
+#[tauri::command]
+pub async fn affiliate_view_reload(app: tauri::AppHandle) -> Result<(), String> {
+    page(&app)?.webview().reload().map_err(|error| fail(error.to_string()))
+}
+
+/// "Lưu sản phẩm vào dự án": read what the open product page shows (see [`READ_SCRIPT`]); only on an https page of the
+/// Shopee or TikTok allowlist.
+#[tauri::command]
+pub async fn affiliate_read(app: tauri::AppHandle) -> Result<ProductRead, String> {
+    let view = page(&app)?;
+    let url = view.webview().url().map_err(|error| fail(error.to_string()))?;
+    let platform = readable(&url).ok_or_else(|| fail(format!(
+        "Chỉ đọc được trang https của Shopee hoặc TikTok Shop; trang đang mở là {}.", url.host_str().map_or("(không rõ)", |host| host))))?;
+    let (sender, receiver) = std::sync::mpsc::channel::<String>();
+    view.webview().eval_with_callback(READ_SCRIPT, move |result| { let _ = sender.send(result); })
+        .map_err(|error| fail(error.to_string()))?;
+    let result = tauri::async_runtime::spawn_blocking(move || receiver.recv_timeout(std::time::Duration::from_secs(10)))
+        .await.map_err(|error| fail(error.to_string()))?
+        .map_err(|_| fail("Trang không phản hồi; hãy đợi trang tải xong rồi thử lại"))?;
+    parse_read(platform, &result)
+}
+
+/// "Dán link Affiliate từ Clipboard": the first Shopee / TikTok Shop https link in the clipboard's text.
+#[tauri::command]
+pub fn affiliate_clipboard_link() -> Result<String, String> {
+    let text = clipboard_text()?;
+    clipboard_link(&text).ok_or_else(|| fail(
+        "Clipboard chưa có link affiliate hợp lệ (https của Shopee hoặc TikTok Shop). Hãy bấm “Lấy link” hoặc “Sao chép link” trên trang rồi thử lại, hoặc dán tay vào ô Link affiliate."))
+}
+
+#[cfg(windows)]
+fn clipboard_text() -> Result<String, String> {
+    use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    // Another app may hold the clipboard for a moment.
+    let mut opened = false;
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    if !opened {
+        return Err(fail("Không mở được clipboard; hãy thử lại"));
+    }
+    let text = if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) } == 0 {
+        String::new()
+    } else {
+        let handle = unsafe { GetClipboardData(CF_UNICODETEXT) };
+        let data = if handle.is_null() { std::ptr::null_mut() } else { unsafe { GlobalLock(handle) } };
+        if data.is_null() {
+            String::new()
+        } else {
+            // At most MAX_CLIPBOARD_CHARS UTF-16 units, up to the terminating zero.
+            let units = (unsafe { GlobalSize(handle) } / 2).min(MAX_CLIPBOARD_CHARS);
+            let slice = unsafe { std::slice::from_raw_parts(data as *const u16, units) };
+            let end = slice.iter().position(|unit| *unit == 0).unwrap_or(units);
+            let text = String::from_utf16_lossy(&slice[..end]);
+            unsafe { GlobalUnlock(handle) };
+            text
+        }
+    };
+    unsafe { CloseClipboard() };
+    Ok(text)
+}
+
+#[cfg(not(windows))]
+fn clipboard_text() -> Result<String, String> {
+    Err(fail("Chưa đọc được clipboard trên hệ điều hành này; hãy dán tay vào ô Link affiliate."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn read(value: serde_json::Value) -> Result<ProductRead, String> {
+        parse_read("shopee", &serde_json::to_string(&value.to_string()).unwrap())
+    }
+
+    #[test]
+    fn sites_and_readable_pages() {
+        assert_eq!(site_url("shopee_affiliate").unwrap().as_str(), "https://affiliate.shopee.vn/");
+        assert!(site_url("lazada").is_err());
+        let url = |text: &str| tauri::Url::parse(text).unwrap();
+        assert_eq!(readable(&url("https://shopee.vn/Noi-i.1.2")), Some("shopee"));
+        assert_eq!(readable(&url("https://affiliate.shopee.vn/offer")), Some("shopee"));
+        assert_eq!(readable(&url("https://shop.tiktok.com/view/product/1")), Some("tiktok_shop"));
+        for refused in ["http://shopee.vn/", "https://shopee.vn.evil.com/", "https://evil.com/?u=shopee.vn", "https://shopee.vn:444/",
+                        "https://user@shopee.vn/", "https://accounts.google.com/", "https://lazada.vn/"] {
+            assert_eq!(readable(&url(refused)), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_page_reading_is_checked_and_missing_fields_are_named() {
+        let found = read(serde_json::json!({
+            "url": "https://shopee.vn/Noi-chien-5L-i.123.456?sp_atk=x#reviews",
+            "canonical": "https://shopee.vn/Noi-chien-5L-i.123.456",
+            "name": "  Nồi chiên\u{0000} không dầu\u{202E} 5L  ", "price": "₫1.290.000",
+            "description": "Dung tích 5L\r\n\r\nChống dính\u{0007}", "shop": "", "commission": "12%",
+            "images": ["https://down-vn.img.susercontent.com/file/vn-11134207-abc_tn", "https://down-vn.img.susercontent.com/file/vn-11134207-abc",
+                       "https://down-vn.img.susercontent.com/file/vn-11134207-def@resize_w450_nl.webp", "https://evil.com/a.jpg",
+                       "http://cf.shopee.vn/file/x", "https://p16-oec-va.ibyteimg.com/tos/img~tplv.jpeg"],
+            "links": ["https://s.shopee.vn/AbCdEf123.", "https://shopee.vn/Noi-i.1.2", "https://s.shopee.vn\\@evil.com/x", "https://vt.tiktok.com/ZS123/"],
+        })).unwrap();
+        assert_eq!(found, ProductRead {
+            platform: "shopee",
+            product_url: "https://shopee.vn/Noi-chien-5L-i.123.456".into(),
+            name: "Nồi chiên không dầu 5L".into(),
+            price: "₫1.290.000".into(),
+            description: "Dung tích 5L\n\nChống dính".into(),
+            shop_name: String::new(),
+            commission: "12%".into(),
+            affiliate_links: vec!["https://s.shopee.vn/AbCdEf123".into(), "https://vt.tiktok.com/ZS123/".into()],
+            images: vec!["https://down-vn.img.susercontent.com/file/vn-11134207-abc".into(),
+                         "https://down-vn.img.susercontent.com/file/vn-11134207-def".into(),
+                         "https://p16-oec-va.ibyteimg.com/tos/img~tplv.jpeg".into()],
+            missing: vec!["Tên shop"],
+        });
+        let empty = read(serde_json::json!({"url": "https://shopee.vn/search?keyword=noi"})).unwrap();
+        assert_eq!(empty.missing, ["Tên sản phẩm", "Giá", "Mô tả", "Tên shop", "Hoa hồng", "Ảnh sản phẩm", "Link sản phẩm", "Link affiliate"]);
+        assert!(read(serde_json::json!({"error": "TypeError"})).unwrap_err().contains("TypeError"));
+        assert!(parse_read("shopee", "null").is_err());
+        assert!(parse_read("shopee", &serde_json::to_string("{\"name\": 5}").unwrap()).is_err(), "a field of another type is refused");
+    }
+
+    #[test]
+    fn product_pages_only() {
+        assert!(product_page("https://shopee.vn/Noi-chien-i.123.456"));
+        assert!(product_page("https://shopee.vn/product/123/456"));
+        assert!(product_page("https://shop.tiktok.com/view/product/1729?region=VN"));
+        assert!(!product_page("https://shopee.vn/"));
+        assert!(!product_page("https://shopee.vn/search?keyword=x-i.1.2"));
+        assert!(!product_page("https://affiliate.shopee.vn/offer/product_offer"));
+        assert!(!product_page("https://www.tiktok.com/shop"));
+    }
+
+    #[test]
+    fn clipboard_keeps_the_first_allowed_link_only() {
+        assert_eq!(clipboard_link("Mua ngay tại đây: https://s.shopee.vn/AbCdEf123. Cảm ơn!").as_deref(), Some("https://s.shopee.vn/AbCdEf123"));
+        assert_eq!(clipboard_link("(https://vt.tiktok.com/ZSabc/)").as_deref(), Some("https://vt.tiktok.com/ZSabc/"));
+        assert_eq!(clipboard_link("https://evil.com/x https://shope.ee/9xYz").as_deref(), Some("https://shope.ee/9xYz"));
+        for refused in ["", "không có link", "http://s.shopee.vn/x", "https://s.shopee.vn.evil.com/x", "https://s.shopee.vn\\@evil.com/x",
+                        "https://shopee.vn:8443/x", "javascript:alert(1)"] {
+            assert_eq!(clipboard_link(refused), None, "{refused}");
+        }
+    }
+}

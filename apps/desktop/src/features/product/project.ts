@@ -26,6 +26,9 @@ export const TIKTOK_HOSTS = ["*.tiktok.com", "vt.tiktok.com", "vm.tiktok.com", "
 export const SOURCE_HOSTS = ["1688.com", "*.1688.com", "taobao.com", "*.taobao.com", "tmall.com", "*.tmall.com"] as const;
 export const PRODUCT_LINK_HOSTS: readonly string[] = [...SHOPEE_HOSTS, ...TIKTOK_HOSTS, ...SOURCE_HOSTS];
 export const AFFILIATE_LINK_HOSTS: readonly string[] = [...SHOPEE_HOSTS, ...TIKTOK_HOSTS];
+/** Where reference photos may be downloaded from (the image CDNs of those pages). */
+export const MEDIA_HOSTS = ["*.susercontent.com", "cf.shopee.vn", "*.tiktokcdn.com", "*.tiktokcdn-us.com", "*.tiktokcdn-eu.com", "*.ibyteimg.com",
+  "*.ttwstatic.com", "*.alicdn.com", "cloud.video.taobao.com"] as const;
 
 const WHITE_SPACE = "\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000";
 const EDGE_SPACE = new RegExp(`^[${WHITE_SPACE}]+|[${WHITE_SPACE}]+$`, "g");
