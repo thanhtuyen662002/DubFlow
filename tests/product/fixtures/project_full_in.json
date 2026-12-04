@@ -28,7 +28,7 @@
    "kind": "clip", "origin": "discover", "page_url": "https://www.douyin.com/video/7300000000000000000", "use": true, "order": 0, "sfx": 0.12,
    "match": {"status": "MATCH", "reason_vi": "Cùng kiểu nồi, cùng màu đen", "confidence": 910, "override": false,
              "checked_at": 1764838000000, "cache_key": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}},
-  {"path": "D:\\Hang\\noi-chien\\anh 1.PNG", "origin": "local", "use": false},
+  {"path": "D:\\Hang\\noi-chien\\anh 1.PNG", "origin": "local", "use": false, "clean": true},
   {"path": "C:\\Users\\Shop\\Videos\\1688\\intro.mov", "origin": "1688", "page_url": "https://detail.1688.com/offer/123.html",
    "match": {"status": "MISMATCH", "reason_vi": "Nắp màu trắng, mẫu là màu đen", "confidence": 840, "override": true}}
  ],

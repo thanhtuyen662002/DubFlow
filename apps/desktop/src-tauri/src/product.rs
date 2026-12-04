@@ -301,6 +301,45 @@ pub struct ProductRequest {
     /// footage through and records the confirmation on each of those items.
     #[serde(default)]
     match_confirmed: bool,
+    /// "Làm sạch hình" (#1110): cover the source's text and logos, or crop a clean frame. Absent or "off": the spec
+    /// carries nothing new and the render is the one before.
+    #[serde(default)]
+    clean_footage: Option<CleanFootage>,
+}
+
+/// The page's "Làm sạch hình" choice: the mode, the profile's cover style (Che) and the photos to cover too.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct CleanFootage {
+    mode: String,
+    #[serde(default)]
+    cover_style: Option<crate::edit::CoverStyle>,
+    /// Indexes of `visuals`: photos are covered only when chosen.
+    #[serde(default)]
+    photos: Vec<usize>,
+}
+
+const CLEAN_MODES: [&str; 3] = ["off", "cover", "crop"];
+
+/// The spec's `clean_footage`, or None when it is off (or the template shows no photos or clips).
+fn clean_footage(choice: Option<CleanFootage>, visuals: usize, template: &str) -> Result<Option<Value>, String> {
+    let Some(choice) = choice else { return Ok(None) };
+    if !CLEAN_MODES.contains(&choice.mode.as_str()) {
+        return Err(fail("Tùy chọn làm sạch hình không hợp lệ"));
+    }
+    if let Some(style) = &choice.cover_style {
+        style.validate()?;
+    }
+    if choice.photos.len() > visuals || choice.photos.iter().any(|&index| index >= visuals) {
+        return Err(fail("Danh sách ảnh cần che chữ không hợp lệ"));
+    }
+    if choice.mode == "off" || template == TEXT_ONLY {
+        return Ok(None);
+    }
+    let mut photos = choice.photos;
+    photos.sort_unstable();
+    photos.dedup();
+    Ok(Some(json!({"mode": choice.mode, "cover_style": choice.cover_style, "photos": photos})))
 }
 
 #[derive(Debug, Deserialize)]
@@ -396,6 +435,7 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
     if !(1.0..=1.3).contains(&speed) {
         return Err(fail("Tốc độ đọc không hợp lệ"));
     }
+    let clean = clean_footage(request.clean_footage, visuals.len(), &template)?;
     if !(0.0..=1.0).contains(&request.music_volume) {
         return Err(fail("Âm lượng nhạc nền không hợp lệ"));
     }
@@ -440,6 +480,9 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
         "template": template, "speed": speed, "features": request.features, "focus": {"x": focus.0, "y": focus.1},
         "reuse_audio_from": reuse.as_deref().map(display_path),
     });
+    if let Some(clean) = clean {
+        spec["clean_footage"] = clean;
+    }
     // Mastering off sends nothing new: the spec is the one the old render read.
     let mut key = None;
     if let Some(options) = mastering {
@@ -858,6 +901,23 @@ pub fn product_background_delete(id: String) -> Result<(), String> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn clean_footage_is_checked_and_off_sends_nothing() {
+        let choice = |value: Value| serde_json::from_value::<CleanFootage>(value).unwrap();
+        assert_eq!(clean_footage(None, 2, "ban-tin").unwrap(), None);
+        assert_eq!(clean_footage(Some(choice(json!({"mode": "off", "photos": [1]}))), 2, "ban-tin").unwrap(), None);
+        assert_eq!(clean_footage(Some(choice(json!({"mode": "crop"}))), 0, TEXT_ONLY).unwrap(), None, "Chỉ chữ has no footage");
+        let spec = clean_footage(Some(choice(json!({"mode": "cover", "coverStyle": {"mode": "color", "color": "#112233"}, "photos": [1, 0, 1]}))),
+                                 2, "ban-tin").unwrap().unwrap();
+        assert_eq!((spec["mode"].as_str(), spec["photos"].clone()), (Some("cover"), json!([0, 1])));
+        assert_eq!((spec["cover_style"]["mode"].as_str(), spec["cover_style"]["strip_px"].as_u64()), (Some("color"), Some(4)));
+        assert_eq!(clean_footage(Some(choice(json!({"mode": "crop"}))), 1, "toan-man-hinh").unwrap().unwrap()["cover_style"], Value::Null);
+        for bad in [json!({"mode": "blur"}), json!({"mode": "cover", "photos": [2]}), json!({"mode": "cover", "coverStyle": {"mode": "fire"}})] {
+            assert!(clean_footage(Some(choice(bad.clone())), 2, "ban-tin").is_err(), "{bad}");
+        }
+        assert!(serde_json::from_value::<CleanFootage>(json!({"mode": "cover", "extra": 1})).is_err());
+    }
 
     #[test]
     fn the_library_keeps_each_image_once_newest_first_and_deletes() {

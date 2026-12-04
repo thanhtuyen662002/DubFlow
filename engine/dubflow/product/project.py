@@ -223,6 +223,8 @@ def _footage_item(value: Any, index: int) -> dict[str, Any] | None:
     return {
         "id": item_id, "path": path, "kind": kind, "origin": _choice(_get(value, "origin"), ORIGINS, "local"), "page_url": page,
         "use": _bool(_get(value, "use"), True), "order": index, "sfx": sfx,
+        # "Làm sạch hình" (#1110): a photo is covered only when the user chose it
+        "clean": _bool(_get(value, "clean"), False),
         "match": {
             "status": _choice(_get(check, "status"), MATCH_STATES, "UNCHECKED"), "reason_vi": clean_text(_get(check, "reason_vi"), 300),
             "confidence": _count(_get(check, "confidence"), 1000), "override": _bool(_get(check, "override"), False),
@@ -580,7 +582,7 @@ def client_footage(items: Any, current: list[dict[str, Any]]) -> list[Any]:
         path = item.get("path")
         previous = known.get(_trim(path).lower()) if isinstance(path, str) else None
         if previous is not None:
-            kept = {"id": previous["id"], "sfx": previous["sfx"], "match": previous["match"], **kept}
+            kept = {"id": previous["id"], "sfx": previous["sfx"], "clean": previous["clean"], "match": previous["match"], **kept}
         found.append(kept)
     return found
 

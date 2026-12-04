@@ -29,7 +29,7 @@
  ],
  "source_keywords_zh": ["  空气炸锅  ", "", 3],
  "footage_items": [
-  {"path": "C:\\a\\clip.mp4", "id": "f-XYZ", "origin": "tiktok", "page_url": "https://evil.com/v", "sfx": 0.9, "use": "yes",
+  {"path": "C:\\a\\clip.mp4", "clean": "yes", "id": "f-XYZ", "origin": "tiktok", "page_url": "https://evil.com/v", "sfx": 0.9, "use": "yes",
    "match": {"status": "maybe", "confidence": 5000, "cache_key": "short", "checked_at": -1}},
   {"path": "c:\\A\\CLIP.mp4"},
   {"path": "relative\\clip.mp4"},

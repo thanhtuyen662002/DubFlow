@@ -25,9 +25,9 @@ assert.ok(hostAllowed("a.tiktok.com", ["*.tiktok.com"]) && !hostAllowed("tiktok.
 const page = {
   name: "Nồi chiên 5L", price: "1.290.000đ", features: "• Dung tích 5L\n- Dễ rửa\n", audience: "Gia đình", notes: "Bảo hành 12 tháng", source: "Mô tả",
   sku: "NC-5L", platform: "shopee", productUrl: "https://shopee.vn/p", affiliateLink: "https://evil.com/x", shopName: "Shop", commission: "12%",
-  media: [{ path: "C:\\a\\clip.mp4", video: true }, { path: "C:\\a\\new.jpg", video: false }], scripts: [{ text: "Một", use: true }],
+  media: [{ path: "C:\\a\\clip.mp4", video: true }, { path: "C:\\a\\new.jpg", video: false, clean: true }], scripts: [{ text: "Một", use: true }],
   voiceId: "vi-a", speed: 1.1, template: "toan-man-hinh", background: null, focus: { x: 0.5, y: 0.5 }, music: "D:\\m.mp3", volumePercent: 20,
-  mastering: "balanced",
+  mastering: "balanced", cleanMode: "crop",
 };
 const stored = {
   revision: 3, id: "sku-0a1b2c3d4e5f", affiliate_link: "https://s.shopee.vn/old", reference_images: [{ file: "reference/a.jpg" }],
@@ -42,14 +42,18 @@ assert.equal(project.affiliate_link, "https://s.shopee.vn/old", "the saved link 
 assert.deepEqual(project.reference_images, stored.reference_images, "a field the page does not show is kept");
 assert.deepEqual(project.features, ["Dung tích 5L", "Dễ rửa"]);
 assert.deepEqual(project.footage_items, [
-  { id: "f-1a2b3c4d", path: "C:\\a\\clip.mp4", origin: "discover", page_url: "https://www.douyin.com/video/1", match: { status: "MISMATCH", override: false }, use: true },
-  { origin: "queue", path: "C:\\a\\new.jpg", use: false },
+  { id: "f-1a2b3c4d", path: "C:\\a\\clip.mp4", origin: "discover", page_url: "https://www.douyin.com/video/1", match: { status: "MISMATCH", override: false }, use: true,
+    clean: false },
+  { origin: "queue", path: "C:\\a\\new.jpg", use: false, clean: true },
 ]);
+assert.equal(project.clean_footage_mode, "crop");
 assert.equal(project.music_volume, 0.2);
 const back = projectToPage({ ...project, features: ["Dung tích 5L", "Dễ rửa"], speed: 1.13 });
 assert.equal(back.features, "Dung tích 5L\nDễ rửa");
 assert.equal(back.speed, 1.1, "the nearest speed the page offers");
-assert.deepEqual(back.media, [{ path: "C:\\a\\clip.mp4", video: true }, { path: "C:\\a\\new.jpg", video: false }]);
+assert.deepEqual(back.media, [{ path: "C:\\a\\clip.mp4", video: true, clean: false }, { path: "C:\\a\\new.jpg", video: false, clean: true }]);
+assert.equal(back.cleanMode, "crop");
+assert.equal(projectToPage({ clean_footage_mode: "blur" }).cleanMode, "off");
 assert.equal(back.affiliateLink, "https://s.shopee.vn/old");
 assert.equal(projectToPage({}).template, "ban-tin");
 assert.equal(projectToPage({ background: "X".repeat(64) }).background, null);

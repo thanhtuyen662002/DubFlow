@@ -273,3 +273,40 @@ inbox request of kind `product_match` (`inbox.rs::MatchRequest`), and the open a
 page's AI, answering STARTED or REJECTED. The MCP server never sees a key. `get_product_project` returns
 `match_check` (the project's `status.json`), and with `match_request: <id>` that request's state (WAITING_FOR_APP,
 STARTED, REJECTED, FAILED, IN_APP).
+
+### #1110 — Làm sạch hình (clean footage)
+
+**The option.** "Làm sạch hình" under "Tối ưu hậu kỳ tự động" in step 6 of the Bán hàng page: **Tắt** (default),
+**Tự động che chữ & logo** or **Cắt khung sạch**. It is stored as `clean_footage_mode` (`off|cover|crop`, already in
+schema 1). Each photo gets a "Che chữ" tick while the option is on, stored as the footage item's `clean` (default
+false). A photo is covered only with that tick, in either mode. The render request carries
+`cleanFootage {mode, coverStyle, photos}`: `photos` are indexes among the visuals sent, and `coverStyle` is the
+profile's cover style (`dubflow.coverStyle.v1`, set in Chỉnh sửa → Che; edge stretch unless changed). `product.rs`
+checks it again (mode, cover style, photo indexes). The spec gets `clean_footage {mode, cover_style, photos}` only
+when the mode is not off and the template shows footage.
+
+**Off is the old render.** Without `clean_footage` nothing is scanned. The FFmpeg command is byte-identical to the one
+before (`tests/product/test_clean.py::OffTests`).
+
+**Finding text** (`engine/dubflow/product/clean.py`). DubFlow's text detector (PP-OCRv4, the profile
+`models/manifests/production-ocr-det-v1.json`, as the documentary's clean framing uses it) scans each clip used,
+and each ticked photo, once: twice a second at 960 px (`docu/clean.py::scan`), with each sample's picture box. The
+scan is cached by the file's content (`<sha256 first 32 hex>.json`). The cache is the project's `.clean\` folder for
+a run inside a SKU project, else the run's `.dubflow-work\clean\`. Only text seen on the part of the clip a segment
+reads (its offset to its end + 0.2 s, ± 0.5 s; wrapping to the start when the clip loops) counts for that segment,
+plus the clip's logo-like marks (text present in at least 12% of its samples, `docu/clean.py::persistent`). Without
+the detector in the install, the video is made as it is, with a warning.
+
+**Cover.** The segment's text boxes, grown by 1.2% and joined where they touch (at most 48 rectangles), are covered
+for the whole segment with `cover_filtergraph` in the profile's style, before the photo or clip is fitted to the
+frame. Each segment's fragment has its pad labels prefixed (`s<n>…`, the new `prefix` of
+`blur_filtergraph`/`cover_filtergraph`; an empty prefix gives the same graph as before).
+
+**Crop.** Each clip segment shows the least zoomed window of the media area's shape (1080×1920 for Toàn màn hình,
+1080×1200 for Bản tin; `docu/clean.py::base_rect` and `crop_pixels` gain a `target` ratio, 16:9 by default) clear of
+that text, the logo-like marks and the clip's black bars. It is at most 1.3× closer than the usual centre crop, and
+the most centred among equals. The window replaces the centre crop and the planner's focus. A segment no such window
+fits is covered instead, and the video's status says how many.
+
+**Report.** Each finished video's status gains
+`clean {mode, covered, cropped, clean, fallback, warnings?}`.

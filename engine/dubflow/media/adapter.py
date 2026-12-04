@@ -370,7 +370,13 @@ class BlurRegion:
         return value
 
 
-def blur_filtergraph(regions: Sequence[BlurRegion]) -> str:
+def _prefixed(graph: str, prefix: str) -> str:
+    """``graph`` with ``prefix`` before each of its own pad labels (``[blur_…]``, ``[cv…]``), so several fragments can sit
+    in one ``-filter_complex`` (a product video's segments, #1110); an empty prefix leaves it exactly as it was."""
+    return re.sub(r"\[(?=(?:blur_|cv)[0-9A-Za-z_]*\])", "[" + prefix, graph) if prefix else graph
+
+
+def blur_filtergraph(regions: Sequence[BlurRegion], *, prefix: str = "") -> str:
     """FFmpeg filtergraph fragment that blurs each region in turn.
 
     Takes one unlabeled input and ends on an unlabeled overlay, so it can sit
@@ -383,7 +389,11 @@ def blur_filtergraph(regions: Sequence[BlurRegion]) -> str:
     with 256 regions would spend about 18 hours here), so many regions instead
     blur the full-width band holding them once per frame, draw their boxes on
     one mask while they are on, and show the blur through that mask.
+
+    ``prefix`` goes before every pad label of the fragment (:func:`_prefixed`).
     """
+    if prefix:
+        return _prefixed(blur_filtergraph(regions), prefix)
     if not regions or len(regions) > MAX_BLUR_REGIONS:
         raise MediaAdapterError("MEDIA_BLUR_INVALID", f"between 1 and {MAX_BLUR_REGIONS} blur regions are required")
     even = lambda size, fraction: f"trunc({size}*{fraction:.6f}/2)*2"
@@ -577,7 +587,7 @@ def _feathered(label: str, height: float, feather: int) -> list[str]:
     ]
 
 
-def cover_filtergraph(regions: Sequence[BlurRegion], style: CoverStyle | None = None) -> str:
+def cover_filtergraph(regions: Sequence[BlurRegion], style: CoverStyle | None = None, *, prefix: str = "") -> str:
     """FFmpeg filtergraph fragment that hides each region in the chosen style.
 
     Without a style, or with ``blur``, this is exactly
@@ -590,7 +600,11 @@ def cover_filtergraph(regions: Sequence[BlurRegion], style: CoverStyle | None = 
     rectangles. Each chain reads the picture the chains before it already
     covered, top to bottom (bottom to top for strips from below), so a
     region's strip never repeats a caption covered just above it.
+
+    ``prefix`` goes before every pad label of the fragment (:func:`_prefixed`).
     """
+    if prefix:
+        return _prefixed(cover_filtergraph(regions, style), prefix)
     if style is None or style.mode == "blur":
         return blur_filtergraph(regions)
     if not isinstance(style, CoverStyle):

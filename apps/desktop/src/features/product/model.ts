@@ -27,6 +27,8 @@ export type ProductRequest = {
   projectDir?: string;
   /** "Tôi đã tự kiểm tra khớp mẫu, vẫn dựng" (#1109): the match gate lets unconfirmed outside footage through. */
   matchConfirmed?: boolean;
+  /** "Làm sạch hình" (#1110, `clean.ts`): absent is off. */
+  cleanFootage?: import("./clean.ts").CleanFootage;
 };
 
 /** `.dubflow-work/status.json`, written by `engine.dubflow.product`. */
@@ -92,7 +94,8 @@ export function addPaths(current: readonly string[], added: readonly string[], l
 }
 
 /** A photo or clip on the page: the AI reads the photos; `video` ones go into the video, in order. */
-export type MediaItem = { path: string; video: boolean };
+/** A photo or clip on the page: `video` puts it in the video; `clean` covers a photo's text ("Làm sạch hình", #1110). */
+export type MediaItem = { path: string; video: boolean; clean?: boolean };
 
 export function addMedia(current: readonly MediaItem[], added: readonly string[], limit: number): MediaItem[] {
   const known = new Set(current.map((item) => item.path));

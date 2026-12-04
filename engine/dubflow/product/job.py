@@ -64,6 +64,8 @@ class Spec:
     editorial: Any = None
     # Render again only these videos (1-based) of the run, in place; the others keep their finished files.
     only: tuple[int, ...] = ()
+    # "Làm sạch hình" (#1110): a ``clean.Options`` (cover or crop); None (absent or "off") renders exactly as before.
+    clean: Any = None
 
 
 class Speaker(Protocol):
@@ -289,6 +291,11 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
     only = value.get("only", [])
     if type(only) is not list or len(only) > len(texts) or any(type(n) is not int or not 1 <= n <= len(texts) for n in only):
         raise ProductError("Danh sách video cần render lại không hợp lệ")
+    from . import clean
+    try:
+        cleaning = clean.options_from(value.get("clean_footage"), len(visuals))
+    except clean.CleanError as error:
+        raise ProductError(error.message) from error
     return Spec(
         name=_string(value.get("name"), "Tên sản phẩm", 120),
         price=_string(value.get("price"), "Giá", 60),
@@ -306,6 +313,7 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
         mastering=mastering,
         editorial=editorial,
         only=tuple(sorted(set(only))),
+        clean=cleaning,
     )
 
 
@@ -661,11 +669,13 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
         measure: Callable[[Path], tuple[int, int]] | None = None,
         ffmpeg: Path, ffmpeg_runner: Callable[[list[str], Path, Callable[[], bool]], None] = run_ffmpeg,
         encoder: str = render.ENCODER, inspect: Callable[[Path], Any] | None = None,
-        vision: Callable[..., Any] | None = None) -> dict[str, Any]:
+        vision: Callable[..., Any] | None = None, scanner: Callable[[], Any] | None = None,
+        ocr_identity: dict[str, Any] | None = None) -> dict[str, Any]:
     """Render every variant; one variant's failure does not stop the next.
 
     A cancel request stops at the next sentence or video and ends a running
-    render; finished videos are kept.
+    render; finished videos are kept. ``scanner`` makes the text detector "Làm sạch hình" uses (``clean.py``) and
+    ``ocr_identity`` names it in the scan cache; without them a clean option renders as it is, with a warning.
     """
     work = output_dir / ".dubflow-work"
     work.mkdir(parents=True, exist_ok=True)
@@ -681,6 +691,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
     visuals, cache, videos = [], {}, []
     voice = None
     partial = None
+    cleaner = None
 
     def cancelled() -> bool:
         return (work / CANCEL_FILE).exists()
@@ -700,6 +711,14 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                 raise ProductError("Không đọc được ảnh nền")
             backdrop = render.background(spec.background, *measure(spec.background), spec.focus)
         check()
+        if spec.clean is not None and spec.template != layout.TEXT_ONLY:
+            from . import clean
+            try:
+                folder = clean.cache_folder(output_dir, lambda path: _redirect(os.lstat(path)))
+            except (OSError, clean.CleanError) as error:
+                raise ProductError(getattr(error, "message", "Không tạo được thư mục dò chữ")) from error
+            cleaner = clean.Cleaner(spec.clean, spec.visuals, ffmpeg=ffmpeg, scanner=scanner, identity=ocr_identity, cache=folder,
+                                    cancelled=cancelled, progress=lambda message: status.write(message=message))
         for number, text in enumerate(spec.variants, start=1):
             check()
             if spec.only and number not in spec.only:
@@ -758,6 +777,11 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                     segments = [] if spec.template == layout.TEXT_ONLY else render.plan(visuals, total_ms)
                     if mastered is not None:
                         mastered.pop("segments")
+                cleaned = None
+                if cleaner is not None and segments:
+                    segments, cleaned = cleaner.apply(segments, render.WIDTH / layout.media_height(spec.template))
+                    check()
+                    status.write(message=f"Đang render video {number}/{len(spec.variants)}…")
                 ffmpeg_runner(render.ffmpeg_argv(ffmpeg, segments, narration, spec.music,
                                                  spec.music_volume, total_ms, partial, encoder=encoder, backdrop=backdrop,
                                                  media_height=layout.media_height(spec.template)), work, cancelled)
@@ -767,7 +791,8 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                 _atomic_text(output_dir / f"script-{number}.txt", text.strip() + "\n")
                 _atomic_text(output_dir / f"captions-{number}.srt", layout.srt_document(captions))
                 videos.append({"index": number, "ok": True, "path": str(final), "duration_ms": total_ms, "reused_voice": reused is not None,
-                               **({"mastering": mastered} if mastered is not None else {})})
+                               **({"mastering": mastered} if mastered is not None else {}),
+                               **({"clean": cleaned} if cleaned is not None else {})})
             except ProductError as error:
                 videos.append({"index": number, "ok": False, "message": error.message})
             status.write(done=number, videos=videos)

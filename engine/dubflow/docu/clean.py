@@ -45,9 +45,9 @@ Box = Sequence[float]
 
 
 # ---------------------------------------------------------------------------------------------------------- geometry
-def base_rect(aspect: float) -> tuple[float, float, float, float]:
-    """The largest centred 16:9 rectangle of a frame with this width/height ratio, as (left, top, width, height) fractions."""
-    target = 16 / 9
+def base_rect(aspect: float, target: float = 16 / 9) -> tuple[float, float, float, float]:
+    """The largest centred 16:9 rectangle (or ``target`` width/height: a product video's 9:16 frame or 1080×1200 media
+    area, #1110) of a frame with this width/height ratio, as (left, top, width, height) fractions."""
     if aspect >= target:
         width = target / aspect
         return (1 - width) / 2, 0.0, width, 1.0
@@ -349,9 +349,10 @@ def checked_crop(value: Any, zmax: float = ZMAX_SHARP) -> list[float] | None:
     return [round(max(0.0, min(x, 1 - size)), 4), round(max(0.0, min(y, 1 - size)), 4), round(size, 4)]
 
 
-def crop_pixels(width: int, height: int, crop: Sequence[float]) -> tuple[int, int, int, int]:
-    """The crop as (w, h, x, y) pixels of a ``width``×``height`` source, even sizes, inside the picture."""
-    left, top, base_w, base_h = base_rect(width / height)
+def crop_pixels(width: int, height: int, crop: Sequence[float], target: float = 16 / 9) -> tuple[int, int, int, int]:
+    """The crop as (w, h, x, y) pixels of a ``width``×``height`` source, even sizes, inside the picture (``target`` as
+    in :func:`base_rect`)."""
+    left, top, base_w, base_h = base_rect(width / height, target)
     x, y, size = (float(part) for part in crop)
     even = lambda value: max(2, int(round(value / 2)) * 2)  # noqa: E731
     w, h = min(width, even(base_w * size * width)), min(height, even(base_h * size * height))
