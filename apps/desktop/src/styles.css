@@ -604,6 +604,21 @@ button.job.selected { background: var(--select); }
 .affiliate-search { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 12px; }
 .affiliate-search label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .affiliate-search-preview { margin: 0 0 6px; }
+/* Kho ứng viên (#1133): filters, then one row per product (photo, facts, judgement, links). */
+.affiliate-candidate-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 12px; align-items: end; }
+.affiliate-candidate-filters label { display: grid; gap: 4px; color: var(--text-2); font-size: 12.5px; font-weight: 550; }
+.affiliate-candidate-filters .wide { grid-column: span 2; }
+.affiliate-candidates-list { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.affiliate-candidate { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--canvas); }
+.affiliate-candidate[data-status="rejected"] { opacity: .6; }
+.affiliate-candidate[data-status="shortlisted"] { border-color: var(--accent); }
+.affiliate-candidate-photo { width: 56px; height: 56px; border-radius: 6px; background: var(--surface); object-fit: cover; }
+.affiliate-candidate-body { display: grid; gap: 2px; min-width: 0; }
+.affiliate-candidate-title { overflow: hidden; color: var(--text); font-size: 13px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.affiliate-candidate-facts, .affiliate-candidate-note { overflow: hidden; color: var(--text-2); font-size: 12.5px; text-overflow: ellipsis; white-space: nowrap; }
+.affiliate-candidate-note { color: var(--text-3); }
+.affiliate-candidate-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.affiliate-candidate-tools select { height: 30px; }
 .settings-foot { display: flex; flex: none; flex-wrap: wrap; justify-content: space-between; gap: 6px 16px; padding: 12px 20px 16px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 12.5px; }
 .settings-foot .link { font-size: 12.5px; }
 .version-link { color: var(--text-2); font-weight: 500; }

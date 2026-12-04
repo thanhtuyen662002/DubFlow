@@ -203,6 +203,38 @@ TOOLS = [
            "remake": {"type": "boolean", "description": "Make DubFlow's offline package again (replacing the one there); default "
                       "false: the package already written is returned as it is"}},
           ["project_dir", "run"]),
+    # #1133: Kho ứng viên, filled only by the user's "Quét danh sách trên trang" in the app.
+    _tool("list_affiliate_candidates", "Kho ứng viên: the products the user collected in DubFlow with \"Quét danh sách trên trang\" "
+          "(Bán hàng → Nguồn sản phẩm…, on the Shopee, Shopee Affiliate, TikTok Shop or TikTok Creator Center pages they opened and "
+          "scrolled themselves). Read only: this tool never opens, scans or fetches a page. Each item: key, platform, title, "
+          "price_text / price_vnd, commission_rate_text / commission_rate_pct and commission_amount_text (when the page showed "
+          "them, e.g. Shopee Affiliate's offer list), sold_text, rating_text, shop_name, product_url, image_url, source_page_url, "
+          "scanned_at / first_seen_at (ms since 1970), status, note_vi, project_dir. A value the page did not show is empty or "
+          "null: say so instead of guessing. The store has no size limit: page through it with offset and limit while has_more.",
+          {"platform": {"type": "string", "enum": ["all", "shopee", "tiktok_shop"], "description": "Default all"},
+           "status": {"type": "string", "enum": ["all", "new", "shortlisted", "rejected", "project_created"], "description": "Default all"},
+           "min_commission_pct": {"type": "number", "minimum": 0, "maximum": 100,
+                                  "description": "Only products whose commission rate is known and at least this (percent)"},
+           "min_price_vnd": {"type": "integer", "minimum": 0, "description": "Only products whose price is known and at least this (đồng)"},
+           "max_price_vnd": {"type": "integer", "minimum": 0, "description": "Only products whose price is known and at most this (đồng)"},
+           "keyword": {"type": "string", "maxLength": 100, "description": "In the title, shop name or note (case ignored)"},
+           "sort_by": {"type": "string", "enum": ["commission_desc", "price_desc", "scanned_desc"],
+                       "description": "Default scanned_desc (newest scan first); unknown commission or price sorts last"},
+           "offset": {"type": "integer", "minimum": 0, "description": "Default 0"},
+           "limit": {"type": "integer", "minimum": 1, "maximum": 200, "description": "Default 50"}},
+          [], read_only=True),
+    _tool("mark_affiliate_candidate", "Records a judgement on one or more products of Kho ứng viên (keys from list_affiliate_candidates): "
+          "status new, shortlisted, rejected or project_created, and when given note_vi (a short Vietnamese note the user reads in "
+          "the app) and project_dir (the SKU project made for it, from create_product_project). Only the judgement is written: no "
+          "product is added, removed or otherwise changed, and a product scanned again keeps it. Returns updated, the keys not "
+          "found (missing) and the marked items.",
+          {"keys": {"type": "array", "minItems": 1, "maxItems": 200, "items": {"type": "string", "minLength": 1, "maxLength": 200},
+                    "description": "Keys from list_affiliate_candidates (shopee:<item id> or tiktok_shop:<product id>)"},
+           "status": {"type": "string", "enum": ["new", "shortlisted", "rejected", "project_created"]},
+           "note_vi": {"type": "string", "maxLength": 500, "description": "Replaces the note; \"\" clears it; omit to keep it"},
+           "project_dir": {"type": "string", "description": "A SKU project folder (…\\DubFlow Output\\Ban hang - …) from "
+                           "list_product_projects or create_product_project; \"\" clears it; omit to keep it"}},
+          ["keys", "status"]),
 ]
 
 
@@ -486,6 +518,7 @@ def record_run(data_root: Path):
     return write
 
 
+CANDIDATE_TOOLS = frozenset({"list_affiliate_candidates", "mark_affiliate_candidate"})
 PROJECT_TOOLS = frozenset({"list_product_projects", "get_product_project", "create_product_project", "update_product_project",
                            "verify_product_match", "export_product_post_package"})
 _FOOTAGE_ID = re.compile(r"f-[0-9a-f]{8}")
@@ -612,5 +645,15 @@ def product_projects(name: str, args: dict[str, Any], *, roots: list[Path], allo
     return sku.update_in(folder, args.get("changes"), args.get("base_revision"), "mcp")
 
 
-__all__ = ["PROJECT_TOOLS", "TOOLS", "create_product_video", "export_post_package", "list_product_videos", "product_projects",
+def affiliate_candidates(name: str, args: dict[str, Any], *, data_root: Path, allowed: list[Path]) -> Any:
+    """Kho ứng viên (#1133): ``list_affiliate_candidates`` reads the store the app's scans fill; ``mark_affiliate_candidate``
+    writes a judgement, with a project folder checked like the SKU project tools (one of ``allowed``)."""
+    from engine.dubflow.product import candidates, project as sku
+
+    if name == "list_affiliate_candidates":
+        return candidates.list_candidates(data_root, args)
+    return candidates.mark(data_root, args, project_folder=lambda value: sku.project_dir(value, allowed))
+
+
+__all__ = ["CANDIDATE_TOOLS", "PROJECT_TOOLS", "TOOLS", "affiliate_candidates", "create_product_video", "export_post_package", "list_product_videos", "product_projects",
            "product_render_request", "product_video", "project_schema", "record_run", "voices"]

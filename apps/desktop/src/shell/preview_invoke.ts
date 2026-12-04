@@ -1178,6 +1178,49 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
           "https://down-vn.img.susercontent.com/file/preview-c", "https://down-vn.img.susercontent.com/file/preview-d"],
       } as T;
     case "affiliate_clipboard_link": return "https://s.shopee.vn/PreviewAb12" as T;
+    // #1133 Quét danh sách trên trang and Kho ứng viên, answered like affiliate.rs / affiliate_candidates.rs.
+    case "affiliate_list_scan": {
+      if (!previewHubSite || previewHubSite === "1688" || previewHubSite === "taobao") throw "Hãy mở trang Shopee hoặc TikTok Shop trước";
+      const before = previewCandidates.length;
+      const tiktok = previewHubSite.startsWith("tiktok");
+      for (let index = 1; index <= 24; index += 1) {
+        const key = tiktok ? `tiktok_shop:17290000000${index}` : `shopee:${9000 + index}`;
+        const known = previewCandidates.find((item) => item.key === key);
+        const item = {
+          key, platform: tiktok ? "tiktok_shop" : "shopee", title: `${tiktok ? "Quạt mini cầm tay" : "Bình giữ nhiệt inox"} mẫu ${index}`,
+          price_text: `₫${(89 + index * 10)}.000`, price_vnd: (89 + index * 10) * 1000,
+          commission_rate_text: `${(index % 9) + 3}%`, commission_rate_pct: (index % 9) + 3, commission_amount_text: "",
+          sold_text: `Đã bán ${index * 37}`, rating_text: "4.8", shop_name: "Gia Dụng Xanh",
+          product_url: tiktok ? `https://shop.tiktok.com/view/product/17290000000${index}` : `https://shopee.vn/Binh-giu-nhiet-i.123.${9000 + index}`,
+          image_url: "", scanned_at: Date.now(), status: known?.status ?? "new", note_vi: known?.note_vi ?? "", project_dir: known?.project_dir ?? "",
+        };
+        if (known) Object.assign(known, item); else previewCandidates.push(item);
+      }
+      const added = previewCandidates.length - before;
+      return { pageTotal: 24, added, updated: 24 - added, total: previewCandidates.length, dropped: 0, remaining: 0 } as T;
+    }
+    case "affiliate_view_go": console.info("[preview] affiliate_view_go", args.url); return null as T;
+    case "affiliate_candidates_list": {
+      const query = (args.query ?? {}) as Record<string, unknown>;
+      const keyword = String(query.keyword ?? "").toLowerCase();
+      const minRate = Number(query.min_commission_pct) || 0;
+      const sort = String(query.sort_by ?? "scanned_desc");
+      const rows = previewCandidates.filter((item) => (query.platform === "all" || !query.platform || item.platform === query.platform)
+        && (query.status === "all" || !query.status || item.status === query.status)
+        && (Number(item.commission_rate_pct) || 0) >= minRate
+        && (!keyword || `${item.title} ${item.shop_name}`.toLowerCase().includes(keyword)));
+      const value = (item: Record<string, unknown>) => Number(sort === "price_desc" ? item.price_vnd : sort === "commission_desc" ? item.commission_rate_pct : item.scanned_at) || 0;
+      rows.sort((a, b) => value(b) - value(a));
+      const offset = Number(query.offset) || 0, limit = Math.min(Number(query.limit) || 50, 200);
+      return { total_count: previewCandidates.length, filtered_count: rows.length, offset, limit, has_more: offset + limit < rows.length,
+        items: rows.slice(offset, offset + limit), skipped: 0 } as T;
+    }
+    case "affiliate_candidates_mark": {
+      const keys = args.keys as string[];
+      for (const item of previewCandidates) if (keys.includes(String(item.key))) item.status = String(args.status);
+      return keys.length as T;
+    }
+    case "affiliate_candidates_clear": { const removed = previewCandidates.length; previewCandidates.length = 0; return removed as T; }
     // #1112: a 1688 / Taobao page's titles and intro videos, and footage joining the project like product_footage.rs.
     case "affiliate_source_read":
       if (previewHubSite !== "1688" && previewHubSite !== "taobao") throw "Hãy mở trang sản phẩm 1688 hoặc Taobao trước";
@@ -1457,6 +1500,8 @@ const previewVoiceKeys = new Map<string, string[]>();
 /** ADR-0065 SKU projects in the browser preview, by folder. */
 const previewProjects = new Map<string, Record<string, unknown>>();
 /** The tab the Nguồn sản phẩm page shows in the preview ("" when closed). */
+/** #1133: Kho ứng viên in the preview (rows as affiliate_candidates.rs stores them). */
+const previewCandidates: Record<string, unknown>[] = [];
 let previewHubSite = "";
 /** #1109 match checks in the preview, by project folder: each item is "checked" in turn, one per second. */
 type PreviewMatch = { state: "RUNNING" | "COMPLETED" | "CANCELLED"; started: number; total: number; only: string[] | null; requestId: string | null };

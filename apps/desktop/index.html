@@ -2152,7 +2152,7 @@
         <header class="review-head">
           <div>
             <h2 id="affiliate-title">Nguồn sản phẩm</h2>
-            <p class="subtitle">Trang thật của Shopee, TikTok Shop, 1688 và Taobao. Bạn tự đăng nhập, tự tìm sản phẩm và tự tạo link affiliate; DubFlow chỉ đọc những gì trang đang hiện khi bạn bấm “Lưu sản phẩm vào dự án” hoặc “Lấy từ khóa &amp; video từ trang”.</p>
+            <p class="subtitle">Trang thật của Shopee, TikTok Shop, 1688 và Taobao. Bạn tự đăng nhập, tự tìm sản phẩm và tự tạo link affiliate; DubFlow chỉ đọc những gì trang đang hiện khi bạn bấm “Lưu sản phẩm vào dự án”, “Quét danh sách trên trang” hoặc “Lấy từ khóa &amp; video từ trang”.</p>
           </div>
           <button id="affiliate-close" class="icon-btn" type="button" aria-label="Đóng">
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -2165,6 +2165,8 @@
             <button id="affiliate-reload" class="btn" type="button">Tải lại</button>
             <button id="affiliate-paste" class="btn" type="button" title="Đọc link https của Shopee hoặc TikTok Shop đang có trong clipboard (sau khi bấm “Lấy link” / “Sao chép link” trên trang)">Dán link Affiliate từ Clipboard</button>
             <button id="affiliate-save" class="btn primary" type="button" title="Đọc tên, giá, mô tả, hoa hồng, ảnh và link mà trang đang hiện; bạn xem lại trước khi lưu">Lưu sản phẩm vào dự án</button>
+            <button id="affiliate-scan" class="btn" type="button" title="Đọc mọi thẻ sản phẩm trang đang hiện (tên, giá, hoa hồng nếu trang có, lượt bán, sao, shop, link) và thêm vào Kho ứng viên. Chỉ đọc khi bạn bấm: không bấm, không cuộn, không gọi API; cuộn trang để hiện thêm thẻ rồi bấm lại.">Quét danh sách trên trang</button>
+            <button id="affiliate-candidates-open" class="btn" type="button" title="Xem, lọc và đánh dấu các sản phẩm đã quét">Kho ứng viên</button>
             <button id="affiliate-folder" class="btn" type="button" title="Mở thư mục reference của dự án trong Explorer: chọn ảnh từ đây ở nút máy ảnh của trang, hoặc kéo ảnh vào trang" hidden>Mở thư mục ảnh mẫu</button>
             <button id="affiliate-source" class="btn primary" type="button" title="Đọc tiêu đề tiếng Trung và video giới thiệu mà trang đang hiện; bạn chọn lại trước khi lưu" hidden>Lấy từ khóa &amp; video từ trang</button>
           </div>
@@ -2194,6 +2196,27 @@
             <button id="affiliate-review-save" class="btn primary" type="submit">Lưu vào dự án</button>
           </div>
         </form>
+        <section id="affiliate-candidates" class="affiliate-review affiliate-candidates" aria-labelledby="affiliate-candidates-title" hidden>
+          <div class="affiliate-photos-head">
+            <h3 id="affiliate-candidates-title">Kho ứng viên</h3>
+            <span id="affiliate-candidates-count" class="hint" role="status" aria-live="polite"></span>
+          </div>
+          <div class="affiliate-candidate-filters">
+            <label>Nền tảng<select id="affiliate-candidates-platform">
+              <option value="all">Tất cả</option><option value="shopee">Shopee</option><option value="tiktok_shop">TikTok Shop</option>
+            </select></label>
+            <label>Trạng thái<select id="affiliate-candidates-status"><option value="all">Tất cả</option></select></label>
+            <label>Hoa hồng từ (%)<input id="affiliate-candidates-rate" type="number" min="0" max="100" step="0.5" inputmode="decimal" placeholder="0" /></label>
+            <label class="wide">Từ khóa<input id="affiliate-candidates-keyword" type="search" maxlength="100" placeholder="Tên sản phẩm, shop hoặc ghi chú" /></label>
+            <label>Sắp xếp<select id="affiliate-candidates-sort"></select></label>
+          </div>
+          <ul id="affiliate-candidates-list" class="affiliate-candidates-list" aria-label="Sản phẩm trong Kho ứng viên"></ul>
+          <div class="product-actions affiliate-review-actions">
+            <button id="affiliate-candidates-clear" class="btn danger" type="button">Xóa toàn bộ kho ứng viên</button>
+            <button id="affiliate-candidates-more" class="btn" type="button" hidden>Xem thêm</button>
+            <button id="affiliate-candidates-back" class="btn primary" type="button">Quay lại trang</button>
+          </div>
+        </section>
         <form id="affiliate-source-review" class="affiliate-review" hidden novalidate>
           <p id="affiliate-source-target" class="hint"></p>
           <p id="affiliate-source-note" class="hint affiliate-missing"></p>

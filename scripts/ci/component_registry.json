@@ -1376,6 +1376,7 @@
         "apps/desktop/src-tauri/src/product_project.rs",
         "apps/desktop/src-tauri/src/product_match.rs",
         "apps/desktop/src-tauri/src/affiliate.rs",
+        "apps/desktop/src-tauri/src/affiliate_candidates.rs",
         "apps/desktop/src-tauri/src/product_footage.rs",
         "apps/desktop/src-tauri/src/compilation.rs",
         "apps/desktop/test",

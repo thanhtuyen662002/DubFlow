@@ -1,11 +1,15 @@
 /** The "Nguồn sản phẩm" dialog (#1111): the real Shopee / TikTok Shop page over its box, read only when the user
  * presses "Lưu sản phẩm vào dự án", a review of what was read, and "Dán link Affiliate từ Clipboard". On 1688 / Taobao
  * (#1112) the user searches by image with the page's own picker ("Mở thư mục ảnh mẫu" opens the project's photos), and
- * "Lấy từ khóa & video từ trang" reads the Chinese titles and intro videos the page shows. Everything read is shown as
- * text or input values, never as HTML. */
+ * "Lấy từ khóa & video từ trang" reads the Chinese titles and intro videos the page shows. "Quét danh sách trên trang"
+ * (#1133) reads every product card the page shows into Kho ứng viên, which the dialog lists, filters and marks.
+ * Everything read is shown as text or input values, never as HTML. */
+import { confirmDialog } from "../../shell/confirm.ts";
+import { copyText } from "../../shell/copy.ts";
 import {
-  badLinks, firstPicks, HUB_SITES, missingNote, parseRead, parseSource, reviewFields, room, savedNote, SEARCH_SUFFIXES, searchText,
-  siteKind, sourceSavedNote, type HubFields, type HubSiteId, type PageFields, type ProductRead, type SourceRead,
+  badLinks, CANDIDATE_SORTS, CANDIDATE_STATUSES, candidateFacts, candidateQuery, candidatesCount, firstPicks, HUB_SITES, missingNote,
+  parseCandidatePage, parseRead, parseScan, parseSource, reviewFields, room, savedNote, scanNote, SEARCH_SUFFIXES, searchText, siteKind,
+  sourceSavedNote, type Candidate, type HubFields, type HubSiteId, type PageFields, type ProductRead, type SourceRead,
 } from "./model.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -72,10 +76,16 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   const sourceReview = $<HTMLFormElement>("#affiliate-source-review");
   const sourceSave = $<HTMLButtonElement>("#affiliate-source-save");
   const suffixSelect = $<HTMLSelectElement>("#affiliate-suffix");
+  const scanButton = $<HTMLButtonElement>("#affiliate-scan");
+  const candidatesButton = $<HTMLButtonElement>("#affiliate-candidates-open");
+  const candidatesPanel = $("#affiliate-candidates");
+  const candidatesList = $("#affiliate-candidates-list");
+  const moreButton = $<HTMLButtonElement>("#affiliate-candidates-more");
+  const clearButton = $<HTMLButtonElement>("#affiliate-candidates-clear");
   const input = (id: string) => $<HTMLInputElement | HTMLTextAreaElement>(id);
   let site: HubSiteId = "shopee";
-  /** Which review covers the page: a Shopee / TikTok Shop product, or a 1688 / Taobao source page. */
-  let reviewing: "" | "product" | "source" = "";
+  /** What covers the page: the review of a Shopee / TikTok Shop product or of a 1688 / Taobao source page, or Kho ứng viên. */
+  let reviewing: "" | "product" | "source" | "candidates" = "";
   let read: ProductRead | null = null;
   let source: SourceRead | null = null;
   let keywords: Array<{ text: string; use: boolean }> = [];
@@ -116,9 +126,10 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     }));
     // Shopee / TikTok Shop pages are saved as the product; 1688 / Taobao pages give keywords and intro videos.
     const sourcePage = siteKind(site) === "source";
-    pasteButton.hidden = saveButton.hidden = sourcePage;
+    pasteButton.hidden = saveButton.hidden = scanButton.hidden = sourcePage;
     folderButton.hidden = sourceButton.hidden = !sourcePage;
-    for (const button of [saveButton, sourceButton, folderButton, $<HTMLButtonElement>("#affiliate-back"), $<HTMLButtonElement>("#affiliate-reload")]) {
+    for (const button of [saveButton, sourceButton, folderButton, scanButton, candidatesButton, $<HTMLButtonElement>("#affiliate-back"),
+      $<HTMLButtonElement>("#affiliate-reload")]) {
       button.disabled = Boolean(reviewing);
     }
   }
@@ -140,6 +151,7 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     reviewing = "";
     review.hidden = true;
     sourceReview.hidden = true;
+    candidatesPanel.hidden = true;
     box.hidden = false;
     renderTabs();
     if (!wasReviewing) return;
@@ -158,6 +170,7 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     reviewing = "";
     review.hidden = true;
     sourceReview.hidden = true;
+    candidatesPanel.hidden = true;
     box.hidden = false;
     renderTabs();
     await nextFrame();
@@ -495,6 +508,172 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     } finally {
       sourceSave.disabled = false;
     }
+  });
+
+  // ---- Quét danh sách trên trang and Kho ứng viên (#1133) -----------------------------------------------------
+
+  scanButton.addEventListener("click", async () => {
+    scanButton.disabled = true;
+    say("Đang quét các thẻ sản phẩm trang đang hiện… (chỉ đọc, không bấm hay cuộn trang)");
+    try {
+      const scan = parseScan(await invoke<unknown>("affiliate_list_scan"));
+      if (!scan) throw new Error("Không đọc được kết quả quét");
+      say(scanNote(scan), scan.remaining ? "error" : "ok");
+    } catch (error) {
+      say(String(error).replace(/^Error: /, "").slice(0, 300), "error");
+    } finally {
+      scanButton.disabled = Boolean(reviewing);
+    }
+  });
+
+  const platformFilter = $<HTMLSelectElement>("#affiliate-candidates-platform");
+  const statusFilter = $<HTMLSelectElement>("#affiliate-candidates-status");
+  const rateFilter = $<HTMLInputElement>("#affiliate-candidates-rate");
+  const keywordFilter = $<HTMLInputElement>("#affiliate-candidates-keyword");
+  const sortFilter = $<HTMLSelectElement>("#affiliate-candidates-sort");
+  statusFilter.append(...CANDIDATE_STATUSES.map((status) => new Option(status.label, status.id)));
+  sortFilter.replaceChildren(...CANDIDATE_SORTS.map((sort) => new Option(sort.label, sort.id)));
+  let shown: Candidate[] = [];
+  let loading = 0;
+
+  function candidateRow(item: Candidate): HTMLLIElement {
+    const row = document.createElement("li");
+    row.className = "affiliate-candidate";
+    row.dataset.status = item.status;
+    const photo = document.createElement("img");
+    photo.className = "affiliate-candidate-photo";
+    photo.alt = "";
+    photo.loading = "lazy";
+    photo.referrerPolicy = "no-referrer";
+    photo.draggable = false;
+    if (item.imageUrl) photo.src = item.imageUrl;
+    const body = document.createElement("div");
+    body.className = "affiliate-candidate-body";
+    const title = document.createElement("span");
+    title.className = "affiliate-candidate-title";
+    title.textContent = item.title || item.productUrl;
+    title.title = item.title;
+    const facts = document.createElement("span");
+    facts.className = "affiliate-candidate-facts";
+    facts.textContent = candidateFacts(item);
+    facts.title = facts.textContent;
+    body.append(title, facts);
+    if (item.note || item.projectDir) {
+      const note = document.createElement("span");
+      note.className = "affiliate-candidate-note";
+      note.textContent = [item.note, item.projectDir && `Dự án: ${item.projectDir}`].filter(Boolean).join(" · ");
+      note.title = note.textContent;
+      body.append(note);
+    }
+    const tools = document.createElement("div");
+    tools.className = "affiliate-candidate-tools";
+    const status = document.createElement("select");
+    status.setAttribute("aria-label", `Trạng thái của ${item.title || "sản phẩm"}`);
+    status.append(...CANDIDATE_STATUSES.map((choice) => new Option(choice.label, choice.id, false, choice.id === item.status)));
+    status.addEventListener("change", async () => {
+      status.disabled = true;
+      try {
+        await invoke("affiliate_candidates_mark", { keys: [item.key], status: status.value });
+        item.status = status.value as Candidate["status"];
+        row.dataset.status = item.status;
+        say(`Đã đánh dấu “${(item.title || "sản phẩm").slice(0, 60)}” là ${CANDIDATE_STATUSES.find((choice) => choice.id === item.status)?.label}.`, "ok");
+      } catch (error) {
+        status.value = item.status;
+        say(`Chưa đánh dấu được: ${String(error).replace(/^Error: /, "").slice(0, 200)}`, "error");
+      } finally {
+        status.disabled = false;
+      }
+    });
+    const visit = document.createElement("button");
+    visit.type = "button";
+    visit.className = "btn";
+    visit.textContent = "Mở trang sản phẩm";
+    visit.title = item.productUrl;
+    visit.addEventListener("click", async () => {
+      await showPage();
+      say(`Đang mở ${item.productUrl}`);
+      try {
+        await invoke("affiliate_view_go", { url: item.productUrl });
+      } catch (error) {
+        say(`Không mở được trang sản phẩm: ${String(error).replace(/^Error: /, "").slice(0, 200)}`, "error");
+      }
+    });
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.className = "btn";
+    copy.textContent = "Sao chép link";
+    copy.addEventListener("click", async () => {
+      const copied = await copyText(item.productUrl, { clipboard: navigator.clipboard ?? null });
+      copy.textContent = copied ? "Đã sao chép" : "Không sao chép được";
+      window.setTimeout(() => { copy.textContent = "Sao chép link"; }, 1600);
+    });
+    tools.append(status, visit, copy);
+    row.append(photo, body, tools);
+    return row;
+  }
+
+  /** The list again from the first page (`more`: the next page after what is shown). */
+  async function loadCandidates(more = false): Promise<void> {
+    const ticket = ++loading;
+    const filters = { platform: platformFilter.value, status: statusFilter.value, minRate: rateFilter.value, keyword: keywordFilter.value,
+      sort: sortFilter.value };
+    moreButton.disabled = true;
+    try {
+      const page = parseCandidatePage(await invoke<unknown>("affiliate_candidates_list", { query: candidateQuery(filters, more ? shown.length : 0) }));
+      if (ticket !== loading) return;
+      shown = more ? [...shown, ...page.items] : page.items;
+      if (more) candidatesList.append(...page.items.map(candidateRow));
+      else candidatesList.replaceChildren(...page.items.map(candidateRow));
+      $("#affiliate-candidates-count").textContent = candidatesCount(page, shown.length)
+        + (page.skipped ? ` · ${page.skipped} dòng hỏng trong kho bị bỏ qua` : "");
+      moreButton.hidden = !page.hasMore;
+      clearButton.disabled = !page.totalCount;
+    } catch (error) {
+      if (ticket === loading) say(`Không đọc được Kho ứng viên: ${String(error).replace(/^Error: /, "").slice(0, 200)}`, "error");
+    } finally {
+      if (ticket === loading) moreButton.disabled = false;
+    }
+  }
+
+  candidatesButton.addEventListener("click", async () => {
+    await invoke("affiliate_view_hide").catch(() => undefined);
+    reviewing = "candidates";
+    box.hidden = true;
+    review.hidden = true;
+    sourceReview.hidden = true;
+    candidatesPanel.hidden = false;
+    renderTabs();
+    say("");
+    await loadCandidates();
+    keywordFilter.focus();
+  });
+  let typing = 0;
+  for (const control of [platformFilter, statusFilter, sortFilter]) control.addEventListener("change", () => void loadCandidates());
+  for (const control of [rateFilter, keywordFilter]) control.addEventListener("input", () => {
+    window.clearTimeout(typing);
+    typing = window.setTimeout(() => void loadCandidates(), 250);
+  });
+  moreButton.addEventListener("click", () => void loadCandidates(true));
+  clearButton.addEventListener("click", async () => {
+    const sure = await confirmDialog({
+      title: "Xóa toàn bộ kho ứng viên?",
+      message: "Mọi sản phẩm đã quét cùng trạng thái và ghi chú của chúng sẽ bị xóa khỏi Kho ứng viên và không khôi phục được. Dự án sản phẩm đã tạo không bị ảnh hưởng.",
+      confirmLabel: "Xóa toàn bộ", cancelLabel: "Giữ lại", danger: true, initialFocus: "cancel",
+    });
+    if (!sure) return;
+    clearButton.disabled = true;
+    try {
+      const removed = await invoke<number>("affiliate_candidates_clear");
+      say(`Đã xóa ${Number(removed) || 0} sản phẩm khỏi Kho ứng viên.`, "ok");
+      await loadCandidates();
+    } catch (error) {
+      say(`Chưa xóa được: ${String(error).replace(/^Error: /, "").slice(0, 200)}`, "error");
+      clearButton.disabled = false;
+    }
+  });
+  $("#affiliate-candidates-back").addEventListener("click", () => {
+    say("");
+    void showPage();
   });
 
   $("#affiliate-source-back").addEventListener("click", () => {

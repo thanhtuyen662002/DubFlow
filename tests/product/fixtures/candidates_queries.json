@@ -1,0 +1,175 @@
+{
+ "skipped": 7,
+ "cases": [
+  {
+   "query": {},
+   "keys": [
+    "tiktok_shop:1729587769570660099",
+    "tiktok_shop:1729587769570660011",
+    "shopee:22334455667",
+    "shopee:200",
+    "shopee:4567",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 6,
+   "filtered_count": 6,
+   "has_more": false
+  },
+  {
+   "query": {
+    "sort_by": "commission_desc"
+   },
+   "keys": [
+    "tiktok_shop:1729587769570660099",
+    "shopee:22334455667",
+    "shopee:4567",
+    "shopee:200",
+    "tiktok_shop:1729587769570660011",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 6,
+   "filtered_count": 6,
+   "has_more": false
+  },
+  {
+   "query": {
+    "sort_by": "price_desc"
+   },
+   "keys": [
+    "shopee:4567",
+    "shopee:22334455667",
+    "tiktok_shop:1729587769570660011",
+    "shopee:200",
+    "tiktok_shop:1729587769570660099",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 6,
+   "filtered_count": 6,
+   "has_more": false
+  },
+  {
+   "query": {
+    "platform": "tiktok_shop",
+    "sort_by": "scanned_desc"
+   },
+   "keys": [
+    "tiktok_shop:1729587769570660099",
+    "tiktok_shop:1729587769570660011",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 6,
+   "filtered_count": 3,
+   "has_more": false
+  },
+  {
+   "query": {
+    "status": "new"
+   },
+   "keys": [
+    "shopee:22334455667",
+    "shopee:200",
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 6,
+   "filtered_count": 3,
+   "has_more": false
+  },
+  {
+   "query": {
+    "min_commission_pct": 12
+   },
+   "keys": [
+    "tiktok_shop:1729587769570660099",
+    "shopee:22334455667",
+    "shopee:4567"
+   ],
+   "total_count": 6,
+   "filtered_count": 3,
+   "has_more": false
+  },
+  {
+   "query": {
+    "min_price_vnd": 100000,
+    "max_price_vnd": 200000
+   },
+   "keys": [
+    "tiktok_shop:1729587769570660011",
+    "shopee:22334455667"
+   ],
+   "total_count": 6,
+   "filtered_count": 2,
+   "has_more": false
+  },
+  {
+   "query": {
+    "keyword": "BẾP"
+   },
+   "keys": [
+    "shopee:200",
+    "shopee:4567"
+   ],
+   "total_count": 6,
+   "filtered_count": 2,
+   "has_more": false
+  },
+  {
+   "query": {
+    "offset": 2,
+    "limit": 2
+   },
+   "keys": [
+    "shopee:22334455667",
+    "shopee:200"
+   ],
+   "total_count": 6,
+   "filtered_count": 6,
+   "has_more": true
+  },
+  {
+   "query": {
+    "offset": 5,
+    "limit": 2
+   },
+   "keys": [
+    "tiktok_shop:1729587769570660555"
+   ],
+   "total_count": 6,
+   "filtered_count": 6,
+   "has_more": false
+  },
+  {
+   "query": {
+    "offset": 10
+   },
+   "keys": [],
+   "total_count": 6,
+   "filtered_count": 6,
+   "has_more": false
+  },
+  {
+   "query": {
+    "keyword": "hoa hồng"
+   },
+   "keys": [
+    "shopee:4567"
+   ],
+   "total_count": 6,
+   "filtered_count": 1,
+   "has_more": false
+  },
+  {
+   "query": {
+    "platform": "shopee",
+    "status": "shortlisted",
+    "min_commission_pct": 10.5,
+    "sort_by": "price_desc"
+   },
+   "keys": [
+    "shopee:4567"
+   ],
+   "total_count": 6,
+   "filtered_count": 1,
+   "has_more": false
+  }
+ ]
+}

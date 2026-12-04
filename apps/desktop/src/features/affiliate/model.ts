@@ -10,10 +10,10 @@ export type HubSiteId = "shopee" | "shopee_affiliate" | "tiktok_shop" | "tiktok_
  * by "Lưu sản phẩm vào dự án"; `source` pages (1688 / Taobao, #1112) by "Lấy từ khóa & video từ trang".
  */
 export const HUB_SITES: ReadonlyArray<{ id: HubSiteId; label: string; kind: "product" | "source"; hint: string }> = [
-  { id: "shopee", label: "Shopee", kind: "product", hint: "shopee.vn: tìm sản phẩm, mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
-  { id: "shopee_affiliate", label: "Shopee Affiliate", kind: "product", hint: "affiliate.shopee.vn: đăng nhập, bấm “Lấy link” của sản phẩm, rồi “Dán link Affiliate từ Clipboard”." },
-  { id: "tiktok_shop", label: "TikTok Shop", kind: "product", hint: "tiktok.com/shop: mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
-  { id: "tiktok_creator", label: "TikTok Creator Center", kind: "product", hint: "affiliate.tiktok.com: đăng nhập tài khoản nhà sáng tạo, sao chép link sản phẩm rồi “Dán link Affiliate từ Clipboard”." },
+  { id: "shopee", label: "Shopee", kind: "product", hint: "shopee.vn: tìm sản phẩm rồi bấm “Quét danh sách trên trang” để đưa cả trang kết quả vào Kho ứng viên, hoặc mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
+  { id: "shopee_affiliate", label: "Shopee Affiliate", kind: "product", hint: "affiliate.shopee.vn: đăng nhập, mở danh sách sản phẩm (có % hoa hồng) rồi “Quét danh sách trên trang”; bấm “Lấy link” của sản phẩm rồi “Dán link Affiliate từ Clipboard”." },
+  { id: "tiktok_shop", label: "TikTok Shop", kind: "product", hint: "tiktok.com/shop: tìm sản phẩm rồi “Quét danh sách trên trang”, hoặc mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
+  { id: "tiktok_creator", label: "TikTok Creator Center", kind: "product", hint: "affiliate.tiktok.com: đăng nhập tài khoản nhà sáng tạo, mở danh sách sản phẩm rồi “Quét danh sách trên trang”; sao chép link sản phẩm rồi “Dán link Affiliate từ Clipboard”." },
   { id: "1688", label: "1688", kind: "source", hint: "1688.com: bấm biểu tượng máy ảnh ở ô tìm kiếm và chọn ảnh mẫu (thư mục ảnh mẫu đã mở sẵn), hoặc kéo ảnh từ thư mục vào trang; mở sản phẩm khớp rồi bấm “Lấy từ khóa & video từ trang”." },
   { id: "taobao", label: "Taobao", kind: "source", hint: "taobao.com: bấm biểu tượng máy ảnh ở ô tìm kiếm và chọn ảnh mẫu (thư mục ảnh mẫu đã mở sẵn), hoặc kéo ảnh vào trang; mở sản phẩm khớp rồi bấm “Lấy từ khóa & video từ trang”." },
 ];
@@ -142,6 +142,116 @@ export function room(references: number): number {
 /** The photos ticked at first. */
 export function firstPicks(images: readonly string[], references: number): Set<string> {
   return new Set(images.slice(0, Math.min(FIRST_PICKS, room(references))));
+}
+
+// ---- Kho ứng viên (#1133) ---------------------------------------------------------------------------------------
+
+/** A product's judgement in Kho ứng viên (`affiliate_candidates.rs::STATUSES`), with the label the dialog shows. */
+export const CANDIDATE_STATUSES = [
+  { id: "new", label: "Mới" },
+  { id: "shortlisted", label: "Đã chọn" },
+  { id: "rejected", label: "Loại" },
+  { id: "project_created", label: "Đã tạo dự án" },
+] as const;
+export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number]["id"];
+/** The orders Kho ứng viên lists in (`affiliate_candidates.rs::SORTS`). */
+export const CANDIDATE_SORTS = [
+  { id: "scanned_desc", label: "Mới quét trước" },
+  { id: "commission_desc", label: "Hoa hồng cao trước" },
+  { id: "price_desc", label: "Giá cao trước" },
+] as const;
+/** Products a page of the list asks for (the host gives at most 200). */
+export const CANDIDATE_PAGE = 50;
+
+/** One product of Kho ứng viên, as the host lists it. */
+export type Candidate = {
+  key: string; platform: "shopee" | "tiktok_shop"; title: string;
+  priceText: string; priceVnd: number | null; rateText: string; ratePct: number | null; amountText: string;
+  soldText: string; ratingText: string; shopName: string; productUrl: string; imageUrl: string;
+  scannedAt: number; status: CandidateStatus; note: string; projectDir: string;
+};
+
+/** A page of Kho ứng viên (`affiliate_candidates.rs::list`). */
+export type CandidatePage = { totalCount: number; filteredCount: number; offset: number; hasMore: boolean; skipped: number; items: Candidate[] };
+
+const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0);
+const known = (value: unknown, high: number): number | null =>
+  (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= high ? value : null);
+const STATUS_IDS: readonly string[] = CANDIDATE_STATUSES.map((status) => status.id);
+
+/** One listed product checked again: null when its link is not on the Shopee / TikTok Shop allowlists. */
+export function parseCandidate(value: unknown): Candidate | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.platform !== "shopee" && raw.platform !== "tiktok_shop") return null;
+  const productUrl = allowedUrl(raw.product_url, AFFILIATE_LINK_HOSTS);
+  const key = text(raw.key, 200);
+  if (!productUrl || !key) return null;
+  return {
+    key, platform: raw.platform, title: text(raw.title, 300),
+    priceText: text(raw.price_text, 60), priceVnd: known(raw.price_vnd, 1e12),
+    rateText: text(raw.commission_rate_text, 40), ratePct: known(raw.commission_rate_pct, 100), amountText: text(raw.commission_amount_text, 60),
+    soldText: text(raw.sold_text, 60), ratingText: text(raw.rating_text, 20), shopName: text(raw.shop_name, 120),
+    productUrl, imageUrl: allowedUrl(raw.image_url, MEDIA_HOSTS) ?? "",
+    scannedAt: count(raw.scanned_at), status: (STATUS_IDS.includes(String(raw.status)) ? raw.status : "new") as CandidateStatus,
+    note: text(raw.note_vi, 500), projectDir: text(raw.project_dir, 1024),
+  };
+}
+
+/** The host's page of Kho ứng viên, checked again. */
+export function parseCandidatePage(value: unknown): CandidatePage {
+  const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const items = (Array.isArray(raw.items) ? raw.items : []).map(parseCandidate).filter((item): item is Candidate => item !== null).slice(0, 200);
+  return {
+    totalCount: count(raw.total_count), filteredCount: count(raw.filtered_count), offset: count(raw.offset), hasMore: raw.has_more === true,
+    skipped: count(raw.skipped), items,
+  };
+}
+
+/** The dialog's filters, as the host's query (`affiliate_candidates_list`). */
+export type CandidateFilters = { platform: string; status: string; minRate: string; keyword: string; sort: string };
+export function candidateQuery(filters: CandidateFilters, offset: number): Record<string, unknown> {
+  const rate = Number(filters.minRate.replace(",", "."));
+  return {
+    platform: ["shopee", "tiktok_shop"].includes(filters.platform) ? filters.platform : "all",
+    status: STATUS_IDS.includes(filters.status) ? filters.status : "all",
+    min_commission_pct: Number.isFinite(rate) && rate > 0 ? Math.min(rate, 100) : 0,
+    keyword: filters.keyword.replace(/\s+/g, " ").trim().slice(0, 100),
+    sort_by: CANDIDATE_SORTS.some((sort) => sort.id === filters.sort) ? filters.sort : "scanned_desc",
+    offset: Math.max(0, Math.floor(offset)), limit: CANDIDATE_PAGE,
+  };
+}
+
+/** A product's facts on one line: price, commission, sold, rating, shop and site (only those the page showed). */
+export function candidateFacts(item: Candidate): string {
+  const commission = [item.rateText && `Hoa hồng ${item.rateText}`, item.amountText && (item.rateText ? `(${item.amountText})` : `Hoa hồng ${item.amountText}`)]
+    .filter(Boolean).join(" ");
+  return [item.priceText || "Chưa rõ giá", commission, item.soldText, item.ratingText && `★ ${item.ratingText}`, item.shopName,
+    item.platform === "shopee" ? "Shopee" : "TikTok Shop"].filter(Boolean).join(" · ");
+}
+
+/** What "Quét danh sách trên trang" did (`affiliate.rs::ListScan`). */
+export type ListScan = { pageTotal: number; added: number; updated: number; total: number; dropped: number; remaining: number };
+export function parseScan(value: unknown): ListScan | null {
+  if (!value || typeof value !== "object") return null;
+  const raw = value as Record<string, unknown>;
+  return { pageTotal: count(raw.pageTotal), added: count(raw.added), updated: count(raw.updated), total: count(raw.total),
+    dropped: count(raw.dropped), remaining: count(raw.remaining) };
+}
+
+/** The line after a scan: "Đã quét thêm +X sản phẩm mới (cập nhật Y) · Tổng Z sản phẩm trong kho", then what was not read. */
+export function scanNote(scan: ListScan): string {
+  const parts = [`Đã quét thêm +${scan.added} sản phẩm mới (cập nhật ${scan.updated}) · Tổng ${scan.total} sản phẩm trong kho`];
+  if (scan.dropped) parts.push(`bỏ qua ${scan.dropped} thẻ không phải trang sản phẩm Shopee / TikTok Shop`);
+  if (scan.remaining) parts.push(`còn ${scan.remaining} thẻ chưa đọc: bấm quét lại để đọc tiếp`);
+  return parts.join(" · ");
+}
+
+/** The line over Kho ứng viên's list. */
+export function candidatesCount(page: Pick<CandidatePage, "totalCount" | "filteredCount">, shown: number): string {
+  if (!page.totalCount) return "Kho đang trống: mở trang tìm kiếm hoặc danh sách sản phẩm, cuộn cho trang hiện thêm thẻ rồi bấm “Quét danh sách trên trang”.";
+  const filtered = page.filteredCount === page.totalCount ? `${page.totalCount} sản phẩm` : `${page.filteredCount}/${page.totalCount} sản phẩm khớp bộ lọc`;
+  return `${filtered} · đang hiện ${shown}`;
 }
 
 /** The line after "Lưu vào dự án". */
