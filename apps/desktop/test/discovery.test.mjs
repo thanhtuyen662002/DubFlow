@@ -306,5 +306,14 @@ console.log("discovery youtube query tests passed");
   assert.match(view, /glossToggle\.checked = titleGlossToggle\.checked = from\.checked;\s*writeStorage\(GLOSS_KEY/);
   assert.match(view, /titleGlossToggle\.addEventListener\("change", \(\) => glossChanged\(titleGlossToggle\)\)/);
   assert.doesNotMatch(panels, /discover\.trends|\.trend-panel/, "no resize handle or fold button on the trends tab");
+  // The hot list shows itself (no "Làm mới" needed): opening "Đề tài hot" and every visit to Khám phá load it,
+  // from the 5-minute cache when fresh, so a first load that failed is tried again; a list on its way is asked once.
+  const showTab = view.slice(view.indexOf("function showTab"), view.indexOf("for (const button of tabButtons) button.addEventListener"));
+  assert.match(showTab, /if \(tab === "trend"\) void loadTrends\(\);/);
+  const show = view.slice(view.indexOf("    show() {"), view.indexOf("    hide() {"));
+  assert.match(show, /void loadTrends\(\);/);
+  assert.doesNotMatch(view, /let loaded = false|if \(!loaded\)/, "not only on the first visit");
+  assert.match(view, /if \(!force && trendLoading === forPlatform\) return;/);
+  assert.match(view, /finally \{\s*if \(request === trendRequest\) trendLoading = null;/);
 }
 console.log("discovery gloss and trends tab tests passed");
