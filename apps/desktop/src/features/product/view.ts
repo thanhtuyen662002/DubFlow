@@ -29,6 +29,8 @@ import { exportGate, isLevel, levelText, masteringNote, masteringOf } from "../m
 import { openReviewPanel } from "../mastering/review_panel.ts";
 import { COVER_STORAGE_KEY, storedCoverStyle, type CoverStyle } from "../edit/cover.ts";
 import { cleanHint, cleanRequest, isCleanMode, type CleanMode } from "./clean.ts";
+import { mergeSource, type HubFields } from "../affiliate/model.ts";
+import { mountAffiliateHub } from "../affiliate/view.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Script = { text: string; use: boolean };
@@ -81,6 +83,8 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   edit(video: ProductVideo): void;
   /** "Chọn từ Hàng đợi": the page asks the app to open the picker. */
   fromQueue?(): void;
+  /** Moves of the app window (Nguồn sản phẩm keeps its page over its box). */
+  onWindowMoved?(listener: () => void): void;
 }): {
   show(): void; addClips(paths: readonly string[]): number;
   /** An agent's match check request (MCP verify_product_match, through the inbox): started with this page's AI. */
@@ -1549,6 +1553,53 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   renderPhotos();
   renderScripts();
   renderTemplates();
+
+  // ---- Nguồn sản phẩm (#1111): Shopee / TikTok Shop pages, read only when the user presses -----------------
+
+  /** What the dialog saved: on the page (a field left empty keeps what the page had), then saved with the project. */
+  function putHub(fields: Partial<HubFields>): void {
+    if (current) select("");
+    const set = (id: string, value: string | undefined) => {
+      if (value?.trim()) field(id).value = value.trim();
+    };
+    set("#product-name", fields.name);
+    set("#product-price", fields.price);
+    set("#product-shop", fields.shopName);
+    set("#product-commission", fields.commission);
+    set("#product-url", fields.productUrl);
+    set("#product-affiliate", fields.affiliateLink);
+    if (fields.description) source.value = mergeSource(source.value, fields.description);
+    if (fields.platform) platformSelect.value = fields.platform;
+    checkLinks();
+    updateReadButton();
+    updatePreview();
+    touched();
+  }
+  const hub = mountAffiliateHub(invoke, (listener) => settings.onWindowMoved?.(listener), {
+    page: () => ({
+      name: field("#product-name").value, price: field("#product-price").value, shopName: field("#product-shop").value,
+      commission: field("#product-commission").value, productUrl: field("#product-url").value, affiliateLink: field("#product-affiliate").value,
+    }),
+    projectLabel: () => sync.dir()
+      ? `Lưu vào dự án đang mở: ${projectLabel({ name: field("#product-name").value, sku: field("#product-sku").value })}.`
+      : "Chưa mở dự án nào: DubFlow tạo dự án mới từ tên sản phẩm khi bạn lưu.",
+    references: () => references().length,
+    save: async (fields) => {
+      putHub(fields);
+      await sync.flush();
+      return sync.dir();
+    },
+    saveLink: async (link) => {
+      putHub({ affiliateLink: link });
+      await sync.flush();
+      return sync.dir();
+    },
+    referencesAdded: (reply) => {
+      took(reply);
+      matchState("Đã thêm ảnh mẫu từ trang sản phẩm. Bấm “Kiểm định khớp mẫu” để AI so từng ảnh/clip với ảnh mẫu.");
+    },
+  });
+  $("#product-hub-open").addEventListener("click", () => void hub.open());
 
   $("#product-from-queue").addEventListener("click", () => settings.fromQueue?.());
   $("#product-reference-add").addEventListener("click", () => void addReferences());

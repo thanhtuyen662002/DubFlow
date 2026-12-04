@@ -4,6 +4,9 @@
 //!   their content (`<sha256 16 hex>.<format>`), after checking they are plain files (no link) and real JPEG, PNG,
 //!   WebP or BMP images by their first bytes (never by the name alone). Changing the set sends every check back to
 //!   UNCHECKED: the answers were about other photos.
+//! - **Photos from the product page** (Nguồn sản phẩm, #1111). `engine/dubflow/product/images.py` downloads the photos
+//!   the user kept from the image CDN allowlist only (no cookies, at most 20 MB each) into a fresh folder under
+//!   `.reference-fetch\`; each one is checked here again like a photo of the user's own before it joins the set.
 //! - **The check.** `python -m engine.dubflow.product.match` (`engine/dubflow/product/match.py`) asks the user's vision
 //!   AI about each photo and clip; its key, read from Windows Credential Manager, goes only into that process's
 //!   environment. Progress is `<project>\.match\status.json`; results are written into `product.json` under the lock.
@@ -21,7 +24,7 @@ use std::process::{Command, Stdio};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use crate::product_project::{locked, project_dir, read_file, unchecked, update, MAX_FOOTAGE, MAX_REFERENCES};
+use crate::product_project::{allowed_url, locked, project_dir, read_file, unchecked, update, MAX_FOOTAGE, MAX_REFERENCES, MEDIA_HOSTS};
 use crate::{display_path, fail, version_root, AiTranslation, CREATE_NO_WINDOW};
 
 const MATCH_DIR: &str = ".match";
@@ -128,7 +131,25 @@ fn reply(dir: &Path, project: Value) -> Value {
     json!({"dir": display_path(dir), "project": project})
 }
 
-/// One reference photo, checked and copied into `reference\` (by its content: the same photo twice is one file).
+/// A photo's bytes, checked (JPEG, PNG, WebP or BMP by its first bytes, 1–20 000 px a side) and kept in `reference\`
+/// by its content (the same photo twice is one file). `name` names the photo in errors; `from_url` is where it came from.
+fn store_reference(folder: &Path, bytes: &[u8], name: &str, from_url: &str) -> Result<Value, String> {
+    let (format, w, h) = image_info(bytes).filter(|(_, w, h)| (1..=MAX_SIDE).contains(w) && (1..=MAX_SIDE).contains(h))
+        .ok_or_else(|| fail(format!("Không phải ảnh JPEG, PNG, WebP hoặc BMP hợp lệ: {name}")))?;
+    let sha = sha256_hex(bytes);
+    let file = format!("{}.{format}", &sha[..16]);
+    let target = folder.join(&file);
+    if !fs::symlink_metadata(&target).is_ok_and(|metadata| metadata.is_file()) {
+        let partial = folder.join(format!("{file}.partial"));
+        fs::write(&partial, bytes).and_then(|()| fs::rename(&partial, &target)).map_err(|error| {
+            let _ = fs::remove_file(&partial);
+            fail(format!("Không chép được ảnh mẫu: {error}"))
+        })?;
+    }
+    Ok(json!({"file": format!("reference/{file}"), "sha256": sha, "from_url": from_url, "w": w, "h": h}))
+}
+
+/// One reference photo, checked and copied into `reference\`.
 fn copy_reference(folder: &Path, value: &str) -> Result<Value, String> {
     let path = crate::product::plain_source_file(value, "Ảnh mẫu", &IMAGE_EXTENSIONS)?;
     let name = crate::product::source_name(&path);
@@ -137,31 +158,12 @@ fn copy_reference(folder: &Path, value: &str) -> Result<Value, String> {
         return Err(fail(format!("Ảnh mẫu quá lớn (tối đa 20 MB): {name}")));
     }
     let bytes = fs::read(&path).map_err(|_| fail(format!("Không đọc được ảnh mẫu: {name}")))?;
-    let (format, w, h) = image_info(&bytes).filter(|(_, w, h)| (1..=MAX_SIDE).contains(w) && (1..=MAX_SIDE).contains(h))
-        .ok_or_else(|| fail(format!("Không phải ảnh JPEG, PNG, WebP hoặc BMP hợp lệ: {name}")))?;
-    let sha = sha256_hex(&bytes);
-    let file = format!("{}.{format}", &sha[..16]);
-    let target = folder.join(&file);
-    if !fs::symlink_metadata(&target).is_ok_and(|metadata| metadata.is_file()) {
-        let partial = folder.join(format!("{file}.partial"));
-        fs::write(&partial, &bytes).and_then(|()| fs::rename(&partial, &target)).map_err(|error| {
-            let _ = fs::remove_file(&partial);
-            fail(format!("Không chép được ảnh mẫu: {error}"))
-        })?;
-    }
-    Ok(json!({"file": format!("reference/{file}"), "sha256": sha, "from_url": "", "w": w, "h": h}))
+    store_reference(folder, &bytes, &name, "")
 }
 
-/// "Thêm ảnh mẫu…": the photos join the project's reference set (at most [`MAX_REFERENCES`]).
-#[tauri::command]
-pub fn product_reference_add(dir: String, paths: Vec<String>) -> Result<Value, String> {
-    let dir = project_dir(&dir)?;
-    if paths.is_empty() || paths.len() > MAX_REFERENCES {
-        return Err(fail("Chọn 1–10 ảnh mẫu"));
-    }
-    let folder = inner_dir(&dir, "reference")?;
-    let added = paths.iter().map(|value| copy_reference(&folder, value)).collect::<Result<Vec<_>, _>>()?;
-    let project = update(&dir, |project| {
+/// The photos join the project's reference set (at most [`MAX_REFERENCES`]); a photo already in it is kept once.
+fn add_references(dir: &Path, added: Vec<Value>) -> Result<Value, String> {
+    update(dir, |project| {
         let mut list = project["reference_images"].as_array().cloned().unwrap_or_default();
         let before = list.len();
         for item in added {
@@ -177,8 +179,129 @@ pub fn product_reference_add(dir: String, paths: Vec<String>) -> Result<Value, S
         }
         project["reference_images"] = Value::Array(list);
         Ok(())
-    })?;
+    })
+}
+
+/// "Thêm ảnh mẫu…": the photos join the project's reference set (at most [`MAX_REFERENCES`]).
+#[tauri::command]
+pub fn product_reference_add(dir: String, paths: Vec<String>) -> Result<Value, String> {
+    let dir = project_dir(&dir)?;
+    if paths.is_empty() || paths.len() > MAX_REFERENCES {
+        return Err(fail("Chọn 1–10 ảnh mẫu"));
+    }
+    let folder = inner_dir(&dir, "reference")?;
+    let added = paths.iter().map(|value| copy_reference(&folder, value)).collect::<Result<Vec<_>, _>>()?;
+    let project = add_references(&dir, added)?;
     Ok(reply(&dir, project))
+}
+
+/// Where downloaded photos wait for their check, inside the project (one fresh folder per download, removed after).
+const FETCH_DIR: &str = ".reference-fetch";
+/// The longest a download of up to 10 photos may take (20 s each in `images.py`, plus starting Python).
+const FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(240);
+
+/// One staged photo's place in the download's answer: `NN.img`, nothing else.
+fn staged_name(value: &str) -> bool {
+    value.len() == 6 && value.ends_with(".img") && value[..2].bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// The download's answer (`images.py`'s JSON line): the photos that arrived, checked again and kept in `reference\`,
+/// and the links that failed with their reason.
+fn take_downloads(staging: &Path, folder: &Path, urls: &[String], answer: &str) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let answer: Value = serde_json::from_str(answer.trim()).map_err(|_| fail("Không đọc được kết quả tải ảnh"))?;
+    if let Some(error) = answer["error"].as_str() {
+        return Err(fail(error.chars().take(200).collect::<String>()));
+    }
+    let items = answer["items"].as_array().ok_or_else(|| fail("Không đọc được kết quả tải ảnh"))?;
+    let (mut added, mut failed) = (Vec::new(), Vec::new());
+    for (url, item) in urls.iter().zip(items.iter()) {
+        let file = item["file"].as_str().unwrap_or_default();
+        let result = if staged_name(file) {
+            let path = staging.join(file);
+            match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() && !crate::product::is_redirect(&metadata) && metadata.len() <= MAX_REFERENCE_BYTES => {
+                    fs::read(&path).map_err(|_| fail("Không đọc được ảnh vừa tải"))
+                        .and_then(|bytes| store_reference(folder, &bytes, url, url))
+                }
+                Ok(_) => Err(fail("Ảnh vừa tải quá lớn hoặc không phải tệp thường")),
+                Err(_) => Err(fail("Không thấy ảnh vừa tải")),
+            }
+        } else {
+            let reason: String = item["error"].as_str().filter(|text| !text.trim().is_empty()).unwrap_or("Không tải được ảnh").chars().filter(|ch| !ch.is_control()).take(200).collect();
+            Err(reason)
+        };
+        match result {
+            Ok(value) => added.push(value),
+            Err(error) => failed.push(json!({"url": url, "error": error})),
+        }
+    }
+    Ok((added, failed))
+}
+
+/// Run `engine.dubflow.product.images` for `urls` into `staging`; its JSON line.
+fn download(staging: &Path, urls: &[String]) -> Result<String, String> {
+    let root = version_root()?;
+    let mut command = Command::new(root.join("runtime").join("python.exe"));
+    command.current_dir(root.join("app"))
+        .args(["-B", "-m", "engine.dubflow.product.images", "--out"]).arg(staging)
+        .args(urls)
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    let mut child = command.spawn().map_err(|error| fail(format!("Không chạy được bộ tải ảnh: {error}")))?;
+    let started = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < FETCH_LIMIT => std::thread::sleep(std::time::Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(fail("Tải ảnh quá lâu; hãy thử lại với ít ảnh hơn"));
+            }
+        }
+    }
+    let mut text = String::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        use std::io::Read;
+        stdout.by_ref().take(256 * 1024).read_to_string(&mut text).map_err(|_| fail("Không đọc được kết quả tải ảnh"))?;
+    }
+    Ok(text)
+}
+
+/// "Lưu vào dự án" in Nguồn sản phẩm (#1111): the photos the user kept from the product page are downloaded from the
+/// image CDN allowlist only (`images.py`: https, no cookies, at most 20 MB, JPEG/PNG/WebP/BMP by their bytes), checked
+/// again here like "Thêm ảnh mẫu…", and join the reference set. A photo that fails is named; the others are kept.
+#[tauri::command]
+pub async fn product_reference_fetch(dir: String, urls: Vec<String>) -> Result<Value, String> {
+    let dir = project_dir(&dir)?;
+    if urls.is_empty() || urls.len() > MAX_REFERENCES {
+        return Err(fail("Chọn 1–10 ảnh mẫu"));
+    }
+    let urls = urls.iter().map(|url| allowed_url(url, &MEDIA_HOSTS).filter(|link| !link.is_empty())
+        .ok_or_else(|| fail("Link ảnh không thuộc máy chủ ảnh Shopee/TikTok/Alibaba được phép (chỉ https)")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let folder = inner_dir(&dir, "reference")?;
+    let parent = inner_dir(&dir, FETCH_DIR)?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|time| time.as_nanos()).unwrap_or_default();
+    let staging = parent.join(format!("{}-{stamp}", std::process::id()));
+    fs::create_dir(&staging).map_err(|error| fail(format!("Không tạo được thư mục tạm: {error}")))?;
+    let job = {
+        let (staging, urls, folder) = (staging.clone(), urls.clone(), folder.clone());
+        tauri::async_runtime::spawn_blocking(move || download(&staging, &urls).and_then(|answer| take_downloads(&staging, &folder, &urls, &answer)))
+    };
+    let outcome = job.await.map_err(|error| fail(error.to_string())).and_then(|result| result);
+    // the folder was made fresh above and holds only the download's own files
+    if crate::product::plain_dir(&staging) {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    let (added, failed) = outcome?;
+    let count = added.len();
+    let project = if added.is_empty() { read_file(&dir)? } else { add_references(&dir, added)? };
+    let mut answer = reply(&dir, project);
+    answer["added"] = json!(count);
+    answer["failed"] = Value::Array(failed);
+    Ok(answer)
 }
 
 /// "Bỏ" on a reference photo: out of the set, and its copy in `reference\` removed.
@@ -407,6 +530,38 @@ mod tests {
         assert_eq!(stopped, ["a.mp4", "e.mp4"], "case-insensitive paths; local, WARNING, confirmed and unused items pass");
         project["reference_images"] = json!([]);
         assert!(blocked(&project, &visuals).is_empty(), "no reference photos, no gate");
+    }
+
+    #[test]
+    fn downloaded_photos_are_checked_again_before_they_join_the_set() {
+        let base = std::env::temp_dir().join(format!("dubflow-reference-fetch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (staging, folder) = (base.join("staging"), base.join("reference"));
+        fs::create_dir_all(&staging).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&800u32.to_be_bytes());
+        png.extend_from_slice(&600u32.to_be_bytes());
+        fs::write(staging.join("01.img"), &png).unwrap();
+        fs::write(staging.join("02.img"), b"<html>not an image</html>").unwrap();
+        fs::write(base.join("outside.img"), &png).unwrap();
+        let urls: Vec<String> = ["a", "b", "c", "d"].iter().map(|name| format!("https://down-vn.img.susercontent.com/file/{name}")).collect();
+        let answer = json!({"schema_version": 1, "items": [
+            {"file": "01.img", "error": ""}, {"file": "02.img", "error": ""},
+            {"file": "../outside.img", "error": ""}, {"file": "", "error": "Máy chủ ảnh từ chối (HTTP 403)\u{0007}"}]});
+        let (added, failed) = take_downloads(&staging, &folder, &urls, &answer.to_string()).unwrap();
+        assert_eq!(added.len(), 1);
+        assert_eq!((added[0]["w"].as_u64(), added[0]["h"].as_u64(), added[0]["from_url"].as_str()), (Some(800), Some(600), Some(urls[0].as_str())));
+        assert!(folder.join(added[0]["file"].as_str().unwrap().trim_start_matches("reference/")).is_file());
+        let reasons: Vec<&str> = failed.iter().map(|item| item["error"].as_str().unwrap()).collect();
+        assert!(reasons[0].starts_with("Không phải ảnh JPEG"), "an HTML page is refused by its bytes");
+        assert_eq!(reasons[1], "Không tải được ảnh", "a name outside the staging folder is never read");
+        assert_eq!(reasons[2], "Máy chủ ảnh từ chối (HTTP 403)");
+        assert!(take_downloads(&staging, &folder, &urls, "{\"error\": \"Chọn tối đa 10 ảnh\"}").unwrap_err().contains("tối đa 10"));
+        assert!(take_downloads(&staging, &folder, &urls, "not json").is_err());
+        assert!(staged_name("10.img") && !staged_name("1.img") && !staged_name("ab.img") && !staged_name("01.jpg"));
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

@@ -2067,7 +2067,7 @@ async function playableUrl(path: string): Promise<string | null> {
   return allowed ? versioned(path, convertFileSrc(allowed)) : null;
 }
 const productStudio = mountProductStudio(invoke, claudeKey, {
-  outputRoot, cpuOnly, roots: outputRoots, mediaUrl: playableUrl, fromQueue: () => void pickForProduct(),
+  outputRoot, cpuOnly, roots: outputRoots, mediaUrl: playableUrl, fromQueue: () => void pickForProduct(), onWindowMoved,
   edit: (video) => void editVideo({ id: video.outputPath, kind: "product", outputPath: video.outputPath, displayName: video.displayName }, "product"),
 });
 const compilation = mountCompilation(invoke, claudeKey, {

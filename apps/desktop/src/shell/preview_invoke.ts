@@ -1163,6 +1163,38 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       previewMatchReset(project);
       return previewSaved(dir, { ...project, reference_images: references }) as T;
     }
+    // #1111 Nguồn sản phẩm: the page is not drawn in the preview; a reading and the clipboard are answered like affiliate.rs.
+    case "affiliate_view_open": previewHubSite = String(args.site); console.info("[preview] affiliate_view_open", args.site); return `https://${previewHubSite}.example/` as T;
+    case "affiliate_view_bounds": case "affiliate_view_show": case "affiliate_view_hide": case "affiliate_view_back": case "affiliate_view_reload": return null as T;
+    case "affiliate_view_close": previewHubSite = ""; console.info("[preview] affiliate_view_close"); return null as T;
+    case "affiliate_read":
+      if (!previewHubSite) throw "Hãy mở trang Shopee hoặc TikTok Shop trước";
+      return {
+        platform: previewHubSite.startsWith("tiktok") ? "tiktok_shop" : "shopee",
+        productUrl: "https://shopee.vn/Binh-giu-nhiet-500ml-i.123.456", name: "Bình giữ nhiệt inox 500ml", price: "₫189.000",
+        description: "Giữ nóng 12 giờ, giữ lạnh 24 giờ.\nInox 304, nắp chống tràn.", shopName: "Gia Dụng Xanh", commission: "",
+        affiliateLinks: [], missing: ["Hoa hồng", "Link affiliate"],
+        images: ["https://down-vn.img.susercontent.com/file/preview-a", "https://down-vn.img.susercontent.com/file/preview-b",
+          "https://down-vn.img.susercontent.com/file/preview-c", "https://down-vn.img.susercontent.com/file/preview-d"],
+      } as T;
+    case "affiliate_clipboard_link": return "https://s.shopee.vn/PreviewAb12" as T;
+    case "product_reference_fetch": {
+      const dir = String(args.dir);
+      const project = previewProject(dir);
+      const references = Array.isArray(project.reference_images) ? project.reference_images as Record<string, unknown>[] : [];
+      const failed: Array<{ url: string; error: string }> = [];
+      let added = 0;
+      for (const url of args.urls as string[]) {
+        const sha = [...url].reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 7).toString(16).padStart(16, "0").repeat(4).slice(0, 64);
+        if (url.endsWith("-d")) failed.push({ url, error: "Máy chủ ảnh từ chối (HTTP 403)" });
+        else if (references.length < 10 && !references.some((item) => item.sha256 === sha)) {
+          references.push({ file: `reference/${sha.slice(0, 16)}.jpg`, sha256: sha, from_url: url, w: 800, h: 800 });
+          added += 1;
+        }
+      }
+      previewMatchReset(project);
+      return { ...(previewSaved(dir, { ...project, reference_images: references }) as Record<string, unknown>), added, failed } as T;
+    }
     case "product_reference_remove": {
       const dir = String(args.dir);
       const project = previewProject(dir);
@@ -1363,6 +1395,8 @@ const previewVoiceKeys = new Map<string, string[]>();
 /** Product runs: one video every 3 s (1.5 s when the narration is reused), cancellable. */
 /** ADR-0065 SKU projects in the browser preview, by folder. */
 const previewProjects = new Map<string, Record<string, unknown>>();
+/** The tab the Nguồn sản phẩm page shows in the preview ("" when closed). */
+let previewHubSite = "";
 /** #1109 match checks in the preview, by project folder: each item is "checked" in turn, one per second. */
 type PreviewMatch = { state: "RUNNING" | "COMPLETED" | "CANCELLED"; started: number; total: number; only: string[] | null; requestId: string | null };
 const previewMatches = new Map<string, PreviewMatch>();
