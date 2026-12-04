@@ -42,13 +42,54 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(unsure["status"], "WARNING")
         self.assertTrue(unsure["reason_vi"].startswith("AI chưa chắc chắn (450/1000)"))
         self.assertEqual(match.verdict({"status": "MISMATCH", "reason_vi": "Khác.", "confidence": 30, "differences": []})["status"], "WARNING")
-        for broken in (None, "MATCH", {"status": "OK", "reason_vi": "x", "confidence": 99}, {"status": "MATCH", "reason_vi": "", "confidence": 99},
-                       {"status": "MATCH", "reason_vi": "x", "confidence": True}, {"status": "MATCH", "reason_vi": "x"}):
-            with self.subTest(broken=broken):
-                found = match.verdict(broken)
-                self.assertEqual((found["status"], found["confidence"]), ("WARNING", 0))
         long = match.verdict({"status": "WARNING", "reason_vi": "dài " * 400, "confidence": 70, "differences": []})
         self.assertLessEqual(len(long["reason_vi"]), 300)
+
+    def test_a_0_to_100_answer_is_kept_on_the_0_to_1000_scale(self) -> None:
+        """The prompt asks for 0–100; product.json and the 500 threshold are 0–1000 (#1128)."""
+        def answered(confidence, status="MATCH"):
+            found = match.verdict({"status": status, "reason_vi": "Cùng kiểu dáng.", "confidence": confidence, "differences": []})
+            return found["status"], found["confidence"]
+        self.assertEqual(answered(85), ("MATCH", 850), "a real model's 85 is a sure match, not a warning")
+        self.assertEqual(answered(85, "MISMATCH"), ("MISMATCH", 850))
+        self.assertEqual(answered(50), ("MATCH", 500), "the threshold itself is sure enough")
+        self.assertEqual(answered(49), ("WARNING", 490))
+        self.assertEqual(answered(100), ("MATCH", 1000))
+        self.assertEqual(answered(85.0), ("MATCH", 850))
+        self.assertEqual(answered(85.4), ("MATCH", 854))
+        self.assertEqual(answered(0.85), ("MATCH", 850), "a 0–1 fraction is read as such")
+        self.assertEqual(answered(1.0), ("MATCH", 1000))
+        self.assertEqual(answered(1), ("WARNING", 10), "the integer 1 is 1/100")
+        self.assertEqual(answered(0), ("WARNING", 0))
+        self.assertEqual(answered(70, "WARNING"), ("WARNING", 700))
+
+    def test_an_answer_off_the_schema_or_the_scale_is_an_error(self) -> None:
+        """An error, not a warning: the gate stops it until the user checks again or confirms (#1128)."""
+        for broken in (None, "MATCH", "not json", {}, {"status": "OK", "reason_vi": "x", "confidence": 99},
+                       {"status": "match", "reason_vi": "x", "confidence": 99}, {"status": "MATCH", "reason_vi": "", "confidence": 99},
+                       {"status": "MATCH", "reason_vi": "   ", "confidence": 99}, {"status": "MATCH", "reason_vi": "x", "confidence": True},
+                       {"status": "MATCH", "reason_vi": "x"}, {"status": "MATCH", "reason_vi": "x", "confidence": "85"},
+                       {"status": "MATCH", "reason_vi": "x", "confidence": None}, {"status": "MATCH", "reason_vi": "x", "confidence": float("nan")},
+                       # off 0–100: 300 may mean 300/1000; it must never be clamped to a sure 1000
+                       {"status": "MATCH", "reason_vi": "x", "confidence": 101}, {"status": "MATCH", "reason_vi": "x", "confidence": 300},
+                       {"status": "MATCH", "reason_vi": "x", "confidence": 850}, {"status": "MATCH", "reason_vi": "x", "confidence": -5},
+                       {"status": "MATCH", "reason_vi": "x", "confidence": float("inf")}):
+            with self.subTest(broken=broken):
+                found = match.verdict(broken)
+                self.assertEqual((found["status"], found["confidence"]), ("ERROR", 0))
+                self.assertEqual(found["reason_vi"], match.OFF_SCHEMA)
+        self.assertIn("kiểm định lại hoặc tự xác nhận", match.OFF_SCHEMA)
+
+    def test_a_cached_verdict_keeps_its_0_to_1000_value(self) -> None:
+        """A cached answer is already 0–1000: read back, 920 stays 920 (it read as 1000 before #1128)."""
+        sure = match.verdict({"status": "MATCH", "reason_vi": "Đúng mẫu.", "confidence": 92, "differences": []})
+        self.assertEqual(match.verdict(sure, stored=True), sure)
+        unsure = match.verdict({"status": "MATCH", "reason_vi": "Có vẻ giống.", "confidence": 45, "differences": []})
+        again = match.verdict(unsure, stored=True)
+        self.assertEqual((again["status"], again["confidence"], again["reason_vi"]), ("WARNING", 450, unsure["reason_vi"]))
+        for broken in (1001, -1, 92.0, True, None):
+            with self.subTest(stored=broken):
+                self.assertEqual(match.verdict(sure | {"confidence": broken}, stored=True)["status"], "ERROR")
 
     def test_the_cache_key_changes_with_every_input(self) -> None:
         base = match.cache_key("a" * 64, "b" * 64, "claude", "m1")
@@ -112,14 +153,15 @@ class CheckTests(unittest.TestCase):
     def test_each_item_is_checked_and_recorded_in_the_project(self) -> None:
         status = self.check(request_id="mcp-20261204-120000-abcd")
         self.assertEqual(status["state"], "COMPLETED")
-        self.assertEqual(status["counts"], {"MATCH": 1, "WARNING": 1, "MISMATCH": 1, "ERROR": 1})
+        self.assertEqual(status["counts"], {"MATCH": 1, "MISMATCH": 1, "ERROR": 2})
         self.assertEqual(status["request_id"], "mcp-20261204-120000-abcd")
         # 3 frames for a 12 s clip, 5 for a 40 s one, 1 for a photo; each with the one reference photo first
         self.assertEqual(sorted(sum("image" in part for part in parts) for parts in self.asked), [2, 4, 6])
         items = self.items()
         self.assertEqual((items["short.mp4"]["match"]["status"], items["short.mp4"]["match"]["confidence"]), ("MATCH", 950))
         self.assertEqual((items["long.mp4"]["match"]["status"], items["long.mp4"]["use"]), ("MISMATCH", False), "a mismatch is unticked")
-        self.assertEqual(items["photo.jpg"]["match"]["status"], "WARNING")
+        photo = items["photo.jpg"]["match"]
+        self.assertEqual((photo["status"], photo["reason_vi"], photo["cache_key"]), ("ERROR", match.OFF_SCHEMA, ""), "an answer off the schema")
         self.assertEqual(items["missing.mp4"]["match"]["status"], "ERROR")
         self.assertIn("missing.mp4", items["missing.mp4"]["match"]["reason_vi"])
         self.assertRegex(items["short.mp4"]["match"]["cache_key"], r"^[0-9a-f]{64}$")
@@ -131,10 +173,29 @@ class CheckTests(unittest.TestCase):
         self.check()
         asked = len(self.asked)
         self.check()
-        self.assertEqual(len(self.asked), asked, "nothing new to ask")
+        self.assertEqual(len(self.asked), asked + 1, "only the answer off the schema (photo.jpg) is asked again")
+        self.assertEqual(self.items()["short.mp4"]["match"]["confidence"], 950, "a cached 950 stays 950")
+        self.answers["photo.jpg"] = {"status": "WARNING", "reason_vi": "Ảnh mờ.", "confidence": 60, "differences": []}
+        self.check()
+        self.assertEqual(len(self.asked), asked + 2)
+        self.assertEqual(self.items()["photo.jpg"]["match"]["status"], "WARNING")
+        self.check()
+        self.assertEqual(len(self.asked), asked + 2, "nothing new to ask")
         (self.folder / "reference" / "a1.jpg").write_bytes(JPEG + b"another photo")
         self.check(only=[self.items()["short.mp4"]["id"]])
-        self.assertEqual(len(self.asked), asked + 1, "a new reference set asks again")
+        self.assertEqual(len(self.asked), asked + 3, "a new reference set asks again")
+
+    def test_the_gate_stops_an_answer_off_the_schema(self) -> None:
+        """Off the schema is ERROR: the gate stops the clip until it is checked again or confirmed (#1128)."""
+        self.answers["short.mp4"] = {"status": "MATCH", "reason_vi": "Đúng mẫu.", "confidence": 300, "differences": []}
+        self.check()
+        clips = ["C:\\clips\\short.mp4", "C:\\clips\\long.mp4"]
+        self.assertEqual(self.items()["short.mp4"]["match"]["status"], "ERROR")
+        self.assertEqual([item["name"] for item in project.blocked(project.read_project(self.folder), clips)], ["short.mp4", "long.mp4"])
+        self.answers["short.mp4"] = {"status": "MATCH", "reason_vi": "Đúng mẫu.", "confidence": 85, "differences": []}
+        self.check(only=[self.items()["short.mp4"]["id"]])
+        self.assertEqual((self.items()["short.mp4"]["match"]["status"], self.items()["short.mp4"]["match"]["confidence"]), ("MATCH", 850))
+        self.assertEqual([item["name"] for item in project.blocked(project.read_project(self.folder), clips)], ["long.mp4"])
 
     def test_the_users_confirmation_survives_a_new_check(self) -> None:
         self.check()

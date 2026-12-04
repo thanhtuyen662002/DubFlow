@@ -4,6 +4,8 @@ Epic #1116, 8 issue lá #1108–#1115; báo cáo này thuộc issue #1126. Tài 
 
 > **Trạng thái:** toàn bộ 8 PR đã gộp vào `main` (`256f92d7`). **Chưa phát hành** bản nào: theo câu trả lời Q1, chỉ phát hành khi chủ dự án duyệt báo cáo này.
 >
+> **Cập nhật sau rà soát (#1128):** câu trả lời AI sai mẫu hoặc có `confidence` ngoài 0–100 giờ là ERROR (cổng chặn), không còn là WARNING. Kết quả đọc lại từ cache giữ nguyên thang 0–1000. Sau #1128, `tests/product` có 170 test (thêm 4), tất cả OK. Xem mục 5.4 và 5.5.
+>
 > **Cách đọc:** mục nào chưa chạy được trên trang thật, tài khoản thật hoặc khóa AI thật đều ghi **CHƯA KIỂM CHỨNG TRÊN MÔI TRƯỜNG THẬT**, kèm cách tự kiểm tra. Mọi con số trong báo cáo lấy từ code trên `main`, không phải từ kế hoạch.
 
 ---
@@ -390,6 +392,8 @@ Mỗi clip là một lần gọi. Cache làm lần kiểm định lại tốn 0 
 
 - **Khóa cache** = sha256 của: nội dung file (sha256 các byte), bộ ảnh mẫu (theo nội dung), `match-v1`, nhà cung cấp, model.
 - **Lưu tại** `<dự án>\.match\<khóa>.json`. Cùng clip, cùng ảnh mẫu thì không hỏi lại.
+- **Thang điểm:** AI trả `confidence` 0–100, lưu ×10 thành 0–1000 (85 thành 850/1000; 0,85 hiểu là 85). Kết quả đọc lại từ cache giữ nguyên giá trị 0–1000. Trước #1128, kết quả từ cache bị nhân 10 lần nữa và hiện 1000/1000.
+- Câu trả lời sai mẫu (ERROR) **không được lưu cache**, nên lần kiểm định sau hỏi lại AI.
 - File bị thay ở cùng đường dẫn thì có khóa mới và được hỏi lại.
 - Thêm hoặc xóa ảnh mẫu đưa mọi mục về UNCHECKED, kèm "Ảnh mẫu SKU đã đổi; hãy kiểm định lại.". Xác nhận thủ công của người dùng (`override`) được giữ.
 
@@ -397,12 +401,12 @@ Mỗi clip là một lần gọi. Cache làm lần kiểm định lại tốn 0 
 
 | Trường hợp | Xử lý |
 |---|---|
-| Trả lời sai dạng (thiếu trường, sai `status`, không có số) | WARNING, độ tin cậy 0: "AI trả lời không đúng mẫu nên chưa xác nhận được; hãy tự xem lại." |
+| Trả lời sai dạng (thiếu trường, sai `status`, lý do rỗng, không có số, hoặc số ngoài 0–100 như 300) | **ERROR** (từ #1128; trước đó là WARNING và lọt qua cổng), độ tin cậy 0: "AI trả lời không đúng mẫu nên chưa kiểm định được; hãy kiểm định lại hoặc tự xác nhận khớp mẫu." Không lưu cache. Cổng chặn như clip chưa kiểm định |
 | `confidence` < 500/1000 với MATCH hoặc MISMATCH | Thành WARNING: "AI chưa chắc chắn (N/1000): …". Không bao giờ là MATCH |
 | Một mục không đọc được (file hỏng, FFmpeg lỗi) hoặc AI lỗi riêng mục đó | Mục đó là ERROR, kiểm định chạy tiếp |
 | Lỗi KEY / BALANCE / QUOTA / MODEL / REFUSED | Dừng cả lượt (`status.json` có `error_code`). KEY thêm "Hãy nhập lại khóa API trong trang Bán hàng." |
 | AI lỗi, hết hạn mức, hoặc SKU không có ảnh gốc | Người dùng vẫn dựng được bằng "Tôi đã tự kiểm tra khớp mẫu, vẫn dựng" (ghi `override: true` cho từng mục). File của chính người dùng (`local`) không bị chặn |
-| Cổng | Chặn clip nguồn ngoài (`discover`, `1688`, `taobao`, `queue`) chưa MATCH/WARNING khi dự án có ảnh mẫu. Agent không xác nhận thay được |
+| Cổng | Chặn clip nguồn ngoài (`discover`, `1688`, `taobao`, `queue`) chưa MATCH/WARNING khi dự án có ảnh mẫu, kể cả ERROR do trả lời sai mẫu. Agent không xác nhận thay được |
 
 > CHƯA KIỂM CHỨNG TRÊN MÔI TRƯỜNG THẬT: chất lượng phân loại của AI thật trên clip Douyin/1688 thật. Test tự động và bản xem trước dùng câu trả lời giả. Cách kiểm tra: bước 6 ở mục 8.
 
