@@ -68,6 +68,8 @@ export const SOURCE_LIMIT = 12000;
 export type ProductRead = {
   platform: Exclude<Platform, "manual">;
   productUrl: string; name: string; price: string; description: string; shopName: string; commission: string;
+  /** Shown in the review only (a SKU project has no field for them): the rating, sold count and "Hoa hồng ước tính". */
+  rating: string; sold: string; estCommission: string;
   affiliateLinks: string[]; images: string[]; missing: string[];
 };
 
@@ -85,6 +87,7 @@ export function parseRead(value: unknown): ProductRead | null {
     productUrl: allowedUrl(raw.productUrl, PRODUCT_LINK_HOSTS) ?? "",
     name: text(raw.name, 120), price: text(raw.price, 60), description: text(raw.description, SOURCE_LIMIT),
     shopName: text(raw.shopName, 120), commission: text(raw.commission, 20),
+    rating: text(raw.rating, 20), sold: text(raw.sold, 60), estCommission: text(raw.estCommission, 60),
     affiliateLinks: links(raw.affiliateLinks, AFFILIATE_LINK_HOSTS, 5),
     images: links(raw.images, MEDIA_HOSTS, 20),
     missing: (Array.isArray(raw.missing) ? raw.missing : []).filter((item): item is string => typeof item === "string").map((item) => item.slice(0, 40)).slice(0, 8),
@@ -97,6 +100,14 @@ export function missingNote(read: ProductRead): string {
   const affiliate = read.missing.includes("Link affiliate")
     ? " Link affiliate: bấm “Lấy link” trên trang Affiliate rồi “Dán link Affiliate từ Clipboard”, hoặc dán tay." : "";
   return `Trang chưa hiện: ${read.missing.join(", ")}. Hãy nhập tay vào ô được đánh dấu.${affiliate}`;
+}
+
+/** What else the page showed (Shopee Affiliate's "Chi tiết Hoa hồng Sản phẩm"): the rate, the commission per order,
+ * the rating and the sold count; "" when it showed none of them. */
+export function readFacts(read: ProductRead): string {
+  const facts = [read.commission && `Hoa hồng ${read.commission}`, read.estCommission && `ước tính ${read.estCommission}/đơn`,
+    read.rating && `★ ${read.rating}`, read.sold].filter(Boolean);
+  return facts.length ? `Trang hiện: ${facts.join(" · ")}.` : "";
 }
 
 /** The fields the review saves into the Bán hàng page. */
@@ -116,6 +127,28 @@ export function reviewFields(read: ProductRead, page: PageFields): HubFields {
     shopName: read.shopName || page.shopName, commission: read.commission || page.commission,
     productUrl: read.productUrl || page.productUrl, affiliateLink: read.affiliateLinks[0] ?? page.affiliateLink,
   };
+}
+
+/** The Bán hàng page's fields the review saves into. */
+export const HUB_PAGE_KEYS = ["name", "price", "shopName", "commission", "productUrl", "affiliateLink"] as const;
+export type PageKey = (typeof HUB_PAGE_KEYS)[number];
+
+/** The Bán hàng page's fields once the review is saved: each value the review has; an empty one keeps what the page
+ * had (a shopee.vn page shows no commission, so the rate read on Shopee Affiliate, the affiliate link and the shop
+ * stay), unless the user emptied that field by hand in the review (`cleared`). */
+export function hubValues(page: PageFields, fields: Partial<HubFields>, cleared: readonly PageKey[] = []): PageFields {
+  const next = { ...page };
+  for (const key of HUB_PAGE_KEYS) {
+    const value = fields[key]?.trim() ?? "";
+    if (value) next[key] = value;
+    else if (cleared.includes(key)) next[key] = "";
+  }
+  return next;
+}
+
+/** The fields the user emptied by hand in the review: shown with a value, now empty. */
+export function clearedFields(shown: Partial<PageFields>, now: Partial<PageFields>): PageKey[] {
+  return HUB_PAGE_KEYS.filter((key) => Boolean(shown[key]?.trim()) && !now[key]?.trim());
 }
 
 /** The links typed in the review that are off the allowlists (named, and not saved). */
@@ -144,7 +177,7 @@ export function firstPicks(images: readonly string[], references: number): Set<s
   return new Set(images.slice(0, Math.min(FIRST_PICKS, room(references))));
 }
 
-// ---- Kho ứng viên (#1133) ---------------------------------------------------------------------------------------
+// ---- Kho ứng viên (#1133, #1137) --------------------------------------------------------------------------------
 
 /** A product's judgement in Kho ứng viên (`affiliate_candidates.rs::STATUSES`), with the label the dialog shows. */
 export const CANDIDATE_STATUSES = [
@@ -154,21 +187,32 @@ export const CANDIDATE_STATUSES = [
   { id: "project_created", label: "Đã tạo dự án" },
 ] as const;
 export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number]["id"];
-/** The orders Kho ứng viên lists in (`affiliate_candidates.rs::SORTS`). */
+/** The orders Kho ứng viên lists in (`affiliate_candidates.rs::SORTS`); the first is the default. */
 export const CANDIDATE_SORTS = [
-  { id: "scanned_desc", label: "Mới quét trước" },
-  { id: "commission_desc", label: "Hoa hồng cao trước" },
+  { id: "est_commission_desc", label: "Hoa hồng/đơn cao trước" },
+  { id: "commission_desc", label: "% hoa hồng cao trước" },
+  { id: "sold_desc", label: "Bán chạy trước" },
   { id: "price_desc", label: "Giá cao trước" },
+  { id: "scanned_desc", label: "Mới quét trước" },
 ] as const;
+/** The shop's label on a card (`affiliate_candidates.rs::BADGES`). */
+export const CANDIDATE_BADGES = [
+  { id: "mall", label: "Shopee Mall" },
+  { id: "preferred_plus", label: "Yêu thích+" },
+  { id: "preferred", label: "Yêu thích" },
+  { id: "normal", label: "Shop thường" },
+] as const;
+export type CandidateBadge = (typeof CANDIDATE_BADGES)[number]["id"];
 /** Products a page of the list asks for (the host gives at most 200). */
 export const CANDIDATE_PAGE = 50;
 
-/** One product of Kho ứng viên, as the host lists it. */
+/** One product of Kho ứng viên, as the host lists it: one shop's listing of one item (`candidateKey`), never merged by
+ * title. */
 export type Candidate = {
-  key: string; platform: "shopee" | "tiktok_shop"; title: string;
-  priceText: string; priceVnd: number | null; rateText: string; ratePct: number | null; amountText: string;
-  soldText: string; ratingText: string; shopName: string; productUrl: string; imageUrl: string;
-  scannedAt: number; status: CandidateStatus; note: string; projectDir: string;
+  candidateKey: string; platform: "shopee" | "tiktok_shop"; shopId: string; itemId: string; title: string;
+  priceText: string; priceVnd: number | null; rateText: string; ratePct: number | null; amountText: string; estVnd: number | null;
+  isXtra: boolean; badge: CandidateBadge; soldText: string; soldCount: number | null; ratingText: string; shopName: string;
+  productUrl: string; imageUrl: string; scannedAt: number; status: CandidateStatus; note: string; projectDir: string;
 };
 
 /** A page of Kho ứng viên (`affiliate_candidates.rs::list`). */
@@ -177,7 +221,9 @@ export type CandidatePage = { totalCount: number; filteredCount: number; offset:
 const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0);
 const known = (value: unknown, high: number): number | null =>
   (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= high ? value : null);
+const digits = (value: unknown): string => (typeof value === "string" && /^\d{1,24}$/.test(value) ? value : "");
 const STATUS_IDS: readonly string[] = CANDIDATE_STATUSES.map((status) => status.id);
+const BADGE_IDS: readonly string[] = CANDIDATE_BADGES.map((badge) => badge.id);
 
 /** One listed product checked again: null when its link is not on the Shopee / TikTok Shop allowlists. */
 export function parseCandidate(value: unknown): Candidate | null {
@@ -185,13 +231,15 @@ export function parseCandidate(value: unknown): Candidate | null {
   const raw = value as Record<string, unknown>;
   if (raw.platform !== "shopee" && raw.platform !== "tiktok_shop") return null;
   const productUrl = allowedUrl(raw.product_url, AFFILIATE_LINK_HOSTS);
-  const key = text(raw.key, 200);
-  if (!productUrl || !key) return null;
+  const candidateKey = text(raw.candidate_key, 200);
+  if (!productUrl || !candidateKey) return null;
   return {
-    key, platform: raw.platform, title: text(raw.title, 300),
+    candidateKey, platform: raw.platform, shopId: digits(raw.shop_id), itemId: digits(raw.item_id), title: text(raw.title, 300),
     priceText: text(raw.price_text, 60), priceVnd: known(raw.price_vnd, 1e12),
     rateText: text(raw.commission_rate_text, 40), ratePct: known(raw.commission_rate_pct, 100), amountText: text(raw.commission_amount_text, 60),
-    soldText: text(raw.sold_text, 60), ratingText: text(raw.rating_text, 20), shopName: text(raw.shop_name, 120),
+    estVnd: known(raw.est_commission_vnd, 1e12), isXtra: raw.is_xtra === true,
+    badge: (BADGE_IDS.includes(String(raw.shop_badge)) ? raw.shop_badge : "normal") as CandidateBadge,
+    soldText: text(raw.sold_text, 60), soldCount: known(raw.sold_count, 1e12), ratingText: text(raw.rating_text, 20), shopName: text(raw.shop_name, 120),
     productUrl, imageUrl: allowedUrl(raw.image_url, MEDIA_HOSTS) ?? "",
     scannedAt: count(raw.scanned_at), status: (STATUS_IDS.includes(String(raw.status)) ? raw.status : "new") as CandidateStatus,
     note: text(raw.note_vi, 500), projectDir: text(raw.project_dir, 1024),
@@ -209,25 +257,35 @@ export function parseCandidatePage(value: unknown): CandidatePage {
 }
 
 /** The dialog's filters, as the host's query (`affiliate_candidates_list`). */
-export type CandidateFilters = { platform: string; status: string; minRate: string; keyword: string; sort: string };
+export type CandidateFilters = { platform: string; status: string; minRate: string; badge: string; xtra: boolean; keyword: string; sort: string };
 export function candidateQuery(filters: CandidateFilters, offset: number): Record<string, unknown> {
   const rate = Number(filters.minRate.replace(",", "."));
   return {
     platform: ["shopee", "tiktok_shop"].includes(filters.platform) ? filters.platform : "all",
     status: STATUS_IDS.includes(filters.status) ? filters.status : "all",
     min_commission_pct: Number.isFinite(rate) && rate > 0 ? Math.min(rate, 100) : 0,
+    shop_badge: BADGE_IDS.includes(filters.badge) ? filters.badge : "all",
+    ...(filters.xtra ? { is_xtra: true } : {}),
     keyword: filters.keyword.replace(/\s+/g, " ").trim().slice(0, 100),
-    sort_by: CANDIDATE_SORTS.some((sort) => sort.id === filters.sort) ? filters.sort : "scanned_desc",
+    sort_by: CANDIDATE_SORTS.some((sort) => sort.id === filters.sort) ? filters.sort : CANDIDATE_SORTS[0].id,
     offset: Math.max(0, Math.floor(offset)), limit: CANDIDATE_PAGE,
   };
 }
 
-/** A product's facts on one line: price, commission, sold, rating, shop and site (only those the page showed). */
+/** "₫41.905" of an amount in đồng. */
+export function dong(value: number): string {
+  return `₫${Math.round(value).toLocaleString("vi-VN")}`;
+}
+
+/** A product's facts on one line: price, commission (with its estimate per order and Xtra), shop label, sold, rating,
+ * shop and site (only those the page showed). */
 export function candidateFacts(item: Candidate): string {
-  const commission = [item.rateText && `Hoa hồng ${item.rateText}`, item.amountText && (item.rateText ? `(${item.amountText})` : `Hoa hồng ${item.amountText}`)]
+  const amount = item.amountText || (item.estVnd !== null ? `~${dong(item.estVnd)}` : "");
+  const commission = [item.rateText && `Hoa hồng ${item.rateText}`, amount && (item.rateText ? `(${amount}/đơn)` : `Hoa hồng ${amount}/đơn`)]
     .filter(Boolean).join(" ");
-  return [item.priceText || "Chưa rõ giá", commission, item.soldText, item.ratingText && `★ ${item.ratingText}`, item.shopName,
-    item.platform === "shopee" ? "Shopee" : "TikTok Shop"].filter(Boolean).join(" · ");
+  const badge = item.badge === "normal" ? "" : CANDIDATE_BADGES.find((choice) => choice.id === item.badge)?.label ?? "";
+  return [item.priceText || "Chưa rõ giá", commission, item.isXtra && "XTRA", badge, item.soldText, item.ratingText && `★ ${item.ratingText}`,
+    item.shopName, item.platform === "shopee" ? "Shopee" : "TikTok Shop"].filter(Boolean).join(" · ");
 }
 
 /** What "Quét danh sách trên trang" did (`affiliate.rs::ListScan`). */

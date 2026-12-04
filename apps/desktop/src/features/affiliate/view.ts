@@ -2,14 +2,16 @@
  * presses "Lưu sản phẩm vào dự án", a review of what was read, and "Dán link Affiliate từ Clipboard". On 1688 / Taobao
  * (#1112) the user searches by image with the page's own picker ("Mở thư mục ảnh mẫu" opens the project's photos), and
  * "Lấy từ khóa & video từ trang" reads the Chinese titles and intro videos the page shows. "Quét danh sách trên trang"
- * (#1133) reads every product card the page shows into Kho ứng viên, which the dialog lists, filters and marks.
- * Everything read is shown as text or input values, never as HTML. */
+ * (#1133) reads every product card the page shows into Kho ứng viên, which the dialog lists, filters and marks (#1137:
+ * one shop's listing per product, never merged by title). Saving never empties a field the page already had unless the
+ * user empties it by hand in the review. Everything read is shown as text or input values, never as HTML. */
 import { confirmDialog } from "../../shell/confirm.ts";
 import { copyText } from "../../shell/copy.ts";
 import {
-  badLinks, CANDIDATE_SORTS, CANDIDATE_STATUSES, candidateFacts, candidateQuery, candidatesCount, firstPicks, HUB_SITES, missingNote,
-  parseCandidatePage, parseRead, parseScan, parseSource, reviewFields, room, savedNote, scanNote, SEARCH_SUFFIXES, searchText, siteKind,
-  sourceSavedNote, type Candidate, type HubFields, type HubSiteId, type PageFields, type ProductRead, type SourceRead,
+  badLinks, CANDIDATE_BADGES, CANDIDATE_SORTS, CANDIDATE_STATUSES, candidateFacts, candidateQuery, candidatesCount, clearedFields, firstPicks,
+  HUB_SITES, missingNote, parseCandidatePage, parseRead, parseScan, parseSource, readFacts, reviewFields, room, savedNote, scanNote,
+  SEARCH_SUFFIXES, searchText, siteKind, sourceSavedNote, type Candidate, type HubFields, type HubSiteId, type PageFields, type PageKey,
+  type ProductRead, type SourceRead,
 } from "./model.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -28,8 +30,13 @@ export type HubTarget = {
   projectLabel(): string;
   /** Reference photos the open project has. */
   references(): number;
-  /** Put the fields on the page and save the project now: its folder, or "" when none could be made. */
-  save(fields: HubFields): Promise<string>;
+  /** Put the fields on the page and save the project now: its folder, or "" when none could be made. An empty field
+   * keeps what the page had, unless it is one of `cleared` (emptied by hand in the review). */
+  save(fields: HubFields, cleared: readonly PageKey[]): Promise<string>;
+  /** Show a change saved elsewhere (an MCP client) before the review reads the page's fields. */
+  refresh(): Promise<void>;
+  /** Open this SKU project in Bán hàng (Kho ứng viên's "Mở trang" on a product that has one): whether it is open. */
+  openProject(dir: string): Promise<boolean>;
   /** Only the affiliate link, on the page and saved: the project's folder, or "". */
   saveLink(link: string): Promise<string>;
   /** The host's reply once photos joined the reference set. */
@@ -91,6 +98,8 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   let keywords: Array<{ text: string; use: boolean }> = [];
   let videoPicks = new Set<string>();
   let picks = new Set<string>();
+  /** The review's first values: a field shown with a value and saved empty was emptied by the user. */
+  let shownValues: Partial<PageFields> = {};
   let returnFocus: HTMLElement | null = null;
 
   function say(text: string, kind: "" | "error" | "ok" = ""): void {
@@ -252,8 +261,9 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     read = found;
     const values = reviewFields(found, target.page());
     for (const item of FIELDS) input(item.id).value = values[item.key];
+    shownValues = { ...values };
     picks = firstPicks(found.images, target.references());
-    $("#affiliate-missing").textContent = missingNote(found);
+    $("#affiliate-missing").textContent = [missingNote(found), readFacts(found)].filter(Boolean).join(" ");
     $("#affiliate-target").textContent = target.projectLabel();
     markMissing();
     showLinkProblems();
@@ -271,6 +281,8 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     try {
       const found = parseRead(await invoke<unknown>("affiliate_read"));
       if (!found) throw new Error("Không đọc được thông tin sản phẩm trên trang");
+      // The review starts from the project as saved now (an MCP client may have changed it meanwhile).
+      await target.refresh().catch(() => undefined);
       await invoke("affiliate_view_hide").catch(() => undefined);
       say("");
       startReview(found);
@@ -313,7 +325,7 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     reviewSave.disabled = true;
     say("Đang lưu vào dự án…");
     try {
-      const dir = await target.save(values);
+      const dir = await target.save(values, clearedFields(shownValues, values));
       if (!dir) {
         say("Chưa tạo được dự án: hãy nhập tên sản phẩm hoặc mã SKU rồi lưu lại.", "error");
         return;
@@ -529,9 +541,12 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   const platformFilter = $<HTMLSelectElement>("#affiliate-candidates-platform");
   const statusFilter = $<HTMLSelectElement>("#affiliate-candidates-status");
   const rateFilter = $<HTMLInputElement>("#affiliate-candidates-rate");
+  const badgeFilter = $<HTMLSelectElement>("#affiliate-candidates-badge");
+  const xtraFilter = $<HTMLInputElement>("#affiliate-candidates-xtra");
   const keywordFilter = $<HTMLInputElement>("#affiliate-candidates-keyword");
   const sortFilter = $<HTMLSelectElement>("#affiliate-candidates-sort");
   statusFilter.append(...CANDIDATE_STATUSES.map((status) => new Option(status.label, status.id)));
+  badgeFilter.replaceChildren(new Option("Tất cả", "all"), ...CANDIDATE_BADGES.map((badge) => new Option(badge.label, badge.id)));
   sortFilter.replaceChildren(...CANDIDATE_SORTS.map((sort) => new Option(sort.label, sort.id)));
   let shown: Candidate[] = [];
   let loading = 0;
@@ -573,7 +588,7 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     status.addEventListener("change", async () => {
       status.disabled = true;
       try {
-        await invoke("affiliate_candidates_mark", { keys: [item.key], status: status.value });
+        await invoke("affiliate_candidates_mark", { keys: [item.candidateKey], status: status.value });
         item.status = status.value as Candidate["status"];
         row.dataset.status = item.status;
         say(`Đã đánh dấu “${(item.title || "sản phẩm").slice(0, 60)}” là ${CANDIDATE_STATUSES.find((choice) => choice.id === item.status)?.label}.`, "ok");
@@ -587,13 +602,19 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     const visit = document.createElement("button");
     visit.type = "button";
     visit.className = "btn";
-    visit.textContent = "Mở trang sản phẩm";
-    visit.title = item.productUrl;
+    visit.textContent = "Mở trang";
+    visit.title = item.projectDir
+      ? `Mở ${item.productUrl} trong khung này và mở dự án ${item.projectDir} ở Bán hàng`
+      : `Mở ${item.productUrl} trong khung này`;
     visit.addEventListener("click", async () => {
       await showPage();
       say(`Đang mở ${item.productUrl}`);
       try {
         await invoke("affiliate_view_go", { url: item.productUrl });
+        // A product with a SKU project: "Lưu sản phẩm vào dự án" then saves into that project.
+        if (item.projectDir && await target.openProject(item.projectDir)) {
+          say(`Đã mở trang sản phẩm và dự án ${item.projectDir} ở Bán hàng.`, "ok");
+        }
       } catch (error) {
         say(`Không mở được trang sản phẩm: ${String(error).replace(/^Error: /, "").slice(0, 200)}`, "error");
       }
@@ -615,8 +636,8 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   /** The list again from the first page (`more`: the next page after what is shown). */
   async function loadCandidates(more = false): Promise<void> {
     const ticket = ++loading;
-    const filters = { platform: platformFilter.value, status: statusFilter.value, minRate: rateFilter.value, keyword: keywordFilter.value,
-      sort: sortFilter.value };
+    const filters = { platform: platformFilter.value, status: statusFilter.value, minRate: rateFilter.value, badge: badgeFilter.value,
+      xtra: xtraFilter.checked, keyword: keywordFilter.value, sort: sortFilter.value };
     moreButton.disabled = true;
     try {
       const page = parseCandidatePage(await invoke<unknown>("affiliate_candidates_list", { query: candidateQuery(filters, more ? shown.length : 0) }));
@@ -648,7 +669,7 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     keywordFilter.focus();
   });
   let typing = 0;
-  for (const control of [platformFilter, statusFilter, sortFilter]) control.addEventListener("change", () => void loadCandidates());
+  for (const control of [platformFilter, statusFilter, badgeFilter, xtraFilter, sortFilter]) control.addEventListener("change", () => void loadCandidates());
   for (const control of [rateFilter, keywordFilter]) control.addEventListener("input", () => {
     window.clearTimeout(typing);
     typing = window.setTimeout(() => void loadCandidates(), 250);

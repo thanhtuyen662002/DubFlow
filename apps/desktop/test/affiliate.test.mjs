@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
-  badLinks, CANDIDATE_SORTS, CANDIDATE_STATUSES, candidateFacts, candidateQuery, candidatesCount, firstPicks, HUB_SITES, MAX_REFERENCES,
-  mergeSource, missingNote, parseCandidate, parseCandidatePage, parseRead, parseScan, parseSource, reviewFields, room, savedNote, scanNote,
-  SEARCH_SUFFIXES, searchText, siteKind, SOURCE_LIMIT, sourceSavedNote, VIDEO_HOSTS,
+  badLinks, CANDIDATE_BADGES, CANDIDATE_SORTS, CANDIDATE_STATUSES, candidateFacts, candidateQuery, candidatesCount, clearedFields, firstPicks,
+  HUB_PAGE_KEYS, HUB_SITES, hubValues, MAX_REFERENCES, mergeSource, missingNote, parseCandidate, parseCandidatePage, parseRead, parseScan,
+  parseSource, readFacts, reviewFields, room, savedNote, scanNote, SEARCH_SUFFIXES, searchText, siteKind, SOURCE_LIMIT, sourceSavedNote,
+  VIDEO_HOSTS,
 } from "../src/features/affiliate/model.ts";
 import { SUFFIXES } from "../src/features/discovery/model.ts";
 import { MEDIA_HOSTS } from "../src/features/product/project.ts";
@@ -28,7 +29,12 @@ for (const name of ["READ_SCRIPT", "SOURCE_SCRIPT", "LIST_SCRIPT"]) {
     for (const forbidden of ["scrollIntoView", "WebSocket", "localStorage", "document.cookie", ".focus(", "window.open", "innerHTML ="]) {
       assert.ok(!script.includes(forbidden), `LIST_SCRIPT never uses ${forbidden}`);
     }
+    // #1137: cards are grouped by one shop's listing (shop + item id, else the link), never by their title.
+    const keyOf = script.split("const keyOf")[1].split("const shown")[0].replace(/\/\/[^\n]*/g, "");
+    assert.ok(!/title|innerText|textContent/.test(keyOf), "a product's key never comes from its text");
+    assert.ok(script.includes("groups.has(key)") && !/groups\.(has|set)\(title/.test(script));
   }
+  if (name === "READ_SCRIPT") assert.ok(/mạng xã hội\|social media/.test(script) && script.includes("estCommission"), "the commission detail page is read");
 }
 // LIST_SCRIPT runs only from the button's command, after the page's address is checked against the allowlist.
 const listScan = host.split("async fn affiliate_list_scan")[1].split("\n}\n")[0];
@@ -44,8 +50,11 @@ for (const command of ["affiliate::affiliate_list_scan", "affiliate::affiliate_v
 const store = readFileSync(new URL("../src-tauri/src/affiliate_candidates.rs", import.meta.url), "utf8");
 assert.deepEqual(CANDIDATE_STATUSES.map((status) => status.id),
   /const STATUSES: \[&str; \d+\] = \[([^\]]+)\]/.exec(store)[1].match(/"([^"]+)"/g).map((item) => item.slice(1, -1)));
-assert.deepEqual(CANDIDATE_SORTS.map((sort) => sort.id).sort(),
-  /const SORTS: \[&str; \d+\] = \[([^\]]+)\]/.exec(store)[1].match(/"([^"]+)"/g).map((item) => item.slice(1, -1)).sort());
+assert.deepEqual(CANDIDATE_SORTS.map((sort) => sort.id),
+  /const SORTS: \[&str; \d+\] = \[([^\]]+)\]/.exec(store)[1].match(/"([^"]+)"/g).map((item) => item.slice(1, -1)));
+assert.equal(CANDIDATE_SORTS[0].id, "est_commission_desc", "the largest commission per order first, as MCP lists it");
+assert.deepEqual(CANDIDATE_BADGES.map((badge) => badge.id),
+  /const BADGES: \[&str; \d+\] = \[([^\]]+)\]/.exec(store)[1].match(/"([^"]+)"/g).map((item) => item.slice(1, -1)));
 assert.ok(!/cookie|api_key|token/i.test(store.split("struct Candidate")[1].split("}")[0]), "a stored product keeps no cookie, key or token");
 // the image CDN allowlist is the same on both sides
 const rust = readFileSync(new URL("../src-tauri/src/product_project.rs", import.meta.url), "utf8");
@@ -55,7 +64,8 @@ assert.deepEqual([...MEDIA_HOSTS], rustMedia);
 // A reading is checked again: platform, links on the allowlists, photos on the CDN allowlist, text lengths.
 const reading = {
   platform: "shopee", productUrl: "https://shopee.vn/Noi-i.1.2", name: "N".repeat(300), price: "₫189.000", description: "Mô tả",
-  shopName: "Shop", commission: "12%", affiliateLinks: ["https://s.shopee.vn/Ab1", "https://evil.com/x", "javascript:alert(1)"],
+  shopName: "Shop", commission: "12%", rating: "4.9", sold: "Đã bán 10k+", estCommission: "₫41.905".repeat(20),
+  affiliateLinks: ["https://s.shopee.vn/Ab1", "https://evil.com/x", "javascript:alert(1)"],
   images: ["https://down-vn.img.susercontent.com/file/a", "https://evil.com/b.jpg", "http://cf.shopee.vn/file/c", 5],
   missing: ["Tên shop", 3],
 };
@@ -64,6 +74,10 @@ assert.equal(found.name.length, 120);
 assert.deepEqual(found.affiliateLinks, ["https://s.shopee.vn/Ab1"]);
 assert.deepEqual(found.images, ["https://down-vn.img.susercontent.com/file/a"]);
 assert.deepEqual(found.missing, ["Tên shop"]);
+assert.equal(found.estCommission.length, 60);
+assert.equal(readFacts({ ...found, estCommission: "₫41.905" }), "Trang hiện: Hoa hồng 12% · ước tính ₫41.905/đơn · ★ 4.9 · Đã bán 10k+.");
+assert.equal(readFacts({ ...found, commission: "", rating: "", sold: "", estCommission: "" }), "");
+assert.deepEqual([parseRead({ ...reading, rating: 5 }).rating, parseRead({ ...reading, sold: null }).sold], ["", ""]);
 assert.equal(parseRead({ ...reading, productUrl: "https://evil.com/" }).productUrl, "", "a product link off the allowlist is dropped");
 assert.equal(parseRead({ ...reading, platform: "lazada" }), null);
 assert.equal(parseRead(null), null);
@@ -79,6 +93,28 @@ assert.deepEqual(badLinks(values), []);
 assert.equal(badLinks({ productUrl: "https://evil.com/x", affiliateLink: "http://s.shopee.vn/x" }).length, 2);
 assert.match(missingNote({ ...found, missing: ["Hoa hồng", "Link affiliate"] }), /Trang chưa hiện: Hoa hồng, Link affiliate\..*Dán link Affiliate từ Clipboard/);
 assert.match(missingNote({ ...found, missing: [] }), /Đã đọc đủ/);
+
+// #1137: saving never writes an empty value over a field the page already has (a shopee.vn page shows no commission,
+// so the rate read on Shopee Affiliate, the affiliate link and the shop stay); only a field the user empties by hand in
+// the review is emptied. The SKU is not a field of the review: it is never touched.
+assert.deepEqual([...HUB_PAGE_KEYS], ["name", "price", "shopName", "commission", "productUrl", "affiliateLink"]);
+const before = { name: "Máy xay", price: "₫299.000", shopName: "Shop A", commission: "14,5%",
+  productUrl: "https://affiliate.shopee.vn/offer/product_offer/4567", affiliateLink: "https://s.shopee.vn/Ab1" };
+const shopeePage = { platform: "shopee", name: "Máy xay mới", price: "₫279.000", shopName: "", commission: "", description: "",
+  productUrl: "https://shopee.vn/May-xay-i.1.4567", affiliateLink: "" };
+assert.deepEqual(hubValues(before, shopeePage), { ...before, name: "Máy xay mới", price: "₫279.000", productUrl: "https://shopee.vn/May-xay-i.1.4567" });
+assert.deepEqual(hubValues(before, { commission: "  ", affiliateLink: "" }), before, "blank values change nothing");
+assert.deepEqual(hubValues(before, { commission: "" }, ["commission"]), { ...before, commission: "" }, "a field emptied by hand is emptied");
+assert.deepEqual(hubValues(before, { commission: " 12% " }, ["commission"]), { ...before, commission: "12%" });
+const shown = reviewFields({ ...found, commission: "", shopName: "", affiliateLinks: [] }, before);
+assert.equal(shown.commission, "14,5%", "the review shows the rate the page already has");
+assert.deepEqual(clearedFields(shown, shown), []);
+assert.deepEqual(clearedFields(shown, { ...shown, commission: " ", shopName: "" }), ["shopName", "commission"]);
+assert.deepEqual(clearedFields({ name: "", commission: "" }, { name: "", commission: "" }), [], "a field shown empty was not cleared");
+const productView = readFileSync(new URL("../src/features/product/view.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const putHub = productView.split("function putHub")[1].split("\n  }\n")[0];
+assert.ok(putHub.includes("hubValues(now, fields, cleared)") && !/value = ""/.test(putHub), "Bán hàng saves through hubValues only");
+assert.ok(!putHub.includes("#product-sku"), "the SKU is never written by the dialog");
 
 // The description joins "Mô tả sản phẩm" once, within its limit.
 assert.equal(mergeSource("", "Mới"), "Mới");
@@ -126,8 +162,9 @@ assert.equal(sourceSavedNote(0, 0, [], 0), "Chưa chọn từ khóa hay video n�
 
 // Kho ứng viên (#1133): every listed product is checked again on this side.
 const row = {
-  key: "shopee:456", platform: "shopee", title: "<img src=x onerror=alert(1)> Bình giữ nhiệt", price_text: "₫189.000", price_vnd: 189000,
-  commission_rate_text: "12%", commission_rate_pct: 12, commission_amount_text: "₫22.680", sold_text: "Đã bán 1,2k", rating_text: "4.9",
+  candidate_key: "shopee:456", platform: "shopee", shop_id: "123", item_id: "456", title: "<img src=x onerror=alert(1)> Bình giữ nhiệt",
+  price_text: "₫189.000", price_vnd: 189000, commission_rate_text: "12%", commission_rate_pct: 12, commission_amount_text: "₫22.680",
+  est_commission_vnd: 22680, is_xtra: false, shop_badge: "normal", sold_text: "Đã bán 1,2k", sold_count: 1200, rating_text: "4.9",
   shop_name: "Gia Dụng Xanh", product_url: "https://shopee.vn/Binh-i.123.456", image_url: "https://down-vn.img.susercontent.com/file/a",
   scanned_at: 1764800000000, status: "shortlisted", note_vi: "Ghi chú", project_dir: "D:\\Projects\\binh",
 };
@@ -135,6 +172,12 @@ const candidate = parseCandidate(row);
 assert.equal(candidate.title, row.title, "titles stay text (the dialog sets textContent, never HTML)");
 assert.equal(candidate.status, "shortlisted");
 assert.equal(candidate.ratePct, 12);
+assert.deepEqual([candidate.candidateKey, candidate.shopId, candidate.itemId, candidate.estVnd, candidate.soldCount, candidate.isXtra, candidate.badge],
+  ["shopee:456", "123", "456", 22680, 1200, false, "normal"]);
+assert.equal(parseCandidate({ ...row, candidate_key: "" }), null);
+assert.equal(parseCandidate({ ...row, key: "shopee:456", candidate_key: undefined }), null, "a row of the old shape is not listed");
+assert.deepEqual([parseCandidate({ ...row, shop_badge: "vip", is_xtra: "yes", shop_id: "12a" }).badge, parseCandidate({ ...row, is_xtra: "yes" }).isXtra,
+  parseCandidate({ ...row, shop_id: "12a" }).shopId], ["normal", false, ""]);
 assert.equal(parseCandidate({ ...row, product_url: "https://evil.com/x" }), null, "a product link off the allowlist is dropped");
 assert.equal(parseCandidate({ ...row, product_url: "javascript:alert(1)" }), null);
 assert.equal(parseCandidate({ ...row, platform: "lazada" }), null);
@@ -142,20 +185,24 @@ assert.equal(parseCandidate({ ...row, image_url: "https://evil.com/a.jpg" }).ima
 assert.equal(parseCandidate({ ...row, status: "deleted" }).status, "new");
 assert.equal(parseCandidate({ ...row, commission_rate_pct: 400, price_vnd: -1 }).ratePct, null);
 assert.equal(parseCandidate({ ...row, commission_rate_pct: 400, price_vnd: -1 }).priceVnd, null);
-assert.equal(candidateFacts(candidate), "₫189.000 · Hoa hồng 12% (₫22.680) · Đã bán 1,2k · ★ 4.9 · Gia Dụng Xanh · Shopee");
-assert.equal(candidateFacts({ ...candidate, priceText: "", rateText: "", amountText: "", soldText: "", ratingText: "", shopName: "", platform: "tiktok_shop" }),
+assert.equal(candidateFacts(candidate), "₫189.000 · Hoa hồng 12% (₫22.680/đơn) · Đã bán 1,2k · ★ 4.9 · Gia Dụng Xanh · Shopee");
+assert.equal(candidateFacts({ ...candidate, amountText: "", isXtra: true, badge: "mall" }),
+  "₫189.000 · Hoa hồng 12% (~₫22.680/đơn) · XTRA · Shopee Mall · Đã bán 1,2k · ★ 4.9 · Gia Dụng Xanh · Shopee");
+assert.equal(candidateFacts({ ...candidate, priceText: "", rateText: "", amountText: "", estVnd: null, soldText: "", ratingText: "", shopName: "", platform: "tiktok_shop" }),
   "Chưa rõ giá · TikTok Shop");
 const listed = parseCandidatePage({ total_count: 300, filtered_count: 120, offset: 50, limit: 50, has_more: true, skipped: 2,
   items: [row, { ...row, product_url: "https://evil.com/" }, null] });
 assert.deepEqual([listed.totalCount, listed.filteredCount, listed.offset, listed.hasMore, listed.skipped, listed.items.length], [300, 120, 50, true, 2, 1]);
 assert.deepEqual(parseCandidatePage(null), { totalCount: 0, filteredCount: 0, offset: 0, hasMore: false, skipped: 0, items: [] });
-assert.deepEqual(candidateQuery({ platform: "tiktok_shop", status: "shortlisted", minRate: "7,5", keyword: "  quạt   mini ", sort: "commission_desc" }, 100), {
-  platform: "tiktok_shop", status: "shortlisted", min_commission_pct: 7.5, keyword: "quạt mini", sort_by: "commission_desc", offset: 100, limit: 50,
+assert.deepEqual(candidateQuery({ platform: "tiktok_shop", status: "shortlisted", minRate: "7,5", badge: "preferred_plus", xtra: true,
+  keyword: "  quạt   mini ", sort: "sold_desc" }, 100), {
+  platform: "tiktok_shop", status: "shortlisted", min_commission_pct: 7.5, shop_badge: "preferred_plus", is_xtra: true, keyword: "quạt mini",
+  sort_by: "sold_desc", offset: 100, limit: 50,
 });
-assert.deepEqual(candidateQuery({ platform: "lazada", status: "x", minRate: "abc", keyword: "", sort: "random" }, -3), {
-  platform: "all", status: "all", min_commission_pct: 0, keyword: "", sort_by: "scanned_desc", offset: 0, limit: 50,
+assert.deepEqual(candidateQuery({ platform: "lazada", status: "x", minRate: "abc", badge: "vip", xtra: false, keyword: "", sort: "random" }, -3), {
+  platform: "all", status: "all", min_commission_pct: 0, shop_badge: "all", keyword: "", sort_by: "est_commission_desc", offset: 0, limit: 50,
 });
-assert.equal(candidateQuery({ platform: "all", status: "all", minRate: "500", keyword: "", sort: "" }, 0).min_commission_pct, 100);
+assert.equal(candidateQuery({ platform: "all", status: "all", minRate: "500", badge: "all", xtra: false, keyword: "", sort: "" }, 0).min_commission_pct, 100);
 // No limit on the store: totals are whatever the host counts.
 const scan = parseScan({ pageTotal: 2400, added: 1800, updated: 600, total: 12500, dropped: 0, remaining: 0 });
 assert.equal(scanNote(scan), "Đã quét thêm +1800 sản phẩm mới (cập nhật 600) · Tổng 12500 sản phẩm trong kho");
@@ -171,7 +218,7 @@ assert.equal(candidatesCount({ totalCount: 300, filteredCount: 120 }, 50), "120/
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 for (const label of [">Lưu sản phẩm vào dự án<", ">Dán link Affiliate từ Clipboard<", ">Nguồn sản phẩm…<", ">Lưu vào dự án<",
   ">Lấy từ khóa &amp; video từ trang<", ">Mở thư mục ảnh mẫu<", ">Tìm nguồn gốc bằng ảnh<", ">Tìm trên Khám phá<", ">Gắn vào SKU đang mở<",
-  ">Quét danh sách trên trang<", ">Kho ứng viên<", ">Xóa toàn bộ kho ứng viên<"]) {
+  ">Quét danh sách trên trang<", ">Kho ứng viên<", ">Xóa toàn bộ kho ứng viên<", "Chỉ HOA HỒNG XTRA<", ">Loại shop<"]) {
   assert.ok(html.includes(label), label);
 }
 const toolbar = html.split('id="affiliate-sites"')[1].split("</div>\n        </div>")[0];
@@ -185,6 +232,12 @@ const clearing = view.split('clearButton.addEventListener("click"')[1].split('$(
 assert.ok(clearing.indexOf("confirmDialog") >= 0 && clearing.indexOf("if (!sure) return;") > clearing.indexOf("confirmDialog")
   && clearing.indexOf("if (!sure) return;") < clearing.indexOf("affiliate_candidates_clear"), "the store is cleared only after “Xóa toàn bộ” is confirmed");
 assert.equal(view.split("affiliate_candidates_clear").length - 1, 1, "nothing else clears Kho ứng viên");
+// "Mở trang" loads the product's page in the dialog's frame and opens its SKU project when it has one; the review saves
+// with the fields the user emptied by hand, after showing what MCP may have changed.
+const visit = view.split('visit.textContent = "Mở trang";')[1].split("const copy")[0];
+assert.ok(visit.indexOf("affiliate_view_go") >= 0 && visit.indexOf("affiliate_view_go") < visit.indexOf("target.openProject(item.projectDir)"));
+assert.ok(view.includes("target.save(values, clearedFields(shownValues, values))") && view.includes("await target.refresh()"));
+assert.ok(view.includes("keys: [item.candidateKey]"), "a judgement names the product by its candidate_key");
 const results = html.split('id="result-bar"')[1].split("</div>")[0];
 assert.ok(results.indexOf('id="discover-attach"') >= 0 && results.indexOf('id="discover-attach"') < results.indexOf('id="discover-add"'),
   "“Gắn vào SKU đang mở” sits next to “Thêm vào Hàng đợi”");
