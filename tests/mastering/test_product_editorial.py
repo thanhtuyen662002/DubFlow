@@ -210,9 +210,8 @@ class PlanLogPairingTests(unittest.TestCase):
 class RenderFocusTests(unittest.TestCase):
     def test_focus_moves_the_crop_only(self):
         clip = render.Visual(Path("a.mp4"), 10_000)
-        plain = render.ffmpeg_argv(Path("ffmpeg"), [render.Segment(clip, 0, 3000)], Path("n.wav"), None, 0.1, 3000, Path("o.mp4"))
-        moved = render.ffmpeg_argv(Path("ffmpeg"), [render.Segment(clip, 0, 3000, (0.8, 0.3))], Path("n.wav"), None, 0.1, 3000,
-                                   Path("o.mp4"))
+        plain = render.picture_argv(Path("ffmpeg"), [render.Segment(clip, 0, 3000)], Path("s.wav"), 3000, Path("o.mp4"))
+        moved = render.picture_argv(Path("ffmpeg"), [render.Segment(clip, 0, 3000, (0.8, 0.3))], Path("s.wav"), 3000, Path("o.mp4"))
         graph_plain = plain[plain.index("-filter_complex") + 1]
         graph_moved = moved[moved.index("-filter_complex") + 1]
         self.assertNotEqual(graph_plain, graph_moved)

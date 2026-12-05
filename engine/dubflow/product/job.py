@@ -492,25 +492,83 @@ class Status:
             return False
 
 
-def run_ffmpeg(argv: list[str], cwd: Path, cancelled: Callable[[], bool] = lambda: False, *, poll_seconds: float = 0.5) -> None:
-    """Run FFmpeg, ending it early when ``cancelled()`` turns true."""
+FFMPEG_DEADLINE_SECONDS = 3600
+# An FFmpeg whose progress report has not moved (frame, output time, output bytes) for this long is stuck (#1164): a
+# graph can wait for good at 0 % CPU. It is stopped then instead of at the hour. Long enough for a slow machine's first
+# frame and for ``+faststart`` rewriting a long film once encoding is over.
+FFMPEG_STALL_SECONDS = 180.0
+# Where ``run_ffmpeg`` has FFmpeg write its ``-progress`` report, in the folder it runs in.
+FFMPEG_PROGRESS = "ffmpeg-progress.txt"
+_PROGRESS_KEYS = ("frame", "out_time_us", "total_size")
+
+
+def _progress_mark(path: Path) -> tuple[str, ...] | None:
+    """What FFmpeg's ``-progress`` report last said about the output (frame, time, bytes); None before any report."""
+    try:
+        with path.open("rb") as report:
+            report.seek(0, os.SEEK_END)
+            report.seek(max(0, report.tell() - 4096))
+            text = report.read().decode("ascii", "replace")
+    except OSError:
+        return None
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        key, _, value = line.partition("=")
+        if key in _PROGRESS_KEYS:
+            found[key] = value.strip()
+    return tuple(found.get(key, "") for key in _PROGRESS_KEYS) if found else None
+
+
+def run_ffmpeg(argv: list[str], cwd: Path, cancelled: Callable[[], bool] = lambda: False, *, poll_seconds: float = 0.5,
+               stall_seconds: float | None = FFMPEG_STALL_SECONDS, deadline_seconds: float = FFMPEG_DEADLINE_SECONDS) -> None:
+    """Run FFmpeg, ending it early when ``cancelled()`` turns true, when it makes no progress for ``stall_seconds``
+    (#1164; None: never) or after ``deadline_seconds``.
+
+    Progress is what FFmpeg reports with ``-progress``: the frame, output time and output size. An FFmpeg argv without
+    it gets one into ``FFMPEG_PROGRESS``; an argv that already names a report file is watched through that file; any
+    other (a pipe, not FFmpeg) has the deadline only. The clock starts with the run, so an FFmpeg that never reports
+    is stopped after ``stall_seconds`` too.
+    """
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     # A file, not a pipe: nobody reads a pipe while this waits.
     log = cwd / "ffmpeg-error.log"
+    progress, added = None, False
+    if stall_seconds is not None and argv:
+        if "-progress" in argv[:-1]:
+            named = argv[argv.index("-progress") + 1]
+            progress = None if named.startswith("pipe:") or named == "-" else cwd / named
+        elif Path(argv[0]).stem.lower() == "ffmpeg":
+            progress, added = cwd / FFMPEG_PROGRESS, True
+            progress.unlink(missing_ok=True)
+            argv = [argv[0], "-progress", str(progress), "-stats_period", "1", *argv[1:]]
     with log.open("wb") as errors:
         process = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors, creationflags=flags)
-        deadline = time.monotonic() + 3600
+        started = time.monotonic()
+        deadline = started + deadline_seconds
+        mark, moved = None, started
         while process.poll() is None:
-            if cancelled() or time.monotonic() > deadline:
+            now = time.monotonic()
+            stalled = False
+            if progress is not None and stall_seconds is not None:
+                current = _progress_mark(progress)
+                if current != mark:
+                    mark, moved = current, now
+                stalled = now - moved > stall_seconds
+            if cancelled() or stalled or now > deadline:
                 process.kill()
                 process.wait()
                 if cancelled():
                     raise Cancelled()
+                if stalled:
+                    raise ProductError(f"FFmpeg bị treo (không chạy tiếp trong {round(stall_seconds or 0)} giây) nên đã dừng. "
+                                       "Hãy render lại video này.")
                 raise ProductError("Render video quá lâu nên đã dừng")
             try:
                 process.wait(timeout=poll_seconds)
             except subprocess.TimeoutExpired:
                 pass
+    if added and progress is not None:
+        progress.unlink(missing_ok=True)
     if process.returncode != 0:
         detail = " ".join(log.read_bytes().decode("utf-8", "replace").split())[-300:]
         raise ProductError(f"Render video thất bại: {detail or 'FFmpeg lỗi'}")
@@ -873,12 +931,17 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                     segments, cleaned = cleaner.apply(segments, render.WIDTH / layout.media_height(spec.template))
                     check()
                     status.write(message=f"Đang render video {number}/{len(spec.variants)}…")
-                ffmpeg_runner(render.ffmpeg_argv(ffmpeg, segments, narration, spec.music,
-                                                 spec.music_volume, total_ms, partial, encoder=encoder, backdrop=backdrop,
-                                                 media_height=layout.media_height(spec.template), ducking=spec.ducking,
-                                                 **({"panel_color": f"0x{spec.look.panel:06X}"} if spec.look is not None else {})),
+                # the sound first, on its own, then the picture over it (#1164: one graph for both could stall)
+                sound = work / f"sound-{number}.wav"
+                ffmpeg_runner(render.sound_argv(ffmpeg, segments, narration, spec.music, spec.music_volume, total_ms, sound,
+                                                ducking=spec.ducking), work, cancelled)
+                check()
+                ffmpeg_runner(render.picture_argv(ffmpeg, segments, sound, total_ms, partial, encoder=encoder, backdrop=backdrop,
+                                                  media_height=layout.media_height(spec.template),
+                                                  **({"panel_color": f"0x{spec.look.panel:06X}"} if spec.look is not None else {})),
                               work, cancelled)
                 check()
+                sound.unlink(missing_ok=True)
                 os.replace(partial, final)
                 partial = None
                 _atomic_text(output_dir / f"script-{number}.txt", subtitles.unmarked(shown).strip() + "\n")

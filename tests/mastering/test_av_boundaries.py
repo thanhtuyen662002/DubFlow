@@ -125,11 +125,11 @@ class LegacyArgvTests(unittest.TestCase):
     def test_product_segments_end_on_the_grid(self):
         from engine.dubflow.product.render import Segment, Visual
         segments = [Segment(Visual(Path(f"c{k}.mp4"), 9000), 0, length) for k, length in enumerate([1237, 2011, 1550])]
-        argv = product_render.ffmpeg_argv(Path("ffmpeg"), segments, Path("n.wav"), None, 0.0, 4798, Path("o.mp4"))
+        argv = product_render.picture_argv(Path("ffmpeg"), segments, Path("s.wav"), 4798, Path("o.mp4"))
         graph = argv[argv.index("-filter_complex") + 1]
         for count in product_render.frame_counts([1237, 2011, 1550]):
             self.assertIn(f"trim=end_frame={count}", graph)
-        self.assertNotIn("trim=duration=", graph.split("[voice]")[0])
+        self.assertNotIn("trim=duration=", graph)
 
 
 class VerdictTests(unittest.TestCase):
