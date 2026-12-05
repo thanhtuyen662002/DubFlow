@@ -13,6 +13,7 @@ import {
   normalizeSettings, parseKeyChecks, promoteCheck,
   parseVoicePage, saveChoice, serviceOf, settingsAdvice, settingsFor, settingsSummary, sourceInfo, vietnameseAdvice, voiceTraits, withMegaProjects,
   type KeyCheck, type SourceInfo, type VibiChoice, type VibiModel, type VibiProvider, type VibiService, type VibiSettings, type VibiSource, type VibiVoice,
+  type VibiUseName,
 } from "./model.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -450,13 +451,22 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
   };
 }
 
+/** Each use's switch title; Bán hàng, Tổng hợp and Gói đăng bài read with VieNeu when theirs is off (Issue #1147). */
+const USE_TITLES: Record<VibiUseName, string> = {
+  dubbing: "Giọng đám mây (Vibi.pro, ElevenLabs)",
+  documentary: "Đọc bằng giọng Vibi.pro hoặc ElevenLabs",
+  product: "Bán hàng: đọc kịch bản bằng giọng đám mây",
+  compilation: "Tổng hợp: đọc lời dẫn bằng giọng đám mây",
+  package: "Gói đăng bài: đọc mở đầu, kết thúc bằng giọng đám mây",
+};
+
 /** The voice shown on a page, with "Chọn giọng…" and an on/off switch for that page's use. */
-export function vibiVoiceRow(studio: VibiStudio, use: "dubbing" | "documentary", onChange: (choice: VibiChoice) => void): {
+export function vibiVoiceRow(studio: VibiStudio, use: VibiUseName, onChange: (choice: VibiChoice) => void): {
   element: HTMLElement; refresh(): void; choice(): VibiChoice;
 } {
   const toggle = element("input", { type: "checkbox", className: "switch" });
   toggle.setAttribute("role", "switch");
-  const title = element("strong", { textContent: use === "dubbing" ? "Giọng đám mây (Vibi.pro, ElevenLabs)" : "Đọc bằng giọng Vibi.pro hoặc ElevenLabs" });
+  const title = element("strong", { textContent: USE_TITLES[use] });
   const summary = element("small", { className: "vibi-row-summary" });
   const pick = element("button", { type: "button", className: "btn small", textContent: "Chọn giọng…" });
   const fallback = element("small", { className: "vibi-row-fallback", hidden: true,
@@ -474,7 +484,8 @@ export function vibiVoiceRow(studio: VibiStudio, use: "dubbing" | "documentary",
   }
   async function choose(): Promise<void> {
     const choice = loadChoice();
-    const picked = await studio.open(choice.settings, use);
+    // Every use but documentary narration reads Vietnamese, as dubbing does.
+    const picked = await studio.open(choice.settings, use === "documentary" ? "documentary" : "dubbing");
     if (!picked) { refresh(); return; }
     const next = { ...choice, settings: picked, use: { ...choice.use, [use]: true } };
     saveChoice(next);
@@ -626,19 +637,18 @@ function keyListCard(invoke: Invoke, provider: VibiService, onChange: () => void
 
 /** Cài đặt › Giọng đọc: the Vibi.pro and ElevenLabs keys, their balance, the chosen voice and where it is used. */
 export function mountVibiSettings(container: HTMLElement, invoke: Invoke, studio: VibiStudio, onChange: () => void): { refresh(): void } {
-  const cards = (["vibi", "elevenlabs"] as const).map((provider) => keyListCard(invoke, provider, () => { dubbing.refresh(); documentary.refresh(); onChange(); }));
-  // One voice serves both rows: a change in either repaints both and the pages' rows.
-  const changed = () => { dubbing.refresh(); documentary.refresh(); keys.refresh(); onChange(); };
-  const dubbing = vibiVoiceRow(studio, "dubbing", changed);
-  const documentary = vibiVoiceRow(studio, "documentary", changed);
+  const repaint = () => { for (const row of rows) row.refresh(); };
+  const cards = (["vibi", "elevenlabs"] as const).map((provider) => keyListCard(invoke, provider, () => { repaint(); onChange(); }));
+  // One voice serves every row: a change in one repaints them all and the pages' rows.
+  const changed = () => { repaint(); keys.refresh(); onChange(); };
+  const rows = (["dubbing", "documentary", "product", "compilation", "package"] as const).map((use) => vibiVoiceRow(studio, use, changed));
   const keys = keyChoiceRow(onChange);
   const note = element("p", { className: "hint", textContent: "Mỗi khóa được Windows mã hóa và chỉ gửi tới đúng dịch vụ của nó (Vibi.pro hoặc ElevenLabs) khi tạo giọng hay kiểm tra số dư. Mỗi câu đã đọc được lưu lại trên máy, đọc lại không tốn thêm credit. Không khóa nào còn credit khi lồng tiếng: DubFlow tự dùng giọng có sẵn và báo lý do." });
-  container.replaceChildren(...cards.map((card) => card.element), element("div", { className: "vibi-uses" }, dubbing.element, documentary.element, keys.element), note);
+  container.replaceChildren(...cards.map((card) => card.element), element("div", { className: "vibi-uses" }, ...rows.map((row) => row.element), keys.element), note);
 
   /** Opening Cài đặt lists the keys and checks each one's credits (a check a minute old is reused). */
   async function refresh(): Promise<void> {
-    dubbing.refresh();
-    documentary.refresh();
+    repaint();
     keys.refresh();
     await Promise.all(cards.map((card) => card.load(false)));
   }

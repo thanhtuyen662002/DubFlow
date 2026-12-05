@@ -27,6 +27,16 @@ const REPORT_STATES: [&str; 6] = ["SAVED", "EXPORTING", "REJECTED", "FAILED", "S
 /// (the app's own choices), `matchConfirmed` (only the user confirms), `reuseAudioFrom` or `look`.
 const RENDER_KEYS: [&str; 19] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background", "template",
     "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta", "subtitles"];
+/// What an agent's Tổng hợp run may ask (`compilation.rs::CompilationRequest`, camelCase, Issue #1147). Never `cpuOnly`
+/// or the cloud voice's settings, which are the app's own.
+const COMPILATION_KEYS: [&str; 10] = ["title", "layout", "voiceId", "speed", "music", "musicVolume", "intro", "outro", "items", "outputRoot"];
+/// What an agent's Gói đăng bài run may ask (`package.rs::PackageRequest`, camelCase, Issue #1147).
+const PACKAGE_KEYS: [&str; 8] = ["outputPath", "intro", "outro", "voiceId", "speed", "music", "musicVolume", "background"];
+/// What an agent's documentary narration may ask (`docu.rs::docu_narrate`, Issue #1147): the project, and the English
+/// voice and speed read when the cloud voice cannot be.
+const NARRATE_KEYS: [&str; 3] = ["dir", "voice", "speed"];
+/// The cloud voice's services an agent's run may name; "profile" follows the profile's switch for that tool.
+const RUN_VOICE_SERVICES: [&str; 3] = ["profile", "vibi", "elevenlabs"];
 const OPTION_KEYS: [&str; 10] = ["dub", "voice_id", "source_language", "burn_in", "blur_auto", "separate_background", "multi_voice",
     "translation_engine", "voice_service", "voice_key"];
 /// Where one job's voice comes from (Issue #1146): the profile's choice, a service the profile's cloud voice is read
@@ -100,12 +110,29 @@ pub struct CreditsRequest {
     pub characters: u64,
 }
 
+/// An agent's run of Tổng hợp, Gói đăng bài or documentary narration with the profile's cloud voice (Issue #1147):
+/// `request` is checked here for its keys only; the app adds the voice and its own choices, and the command checks
+/// everything, as for the page's own request.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct ToolRequest {
+    pub id: String,
+    pub request: Value,
+    /// "profile" (the profile's switch for this tool), "vibi" or "elevenlabs".
+    pub voice_service: String,
+    /// The saved key (1-based) that starts the run.
+    pub voice_key: Option<u64>,
+}
+
 /// An agent's product render with Tối ưu hậu kỳ (#1115): `request` is checked here for its keys only; `product_render`
 /// checks everything in it, as for the page's own request.
 #[derive(Debug, PartialEq, Serialize)]
 pub struct RenderRequest {
     pub id: String,
     pub request: Value,
+    /// The cloud voice for this render (Issue #1147): "profile", "vibi" or "elevenlabs"; `None` reads as the profile's
+    /// switch for Bán hàng says.
+    pub voice_service: Option<String>,
+    pub voice_key: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -116,6 +143,9 @@ pub enum Taken {
     ProductMatch(MatchRequest),
     ProductRender(RenderRequest),
     VoiceCredits(CreditsRequest),
+    Compilation(ToolRequest),
+    Package(ToolRequest),
+    DocuNarrate(ToolRequest),
 }
 
 impl Taken {
@@ -126,6 +156,7 @@ impl Taken {
             Taken::ProductMatch(request) => &request.id,
             Taken::ProductRender(request) => &request.id,
             Taken::VoiceCredits(request) => &request.id,
+            Taken::Compilation(request) | Taken::Package(request) | Taken::DocuNarrate(request) => &request.id,
         }
     }
 }
@@ -230,6 +261,9 @@ fn read_request(path: &Path, name: &str) -> Result<Taken, String> {
         Some("product_match") if size <= MAX_BYTES => parse_match(&value, id).map(Taken::ProductMatch),
         Some("product_render") if size <= MAX_BYTES => parse_render(&value, id).map(Taken::ProductRender),
         Some("voice_credits") if size <= MAX_BYTES => parse_credits(&value, id).map(Taken::VoiceCredits),
+        Some("compilation") if size <= MAX_BYTES => parse_tool(&value, id, "compilation", &COMPILATION_KEYS).map(Taken::Compilation),
+        Some("package") if size <= MAX_BYTES => parse_tool(&value, id, "package", &PACKAGE_KEYS).map(Taken::Package),
+        Some("docu_narrate") if size <= MAX_BYTES => parse_tool(&value, id, "docu_narrate", &NARRATE_KEYS).map(Taken::DocuNarrate),
         _ if size > MAX_BYTES => Err("request is larger than 64 KiB".into()),
         _ => parse_request(&value, id).map(Taken::Dubbing),
     }
@@ -329,28 +363,68 @@ pub(crate) fn parse_credits(value: &Value, file_id: &str) -> Result<CreditsReque
     Ok(CreditsRequest { id: id.to_string(), profile, characters })
 }
 
-/// A product render request: an object of [`RENDER_KEYS`] with Tối ưu hậu kỳ on (anything else is the MCP server's own
-/// render and never comes here).
-pub(crate) fn parse_render(value: &Value, file_id: &str) -> Result<RenderRequest, String> {
+/// A run's own cloud voice (Issue #1147): the service ("profile", "vibi", "elevenlabs") and the saved key that starts it.
+fn run_voice(object: &Map<String, Value>) -> Result<(Option<String>, Option<u64>), String> {
+    let service = match object.get("voice_service") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(service)) if RUN_VOICE_SERVICES.contains(&service.as_str()) => Some(service.clone()),
+        Some(_) => return Err(format!("voice_service must be one of {}", RUN_VOICE_SERVICES.join(", "))),
+    };
+    let key = match object.get("voice_key") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_u64().filter(|key| (1..=crate::ai_keys::MAX_VOICE_KEYS as u64).contains(key))
+            .ok_or_else(|| format!("voice_key must be a key number from 1 to {}", crate::ai_keys::MAX_VOICE_KEYS))?),
+    };
+    if key.is_some() && service.is_none() {
+        return Err("voice_key needs voice_service".into());
+    }
+    Ok((service, key))
+}
+
+/// The envelope every agent run shares: schema 1, the kind, an id matching the file, a request object of `keys`, and the
+/// run's own cloud voice.
+fn parse_envelope<'a>(value: &'a Value, file_id: &str, kind: &str, keys: &[&str])
+                      -> Result<(&'a str, &'a Map<String, Value>, Option<String>, Option<u64>), String> {
     let object = value.as_object().ok_or("request must be an object")?;
     if object.get("schema_version") != Some(&Value::from(1)) {
-        return Err("unsupported request (schema_version 1, kind product_render)".into());
+        return Err(format!("unsupported request (schema_version 1, kind {kind})"));
     }
-    if let Some(key) = object.keys().find(|key| !["schema_version", "kind", "id", "created_at", "request"].contains(&key.as_str())) {
+    if let Some(key) = object.keys()
+        .find(|key| !["schema_version", "kind", "id", "created_at", "request", "voice_service", "voice_key"].contains(&key.as_str())) {
         return Err(format!("unknown field {}", key.chars().take(40).collect::<String>()));
     }
     let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
     if !valid_id(id) || id != file_id {
         return Err("id must be mcp-… and match the file name".into());
     }
-    let request = object.get("request").and_then(Value::as_object).ok_or("request must be the render request object")?;
-    if let Some(key) = request.keys().find(|key| !RENDER_KEYS.contains(&key.as_str())) {
+    let request = object.get("request").and_then(Value::as_object).ok_or(format!("request must be the {kind} request object"))?;
+    if let Some(key) = request.keys().find(|key| !keys.contains(&key.as_str())) {
         return Err(format!("unknown request field {}", key.chars().take(40).collect::<String>()));
     }
-    if !request.get("mastering").and_then(Value::as_str).is_some_and(|level| ["light", "balanced", "dynamic"].contains(&level)) {
-        return Err("request.mastering must be light, balanced or dynamic".into());
+    let (service, key) = run_voice(object)?;
+    Ok((id, request, service, key))
+}
+
+/// A product render request: an object of [`RENDER_KEYS`] with Tối ưu hậu kỳ on or the cloud voice (anything else is
+/// the MCP server's own render and never comes here).
+pub(crate) fn parse_render(value: &Value, file_id: &str) -> Result<RenderRequest, String> {
+    let (id, request, voice_service, voice_key) = parse_envelope(value, file_id, "product_render", &RENDER_KEYS)?;
+    let mastered = request.get("mastering").and_then(Value::as_str).is_some_and(|level| ["light", "balanced", "dynamic"].contains(&level));
+    if !mastered && voice_service.is_none() {
+        return Err("request.mastering must be light, balanced or dynamic (or the run names its voice_service)".into());
     }
-    Ok(RenderRequest { id: id.to_string(), request: Value::Object(request.clone()) })
+    if !mastered && request.get("mastering").is_some_and(|level| !level.is_null() && level != "off") {
+        return Err("request.mastering must be off, light, balanced or dynamic".into());
+    }
+    Ok(RenderRequest { id: id.to_string(), request: Value::Object(request.clone()), voice_service, voice_key })
+}
+
+/// An agent's Tổng hợp, Gói đăng bài or documentary narration with the cloud voice (Issue #1147): only a run that reads
+/// with it comes here (anything else is the MCP server's own run).
+pub(crate) fn parse_tool(value: &Value, file_id: &str, kind: &str, keys: &[&str]) -> Result<ToolRequest, String> {
+    let (id, request, voice_service, voice_key) = parse_envelope(value, file_id, kind, keys)?;
+    let voice_service = voice_service.ok_or("voice_service must be profile, vibi or elevenlabs")?;
+    Ok(ToolRequest { id: id.to_string(), request: Value::Object(request.clone()), voice_service, voice_key })
 }
 
 fn optional_bool(options: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
@@ -685,13 +759,76 @@ mod tests {
         }
         let taken = take_from(&inbox);
         let [Taken::ProductRender(found)] = taken.as_slice() else { panic!("one render request: {taken:?}") };
-        assert_eq!((found.id.as_str(), &found.request), (good, &body));
+        assert_eq!((found.id.as_str(), &found.request, &found.voice_service), (good, &body, &None));
         assert_eq!(serde_json::to_value(&taken[0]).unwrap()["kind"], "product_render");
         for (id, _, words) in &cases {
             let reason = fs::read_to_string(inbox.join("rejected").join(format!("{id}.json.reason.txt"))).unwrap();
             assert!(reason.contains(words), "{id}: {reason}");
         }
         write_report(&inbox, good, &json!({"state": "STARTED", "message": "Đang tạo", "run": r"D:\x\run-0123456789ab"})).unwrap();
+        let _ = fs::remove_dir_all(base);
+    }
+
+    /// Issue #1147: a render with the cloud voice comes through the app even without Tối ưu hậu kỳ, with its service and
+    /// key; Tổng hợp, Gói đăng bài and documentary narration come only with a cloud voice and their page's keys.
+    #[test]
+    fn runs_with_the_cloud_voice_carry_their_service_key_and_page_keys_only() {
+        let base = temp("tool-runs");
+        let inbox = base.join("inbox");
+        let envelope = |kind: &str, id: &str, body: Value, voice: Value| {
+            let mut value = json!({"schema_version": 1, "kind": kind, "id": id, "created_at": "2026-12-05T10:00:00Z", "request": body});
+            if let (Some(object), Some(voice)) = (value.as_object_mut(), voice.as_object()) {
+                object.extend(voice.clone());
+            }
+            value
+        };
+        let render = json!({"name": "Nồi", "voiceId": "vi-a", "variants": ["Mua ngay."], "visuals": [], "template": "chi-chu"});
+        let compilation = json!({"title": "Top 3", "layout": "cinema", "voiceId": "vi-a", "speed": 1.0, "music": null, "musicVolume": 0.15,
+            "intro": "Xin chào.", "outro": "", "items": [], "outputRoot": null});
+        let package = json!({"outputPath": r"D:\x\final_vi.mp4", "intro": "Mở đầu.", "outro": "", "voiceId": "vi-a", "speed": 1.0,
+            "music": null, "musicVolume": 0.15, "background": "keep"});
+        let narrate = json!({"dir": r"D:\docu\Phim", "voice": "am_michael", "speed": 1.0});
+        let good = [
+            ("product_render", "mcp-20261205-100000-10000001", render.clone(), json!({"voice_service": "profile"})),
+            ("compilation", "mcp-20261205-100000-10000002", compilation.clone(), json!({"voice_service": "vibi", "voice_key": 2})),
+            ("package", "mcp-20261205-100000-10000003", package.clone(), json!({"voice_service": "elevenlabs"})),
+            ("docu_narrate", "mcp-20261205-100000-10000004", narrate.clone(), json!({"voice_service": "profile", "voice_key": 1})),
+        ];
+        let bad = [
+            ("compilation", "mcp-20261205-100000-20000001", compilation.clone(), json!({}), "voice_service"),
+            ("package", "mcp-20261205-100000-20000002", package.clone(), json!({"voice_service": "built_in"}), "voice_service"),
+            ("docu_narrate", "mcp-20261205-100000-20000003", narrate.clone(), json!({"voice_service": "vibi", "voice_key": 11}), "voice_key"),
+            ("compilation", "mcp-20261205-100000-20000004", { let mut v = compilation.clone(); v["cpuOnly"] = json!(true); v },
+             json!({"voice_service": "vibi"}), "cpuOnly"),
+            ("package", "mcp-20261205-100000-20000005", { let mut v = package.clone(); v["vibi"] = json!({}); v },
+             json!({"voice_service": "vibi"}), "vibi"),
+            ("product_render", "mcp-20261205-100000-20000006", render.clone(), json!({"voice_key": 1}), "voice_key"),
+            ("product_render", "mcp-20261205-100000-20000007", { let mut v = render.clone(); v["mastering"] = json!("loud"); v },
+             json!({"voice_service": "profile"}), "mastering"),
+            ("docu_narrate", "mcp-20261205-100000-20000008", narrate.clone(), json!({"voice_service": "vibi", "profile": "p-1234abcd"}), "profile"),
+        ];
+        for (kind, id, body, voice) in &good {
+            fs::write(inbox.join(format!("{id}.json")), envelope(kind, id, body.clone(), voice.clone()).to_string()).unwrap();
+        }
+        for (kind, id, body, voice, _) in &bad {
+            fs::write(inbox.join(format!("{id}.json")), envelope(kind, id, body.clone(), voice.clone()).to_string()).unwrap();
+        }
+        let taken = take_from(&inbox);
+        assert_eq!(taken.len(), good.len(), "{taken:?}");
+        let kinds: Vec<Value> = taken.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].clone()).collect();
+        assert_eq!(kinds, vec![json!("product_render"), json!("compilation"), json!("package"), json!("docu_narrate")]);
+        let Taken::ProductRender(found) = &taken[0] else { panic!("render") };
+        assert_eq!((found.voice_service.as_deref(), found.voice_key, &found.request), (Some("profile"), None, &render));
+        let Taken::Compilation(found) = &taken[1] else { panic!("compilation") };
+        assert_eq!((found.voice_service.as_str(), found.voice_key, &found.request), ("vibi", Some(2), &compilation));
+        let Taken::Package(found) = &taken[2] else { panic!("package") };
+        assert_eq!((found.voice_service.as_str(), found.voice_key, &found.request), ("elevenlabs", None, &package));
+        let Taken::DocuNarrate(found) = &taken[3] else { panic!("narrate") };
+        assert_eq!((found.voice_service.as_str(), found.voice_key, &found.request), ("profile", Some(1), &narrate));
+        for (_, id, _, _, words) in &bad {
+            let reason = fs::read_to_string(inbox.join("rejected").join(format!("{id}.json.reason.txt"))).unwrap();
+            assert!(reason.contains(words), "{id}: {reason}");
+        }
         let _ = fs::remove_dir_all(base);
     }
 

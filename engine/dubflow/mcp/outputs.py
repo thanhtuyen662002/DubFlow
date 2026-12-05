@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from engine.dubflow.docu.project import DocuError, write_json
-from engine.dubflow.mcp import leased, studio
+from engine.dubflow.mcp import leased, studio, voices as cloud_voices
 
 FINAL_NAME = "final_vi.mp4"
 COMPILATION_PREFIX = "Tong hop - "
@@ -90,10 +90,13 @@ TOOLS = [
           "kind package.",
           {"video": _VIDEO, "intro": {"type": "string", "maxLength": 600}, "outro": {"type": "string", "maxLength": 600},
            "voice_id": {**_VOICE, "description": "Default: the video's own dubbing voice"}, "speed": _SPEED, "music": _MUSIC,
-           "music_volume": _VOLUME, "background": {"type": "string", "enum": ["keep", "replace", "duck"]}, "cpu_only": _CPU},
+           "music_volume": _VOLUME, "background": {"type": "string", "enum": ["keep", "replace", "duck"]}, "cpu_only": _CPU,
+           "voice_service": cloud_voices.RUN_VOICE_SERVICE_ARG, "voice_key": cloud_voices.VOICE_KEY_ARG},
           ["video"]),
     _tool("get_video_job", "State of a Shorts, Đổi khung or Gói đăng bài run on a dubbed video (RUNNING, COMPLETED, FAILED, "
-          "CANCELLED), its message and the files it made.", {"video": _VIDEO, "kind": _KIND}, ["video", "kind"], read_only=True),
+          "CANCELLED), its message and the files it made. With request (a Gói đăng bài with the cloud voice): the app's "
+          "answer first (WAITING_FOR_APP, IN_APP, STARTED, REJECTED).",
+          {"video": _VIDEO, "kind": _KIND, "request": {"type": "string", "description": "The request id a run with the cloud voice returned (Issue #1147)"}}, ["video", "kind"], read_only=True),
     _tool("cancel_video_job", "Stop a running Shorts, Đổi khung or Gói đăng bài run.", {"video": _VIDEO, "kind": _KIND}, ["video", "kind"]),
     _tool("suggest_post", "DubFlow's offline post suggestion for a dubbed video, from its Vietnamese subtitles: titles, a description, "
           "hashtags and keywords (no AI). Use it as a starting point; write the final post yourself.",
@@ -114,10 +117,12 @@ TOOLS = [
                                               "start_ms": {"type": "integer", "minimum": 0}, "end_ms": {"type": "integer", "minimum": 1}}}},
            "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output'; default the active profile's "
                            "output_folder (Thư mục kết quả), else the first video's"},
-           "cpu_only": _CPU},
+           "cpu_only": _CPU, "voice_service": cloud_voices.RUN_VOICE_SERVICE_ARG, "voice_key": cloud_voices.VOICE_KEY_ARG},
           ["title", "layout", "voice_id", "items"]),
     _tool("get_compilation", "Progress of a Ghép video run (RUNNING, COMPLETED, FAILED, CANCELLED), done/total, the message, and "
-          "compilation.mp4, chapters and description when done.", {"run": _RUN}, ["run"], read_only=True),
+          "compilation.mp4, chapters and description when done. With request instead of run (a run with the cloud voice): the "
+          "app's answer first (WAITING_FOR_APP, IN_APP, STARTED with the run, REJECTED).",
+          {"run": _RUN, "request": {"type": "string", "description": "The request id a run with the cloud voice returned (Issue #1147)"}}, [], read_only=True),
     _tool("list_compilations", "Ghép video runs, newest first, with their state.",
           {"root": {"type": "string", "description": "A 'DubFlow Output' folder; default the one in the active profile's "
                     "output_folder and the user's Videos one"}}, [], read_only=True),
@@ -167,9 +172,14 @@ def _work(video: Path, kind: str) -> Path:
     return video.parent / ".dubflow-work" / kind
 
 
-def video_job(video_value: Any, kind: str) -> dict[str, Any]:
+def video_job(video_value: Any, kind: str, *, request: Any = None, data_root: Path | None = None) -> dict[str, Any]:
     if kind not in KINDS:
         raise DocuError("kind phải là shorts, reframe hoặc package")
+    if request is not None:  # Issue #1147: a Gói đăng bài the app started with the cloud voice
+        if data_root is None:
+            raise DocuError("Không tìm thấy hộp thư của DubFlow")
+        found = cloud_voices.run_state(data_root, request)
+        return {**found, **video_job(video_value, kind)} if found["request_state"] == "STARTED" else found
     video = finished_video(video_value)
     status = _read(_work(video, kind) / "status.json", 1024 * 1024)
     if not isinstance(status, dict):
@@ -346,7 +356,7 @@ def make_landscape(args: dict[str, Any], install: Any, *, probe: Callable[[Path]
     return start_video_job("reframe", video, spec, install, **options)
 
 
-def package(args: dict[str, Any], install: Any, **options: Any) -> dict[str, Any]:
+def package(args: dict[str, Any], install: Any, *, data_root: Path | None = None, **options: Any) -> dict[str, Any]:
     video = finished_video(args.get("video"))
     voices = studio.voices(install.app_root)
     voice_id = args.get("voice_id") or recorded_voice(video.parent, install.app_root) or (voices[0]["voice_id"] if voices else None)
@@ -356,6 +366,15 @@ def package(args: dict[str, Any], install: Any, **options: Any) -> dict[str, Any
             "outro": str(args.get("outro") or "").strip(), "voice_id": voice_id, "speed": float(args.get("speed") or 1.0),
             "music": _music(args.get("music")), "music_volume": float(args.get("music_volume", 0.15)),
             "background": args.get("background") or "keep"}
+    # Issue #1147: with the profile's cloud voice the app makes the package (it holds the keys)
+    voice = cloud_voices.tool_voice(args, data_root=data_root, use="package")
+    if voice is not None and data_root is not None:
+        request = {"outputPath": str(video), "intro": spec["intro"], "outro": spec["outro"], "voiceId": voice_id, "speed": spec["speed"],
+                   "music": spec["music"], "musicVolume": spec["music_volume"], "background": spec["background"]}
+        return {"video": str(video), "kind": "package",
+                **cloud_voices.app_run("package", request, voice, data_root=data_root,
+                                       next_step="get_video_job with kind package and request: this id until it is STARTED, then "
+                                                 "with kind package alone until COMPLETED")}
     return start_video_job("package", video, spec, install, cpu_only=args.get("cpu_only") is True, **options)
 
 
@@ -386,7 +405,7 @@ def _folder_title(title: str) -> str:
 
 
 def create_compilation(args: dict[str, Any], install: Any, *, record_run: Callable[[str, Path], None],
-                       spawn: Callable[..., None] = studio._spawn) -> dict[str, Any]:
+                       spawn: Callable[..., None] = studio._spawn, data_root: Path | None = None) -> dict[str, Any]:
     from engine.dubflow.compilation.job import load_spec
     from engine.dubflow.product.job import ProductError
 
@@ -418,6 +437,19 @@ def create_compilation(args: dict[str, Any], install: Any, *, record_run: Callab
         first = Path(items[0]["video"])
         base = next(parent for parent in first.parents if parent.name == "DubFlow Output").parent
     intro, outro = str(args.get("intro") or "").strip(), str(args.get("outro") or "").strip()
+    # Issue #1147: with the profile's cloud voice the app makes the compilation (it holds the keys); compilation.rs checks it
+    voice = cloud_voices.tool_voice(args, data_root=data_root, use="compilation")
+    if voice is not None and data_root is not None:
+        request = {"title": title, "layout": args.get("layout"), "voiceId": voice_id, "speed": float(args.get("speed") or 1.0),
+                   "music": _music(args.get("music")), "musicVolume": float(args.get("music_volume", 0.15)), "intro": intro,
+                   "outro": outro, "outputRoot": str(base) if args.get("output_root") else None,
+                   "items": [{"video": item["video"], "title": item["title"], "lead": item["lead"], "score": item["score"],
+                              "pros": item["pros"], "cons": item["cons"], "startMs": item.get("start_ms"), "endMs": item.get("end_ms")}
+                             for item in items]}
+        return {"parts": len(items),
+                **cloud_voices.app_run("compilation", request, voice, data_root=data_root,
+                                       next_step="get_compilation with request: this id until it is STARTED with the run, then "
+                                                 "get_compilation with that run until COMPLETED (several minutes)")}
     spec = {"schema_version": 1, "title": title, "layout": args.get("layout"), "voice_id": voice_id,
             "speed": float(args.get("speed") or 1.0), "music": _music(args.get("music")),
             "music_volume": float(args.get("music_volume", 0.15)), "intro": intro, "outro": outro, "items": items}
@@ -457,7 +489,12 @@ def _compilation_dir(value: Any) -> Path:
     return path
 
 
-def compilation(run_value: Any) -> dict[str, Any]:
+def compilation(run_value: Any, *, request: Any = None, data_root: Path | None = None) -> dict[str, Any]:
+    if request is not None:  # Issue #1147: a compilation the app started with the cloud voice
+        if data_root is None:
+            raise DocuError("Không tìm thấy hộp thư của DubFlow")
+        found = cloud_voices.run_state(data_root, request)
+        return {**found, **compilation(found["run"])} if found["request_state"] == "STARTED" and found.get("run") else found
     run = _compilation_dir(run_value)
     status = _read(run / ".dubflow-work" / "status.json", 1024 * 1024)
     status = status if isinstance(status, dict) else {}

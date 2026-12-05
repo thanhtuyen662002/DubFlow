@@ -1,5 +1,6 @@
 import { buildRequest, charCount, parseInfo, parseStatus, type PackageInfo, type PackageStatus } from "./model.ts";
 import { fileName } from "../product/model.ts";
+import { loadChoice as loadVibiChoice, toolVoice } from "../vibi/model.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
 type Job = { id: string; outputPath: string | null; status: { state: string } };
@@ -72,7 +73,8 @@ export function mountPackage(invoke: Invoke, settings: { cpuOnly(): boolean }): 
     const token = ++generation, outputPath = path;
     show({ state: "RUNNING", message: "Đang khởi động đóng gói…" });
     try {
-      await invoke("package_video", { request });
+      // Issue #1147: the profile's cloud voice when Gói đăng bài's switch is on; VieNeu otherwise and as its fallback
+      await invoke("package_video", { request: { ...request, ...toolVoice(loadVibiChoice(), "package") } });
       if (token !== generation) return;
       watch(outputPath, token);
       await poll(outputPath, token);

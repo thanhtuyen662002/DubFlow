@@ -338,17 +338,70 @@ pub async fn vibi_sample(settings: Value, text: Option<String>) -> Result<String
 /// `--vibi <file>` for the narration, with the settings (and the job's key plan, Issue #1146) written into the
 /// project's work folder, and the keys for the narration's environment.
 pub(crate) fn narration_settings(work: &Path, settings: &Value, plan: Option<&Value>) -> Result<(Vec<OsString>, Vec<Secret>), String> {
+    write_narration(work, settings, plan, job_secrets)
+}
+
+/// The keys of a tool that can read with VieNeu instead (Issue #1147): none saved is not an error, the engine reads
+/// with VieNeu and says why.
+fn tool_secrets(service: &'static str, provider: &str, plan: Option<&Value>) -> Result<Vec<Secret>, String> {
+    Ok(job_secrets(service, provider, plan).unwrap_or_default())
+}
+
+/// `--vibi <file>` for Bán hàng, Tổng hợp and Gói đăng bài (Issue #1147): as `narration_settings`, but a voice with no
+/// saved key still starts the job, which then reads with VieNeu and says why.
+pub(crate) fn tool_narration(work: &Path, settings: &Value, plan: Option<&Value>) -> Result<(Vec<OsString>, Vec<Secret>), String> {
+    write_narration(work, settings, plan, tool_secrets)
+}
+
+/// A run made with a cloud voice, made again (Issue #1147): the voice and key plan it was made with, read back from its
+/// work folder, with the keys saved today; its narration stays its own. None when the run was read with VieNeu.
+pub(crate) fn narration_again(work: &Path) -> Result<Option<(Vec<OsString>, Vec<Secret>)>, String> {
+    again_in(work, tool_secrets)
+}
+
+const SETTINGS_FILE: &str = "vibi_voice.json";
+const SETTINGS_LIMIT: u64 = 64 * 1024;
+
+/// The settings file's place in `work`; refused when a link, a folder or anything but a plain file sits at its name.
+fn settings_path(work: &Path) -> Result<PathBuf, String> {
+    let path = work.join(SETTINGS_FILE);
+    if fs::symlink_metadata(&path).is_ok_and(|metadata| crate::edit::is_link(&metadata) || !metadata.is_file()) {
+        return Err(fail("Tệp cài đặt giọng đám mây không an toàn (lối tắt hoặc thư mục); hãy tạo lại ở thư mục khác"));
+    }
+    Ok(path)
+}
+
+fn write_narration(work: &Path, settings: &Value, plan: Option<&Value>,
+                   secrets: impl FnOnce(&'static str, &str, Option<&Value>) -> Result<Vec<Secret>, String>)
+                   -> Result<(Vec<OsString>, Vec<Secret>), String> {
     let (mut settings, service) = checked_settings(settings)?;
     let plan = checked_plan(plan, provider_of(&settings))?;
-    let keys = job_secrets(service, provider_of(&settings), plan.as_ref())?;
+    let keys = secrets(service, provider_of(&settings), plan.as_ref())?;
     if let (Some(object), Some(plan)) = (settings.as_object_mut(), plan) {
         object.insert("plan".to_owned(), plan);
     }
     fs::create_dir_all(work).map_err(|_| fail("Không tạo được thư mục làm việc"))?;
-    let path = work.join("vibi_voice.json");
+    let path = settings_path(work)?;
     fs::write(&path, serde_json::to_vec_pretty(&settings).map_err(|error| fail(error.to_string()))?)
         .map_err(|_| fail("Không ghi được cài đặt giọng Vibi.pro"))?;
     Ok((vec!["--vibi".into(), path.into_os_string()], keys))
+}
+
+fn again_in(work: &Path, secrets: impl FnOnce(&'static str, &str, Option<&Value>) -> Result<Vec<Secret>, String>)
+            -> Result<Option<(Vec<OsString>, Vec<Secret>)>, String> {
+    let path = settings_path(work)?;
+    let unreadable = || fail("Không đọc được cài đặt giọng đám mây của lần tạo này");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(unreadable()),
+    };
+    if bytes.len() as u64 > SETTINGS_LIMIT {
+        return Err(unreadable());
+    }
+    let mut settings: Value = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    let plan = settings.as_object_mut().and_then(|object| object.remove("plan"));
+    write_narration(work, &settings, plan.as_ref(), secrets).map(Some)
 }
 
 #[cfg(test)]
@@ -363,6 +416,44 @@ mod tests {
         assert!(checked_settings(&json!({"provider": "elevenlabs"})).is_err());
         assert!(checked_settings(&json!({"provider": "elevenlabs", "voice_id": "a", "pad": "x".repeat(5000)})).is_err());
         assert!(checked_settings(&json!("elevenlabs")).is_err());
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dubflow-vibi-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn fake(service: &'static str, _provider: &str, _plan: Option<&Value>) -> Result<Vec<Secret>, String> {
+        Ok(vec![(if service == "elevenlabs" { "DUBFLOW_ELEVENLABS_KEY" } else { "DUBFLOW_VIBI_KEY" }, "sk_test".to_owned())])
+    }
+
+    /// Issue #1147: a run made with a cloud voice is made again with the voice and key plan it was made with; a run read
+    /// with VieNeu has no settings file and stays on VieNeu; a link or folder at the file's name is refused.
+    #[test]
+    fn a_run_made_again_keeps_its_cloud_voice_and_plan() {
+        let work = scratch("again");
+        assert!(again_in(&work, fake).unwrap().is_none());
+        let settings = json!({"provider": "elevenlabs", "voice_id": "abc", "model_id": "eleven_turbo_v2_5"});
+        let (args, keys) = write_narration(&work, &settings, Some(&json!({"choice": "in_order", "key": 2})), fake).unwrap();
+        assert_eq!(args[0], OsString::from("--vibi"));
+        assert_eq!(keys, vec![("DUBFLOW_VIBI_KEY", "sk_test".to_owned())]);
+        let written: Value = serde_json::from_slice(&fs::read(work.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(written["plan"], json!({"choice": "in_order", "key": 2}));
+        let (again, _) = again_in(&work, fake).unwrap().unwrap();
+        assert_eq!(again, args);
+        let rewritten: Value = serde_json::from_slice(&fs::read(work.join(SETTINGS_FILE)).unwrap()).unwrap();
+        assert_eq!(rewritten, written, "the same voice and plan");
+        fs::write(work.join(SETTINGS_FILE), b"{\"provider\": \"openai\"}").unwrap();
+        assert!(again_in(&work, fake).is_err());
+        fs::write(work.join(SETTINGS_FILE), vec![b' '; SETTINGS_LIMIT as usize + 1]).unwrap();
+        assert!(again_in(&work, fake).is_err());
+        fs::remove_file(work.join(SETTINGS_FILE)).unwrap();
+        fs::create_dir(work.join(SETTINGS_FILE)).unwrap();
+        assert!(write_narration(&work, &settings, None, fake).is_err(), "a folder at the name");
+        assert!(again_in(&work, fake).is_err());
+        let _ = fs::remove_dir_all(&work);
     }
 
     #[test]

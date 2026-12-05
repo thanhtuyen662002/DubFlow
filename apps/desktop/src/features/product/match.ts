@@ -94,9 +94,13 @@ export function parseMatchRequests(value: unknown): MatchRequest[] {
     }));
 }
 
-/** An agent's product render with Tối ưu hậu kỳ (#1115, MCP create_product_video through the inbox): the page's request
- * as `product.rs` reads it, without the app's own choices (inbox.rs::RENDER_KEYS). */
-export type RenderRequest = { id: string; request: Record<string, unknown> };
+/** An agent's product render with Tối ưu hậu kỳ (#1115) or the profile's cloud voice (Issue #1147), MCP
+ * create_product_video through the inbox: the page's request as `product.rs` reads it, without the app's own choices
+ * (inbox.rs::RENDER_KEYS), and the run's own voice service and key. */
+export type RenderRequest = {
+  id: string; request: Record<string, unknown>;
+  voiceService: "profile" | "vibi" | "elevenlabs" | null; voiceKey: number | null;
+};
 
 /** The request keys an agent may send (inbox.rs::RENDER_KEYS). */
 export const RENDER_KEYS: readonly string[] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background",
@@ -107,7 +111,14 @@ export function parseRenderRequests(value: unknown): RenderRequest[] {
   return list(value).map(record).filter((item) => item.kind === "product_render" && /^mcp-[0-9a-z-]{8,64}$/.test(text(item.id))
     && !!item.request && typeof item.request === "object" && !Array.isArray(item.request)
     && Object.keys(item.request as object).every((key) => RENDER_KEYS.includes(key)))
-    .map((item) => ({ id: text(item.id), request: item.request as Record<string, unknown> }));
+    .map((item) => ({ id: text(item.id), request: item.request as Record<string, unknown>, ...runVoice(item) }));
+}
+
+/** A run's own cloud voice from the inbox (inbox.rs::run_voice): "profile" follows the tool's switch. */
+export function runVoice(item: Record<string, unknown>): { voiceService: "profile" | "vibi" | "elevenlabs" | null; voiceKey: number | null } {
+  const service = item.voice_service === "profile" || item.voice_service === "vibi" || item.voice_service === "elevenlabs" ? item.voice_service : null;
+  const key = typeof item.voice_key === "number" && Number.isInteger(item.voice_key) && item.voice_key >= 1 && item.voice_key <= 10 ? item.voice_key : null;
+  return { voiceService: service, voiceKey: service ? key : null };
 }
 
 /** "2/5 ảnh và clip" while a check runs. */

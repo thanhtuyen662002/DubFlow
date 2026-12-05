@@ -21,6 +21,7 @@ import {
 import { KEY_CLEARED, type SessionKey } from "../seo/view.ts";
 import { isKeyError, isProvider, keyHint, PROVIDER_IDS, PROVIDERS } from "../ai/provider.ts";
 import { parseVoiceCatalog, voiceOptionGroups } from "../voices/model.ts";
+import { loadChoice as loadVibiChoice, toolVoice } from "../vibi/model.ts";
 import { confirmDialog } from "../../shell/confirm.ts";
 import { confirmDeleteProject, deleteProjectButton } from "../../shell/project_delete.ts";
 import { closeDrawerOutside } from "../../shell/drawer.ts";
@@ -1317,6 +1318,8 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       const full = {
         ...request, ...(cleanFootage ? { cleanFootage } : {}), ...(audio ? { audio } : {}), ...(chosenLook ? { look: chosenLook } : {}),
         ...(cta ? { cta } : {}), ...(subtitleChoice ? { subtitles: subtitleChoice } : {}),
+        // Issue #1147: the profile's cloud voice when Bán hàng's switch is on; VieNeu (voiceId) otherwise and as its fallback
+        ...toolVoice(loadVibiChoice(), "product"),
       };
       follow(await invoke<string>("product_render", { request: projectDir ? { ...full, projectDir, matchConfirmed } : full }));
     } catch (error) {
@@ -1840,9 +1843,13 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
         const sent: Record<string, unknown> = { ...request.request, cpuOnly: settings.cpuOnly(), visionAi: { provider } };
         const clean = sent.cleanFootage;
         if (clean && typeof clean === "object" && !Array.isArray(clean)) sent.cleanFootage = { ...clean, coverStyle: coverStyle() };
-        const run = await invoke<string>("product_render", { request: sent });
+        // Issue #1147: the profile's cloud voice, or the one the agent named for this run, with the keys the host adds
+        const voice = toolVoice(loadVibiChoice(), "product", { service: request.voiceService ?? undefined, key: request.voiceKey ?? undefined });
+        const run = await invoke<string>("product_render", { request: { ...sent, ...voice } });
         void loadRuns();
-        return { state: "STARTED", message: `DubFlow đang tạo video bán hàng có tối ưu hậu kỳ (AI xem cảnh: ${PROVIDERS[provider].name}).`, run };
+        const mastered = typeof sent.mastering === "string" && sent.mastering !== "off";
+        const parts = [mastered ? `có tối ưu hậu kỳ (AI xem cảnh: ${PROVIDERS[provider].name})` : "", "vibi" in voice ? "đọc bằng giọng đám mây" : ""].filter(Boolean);
+        return { state: "STARTED", message: `DubFlow đang tạo video bán hàng${parts.length ? " " + parts.join(", ") : ""}.`, run };
       } catch (error) {
         return { state: "REJECTED", message: String(error).slice(0, 300) };
       }

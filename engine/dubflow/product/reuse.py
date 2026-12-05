@@ -161,6 +161,10 @@ def find(run_dir: Path, text: str, voice_id: str, speed: float) -> Narration | N
         found = _from_sidecar(work, number, wanted, text, voice_id, speed)
         if found is not None:
             return found
+    # A run that keeps sidecars said what each narration is; its spec's voice_id is VieNeu's even when a cloud voice read
+    # it (Issue #1147), so only a run from before the sidecar is read from its captions.
+    if any(sidecar(work, number).is_file() for number in range(1, MAX_VARIANTS + 1)):
+        return None
     return _from_captions(run_dir, wanted, text, voice_id, speed)
 
 

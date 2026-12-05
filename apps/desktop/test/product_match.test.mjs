@@ -87,8 +87,13 @@ assert.deepEqual(parseMatchRequests("nope"), []);
     { kind: "product_render", id: "mcp-20261204-120002-abcd", request: [request] },
     { kind: "product_render", id: "../x", request },
     { kind: "product_match", id: "mcp-20261204-120003-abcd", request },
-  ]), [{ id: "mcp-20261204-120000-abcd", request }]);
+  ]), [{ id: "mcp-20261204-120000-abcd", request, voiceService: null, voiceKey: null }]);
   assert.deepEqual(parseRenderRequests(null), []);
+  // Issue #1147: a render's own cloud voice (a key only with a service)
+  assert.deepEqual(parseRenderRequests([
+    { kind: "product_render", id: "mcp-20261204-120004-abcd", request, voice_service: "elevenlabs", voice_key: 2 },
+    { kind: "product_render", id: "mcp-20261204-120005-abcd", request, voice_service: "openai", voice_key: 2 },
+  ]).map((item) => [item.voiceService, item.voiceKey]), [["elevenlabs", 2], [null, null]]);
 }
 
 console.log("product match tests passed");

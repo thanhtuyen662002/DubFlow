@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.dubflow.docu.project import DocuError, write_json
+from engine.dubflow.mcp import voices as cloud_voices
 
 PRODUCT_PREFIX = "Ban hang - "
 _RUN = re.compile(r"^run-[0-9a-f]{12}$")
@@ -185,7 +186,9 @@ TOOLS = [
                                "description": "The part of background kept when it is cropped to the frame (0-1 across and "
                                               "down); default the centre"},
            # Hiệu ứng phụ đề (#1141): each one left out takes the product_project's subtitle_options, else the classic default
-           **_subtitle_properties()},
+           **_subtitle_properties(),
+           # Issue #1147: the profile's cloud voice (VieNeu voice_id stays the voice read when no key can read it)
+           "voice_service": cloud_voices.RUN_VOICE_SERVICE_ARG, "voice_key": cloud_voices.VOICE_KEY_ARG},
           ["name", "scripts", "voice_id"]),
     _tool("get_product_video", "Progress and results of a product video run: state (RUNNING, COMPLETED, FAILED, CANCELLED), how many "
           "videos are done, the message, and the finished MP4 files. Give run, or request (the id create_product_video returned when "
@@ -448,17 +451,21 @@ def _subtitles(args: dict[str, Any], project: dict[str, Any] | None) -> dict[str
     return None if chosen == subtitles.Options().to_dict() else chosen
 
 
-def _app_request(request: dict[str, Any], data_root: Path, now: Any, token: Any) -> dict[str, Any]:
-    """A render with Tối ưu hậu kỳ handed to the running app (the app adds the AI chosen in Bán hàng and its key)."""
+def _app_request(request: dict[str, Any], data_root: Path, now: Any, token: Any, voice: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A render with Tối ưu hậu kỳ or the cloud voice (Issue #1147) handed to the running app (the app adds the AI chosen in
+    Bán hàng, the profile's cloud voice and their keys)."""
     import secrets
     when = now()
     job_id = f"mcp-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(when))}-{(token or (lambda: secrets.token_hex(4)))()}"
     write_json(data_root / "control" / "inbox" / f"{job_id}.json",
                {"schema_version": 1, "kind": "product_render", "id": job_id,
-                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)), "request": request})
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)), "request": request,
+                **{name: value for name, value in (voice or {}).items() if value is not None}})
+    what = " and ".join(part for part in ("the AI chosen in Bán hàng" if "mastering" in request else "",
+                                          "the profile's cloud voice (the key whose credits cover the run)" if voice else "") if part)
     return {"request": job_id, "state": "WAITING_FOR_APP", "videos_planned": len(request["variants"]), "template": request["template"],
-            "next": "get_product_video with request: this id. DubFlow must be open; it starts the render within seconds with the AI "
-                    "chosen in Bán hàng (the key stays in the app), then request_state is STARTED with the run."}
+            "next": f"get_product_video with request: this id. DubFlow must be open; it starts the render within seconds with {what} "
+                    "(the keys stay in the app), then request_state is STARTED with the run."}
 
 
 def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any, base_default: Path,
@@ -503,16 +510,20 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
         options["subtitles"] = subtitle_options
     price = " ".join(str(args.get("price") or "").split())[:60]
     features = [" ".join(str(item).split()) for item in (args.get("features") or [])]
-    if "mastering" in options:
+    # Issue #1147: a run with the profile's cloud voice goes to the app, which holds the keys
+    voice = cloud_voices.tool_voice(args, data_root=data_root, use="product")
+    if "mastering" in options or voice is not None:
         if data_root is None:
             raise DocuError("Không tìm thấy hộp thư của DubFlow")
-        # product.rs ProductRequest; the app adds cpuOnly and the vision AI chosen in Bán hàng
+        # product.rs ProductRequest; the app adds cpuOnly, the vision AI chosen in Bán hàng and the cloud voice
         request: dict[str, Any] = {
             "name": name, "price": price, "voiceId": voice_id, "variants": [text.strip() for text in scripts], "visuals": visuals,
             "music": music, "musicVolume": float(args.get("music_volume", 0.15)), "background": background, "template": template,
             "features": features, "focus": options["focus"], "speed": float(args.get("speed") or 1.0),
-            "outputRoot": None if project_dir else args.get("output_root") or None, "mastering": options["mastering"],
+            "outputRoot": None if project_dir else args.get("output_root") or None,
         }
+        if "mastering" in options:
+            request["mastering"] = options["mastering"]
         if project_dir is not None:
             request["projectDir"] = str(project_dir)
         if "clean_footage" in options:
@@ -526,7 +537,7 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
             request["subtitles"] = {"style": chosen["style"], "textColor": chosen["text_color"], "highlightColor": chosen["highlight_color"],
                                     "position": chosen["position"], "fontScale": chosen["font_scale"],
                                     "emphasizeKeywords": chosen["emphasize_keywords"]}
-        return _app_request(request, data_root, now, token)
+        return _app_request(request, data_root, now, token, voice)
     if args.get("output_root") and project_dir is None:
         base = Path(str(args["output_root"]))
         if not base.is_absolute() or not base.is_dir():

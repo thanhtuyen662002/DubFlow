@@ -5,6 +5,7 @@ import {
 } from "./model.ts";
 import { PROVIDERS, type AiSession } from "../ai/provider.ts";
 import { parseVoiceCatalog, voiceOptionGroups } from "../voices/model.ts";
+import { loadChoice as loadVibiChoice, toolVoice } from "../vibi/model.ts";
 import { closeDrawerOutside } from "../../shell/drawer.ts";
 import { confirmDialog } from "../../shell/confirm.ts";
 import { confirmDeleteProject, deleteProjectButton } from "../../shell/project_delete.ts";
@@ -874,7 +875,8 @@ export function mountCompilation(invoke: Invoke, session: AiSession, settings: {
     if (typeof request === "string") { $("state").textContent = request; return; }
     lock(true); $("results").hidden = true; $("state").textContent = "Đang bắt đầu ghép…";
     try {
-      output = await invoke<string>("compilation_render", { request });
+      // Issue #1147: the profile's cloud voice when Tổng hợp's switch is on; VieNeu otherwise and as its fallback
+      output = await invoke<string>("compilation_render", { request: { ...request, ...toolVoice(loadVibiChoice(), "compilation") } });
       $("cancel").hidden = false;
       runs = [{ dir: output, title: request.title, layout: request.layout, created: Math.floor(Date.now() / 1000), parts: request.items.length, version: 1,
         status: { state: "RUNNING", message: "Đang bắt đầu ghép…", done: 0, total: 0, path: null }, video: null,

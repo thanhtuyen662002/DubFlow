@@ -90,6 +90,11 @@ pub struct RawRequest {
     draft_narration: bool,
     output_root: Option<String>,
     cpu_only: bool,
+    /// The profile's cloud voice for the narration (Issue #1147) and its key plan; absent: VieNeu (`voice_id`) as before.
+    #[serde(default)]
+    vibi: Option<Value>,
+    #[serde(default)]
+    vibi_plan: Option<Value>,
 }
 
 /// A source video: Bán hàng's source rule (`product::check_source`, Issue #816) with Tổng hợp's own texts, in the same
@@ -291,7 +296,8 @@ fn job_key(spec: &Value) -> Result<Option<String>, String> {
     }
 }
 
-/// `python -m engine.dubflow.compilation` on the run's spec; a watcher marks the run failed if it dies silently.
+/// `python -m engine.dubflow.compilation` on the run's spec; a watcher marks the run failed if it dies silently. A run
+/// made with a cloud voice (`vibi_voice.json` in its work folder, Issue #1147) is read in it again with today's keys.
 fn spawn(dir: &Path, cpu_only: bool, key: Option<String>) -> Result<(), String> {
     let root = version_root()?;
     let work = dir.join(".dubflow-work");
@@ -310,6 +316,12 @@ fn spawn(dir: &Path, cpu_only: bool, key: Option<String>) -> Result<(), String> 
     }
     if let Some(key) = key {
         command.env(crate::ai_keys::JOB_KEY_ENV, key);
+    }
+    if let Some((args, secrets)) = crate::vibi::narration_again(&work)? {
+        command.args(args);
+        for (name, secret) in secrets {
+            command.env(name, secret);
+        }
     }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
@@ -357,6 +369,10 @@ pub fn compilation_raw_render(request: RawRequest) -> Result<String, String> {
         .map_err(|_| fail("Không ghi được yêu cầu tổng hợp"))?;
     write_status(&work, "RUNNING", "Đang khởi động tổng hợp…")?;
     let key = job_key(&spec)?;
+    // Issue #1147: the cloud voice's settings beside the spec; `spawn` reads them (and so does every later rerender).
+    if let Some(settings) = request.vibi.as_ref().filter(|value| !value.is_null()) {
+        crate::vibi::tool_narration(&work, settings, request.vibi_plan.as_ref())?;
+    }
     if let Err(error) = spawn(&dir, request.cpu_only, key) {
         let _ = write_status(&work, "FAILED", "Không chạy được bộ tổng hợp video");
         return Err(error);

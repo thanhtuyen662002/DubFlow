@@ -198,7 +198,20 @@ Chỉ tải và xử lý video bạn có quyền sử dụng.
 - **Tự chọn khóa đủ credit, không đổi dịch vụ**: như trên nhưng chỉ dùng khóa của dịch vụ đã chọn cho giọng.
 - **Dùng khóa theo thứ tự đã lưu**: như trước, khóa hết credit thì chuyển sang khóa sau.
 
-Cách này dùng cho lồng tiếng và lời đọc phim tài liệu. Agent AI (MCP) hỏi số credit từng khóa bằng `get_voice_credits` (chỉ thấy 4 ký tự cuối của khóa) và chọn dịch vụ, khóa cho một video bằng `voice_service`, `voice_key` của `queue_dubbing_job`. Xem [ADR-0066](docs/adr/ADR-0066-cloud-voice-key-plan.md).
+Cách này dùng cho mọi công cụ có lời đọc. Mỗi công cụ có công tắc riêng trong **Cài đặt › Giọng đọc**:
+
+- Lồng tiếng, và lời đọc phim tài liệu (tiếng Anh), như trước.
+- **Bán hàng: đọc kịch bản bằng giọng đám mây**, **Tổng hợp: đọc lời dẫn bằng giọng đám mây** và **Gói đăng bài: đọc mở đầu, kết thúc bằng giọng đám mây** (tiếng Việt). Mặc định tắt: đọc bằng giọng VieNeu như trước.
+
+Khi bật, DubFlow chọn khóa đủ credit cho mọi câu của video trước khi đọc câu đầu tiên. Ở Bán hàng, Tổng hợp và Gói đăng bài, không khóa nào dùng được thì video vẫn được làm bằng giọng VieNeu, kèm lý do. Video Bán hàng hoặc Tổng hợp được dựng lại sau khi sửa vẫn giữ giọng đã dùng lần đầu.
+
+Agent AI (MCP):
+
+- Hỏi số credit từng khóa bằng `get_voice_credits` (chỉ thấy 4 ký tự cuối của khóa).
+- Chọn dịch vụ và khóa bằng `voice_service`, `voice_key` của `queue_dubbing_job`, `create_product_video`, `create_compilation`, `package_video` và `narrate`.
+- Video đọc bằng giọng đám mây do app DubFlow đang mở bắt đầu (app giữ các khóa). Công cụ trả về mã yêu cầu; agent theo dõi bằng `request` của `get_product_video`, `get_compilation`, `get_video_job` hoặc `narrate`.
+
+Xem [ADR-0066](docs/adr/ADR-0066-cloud-voice-key-plan.md).
 
 ### Cập nhật & quay lại bản cũ
 DubFlow tự kiểm tra bản mới mỗi ngày (hoặc bấm **Kiểm tra cập nhật** ở góc dưới thanh bên trái). Khi có bản mới, bấm **Cập nhật**: app tải bộ cài đã được ký số, kiểm tra chữ ký và mã băm rồi cài bên cạnh bản hiện tại và mở lại. Bấm vào số phiên bản để xem **Phiên bản đã cài** và **Dùng bản này** nếu muốn quay lại bản trước.
