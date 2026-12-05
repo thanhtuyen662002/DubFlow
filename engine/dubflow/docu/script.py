@@ -282,7 +282,7 @@ def narration_language(language_code: Any = "en", model_id: Any = "") -> Narrati
 def _latin(char: str) -> bool:
     """A letter of a Latin-script language: ASCII, Latin-1, Latin Extended-A/B (äöüß, éèàç, łšő…), but not a
     Vietnamese tone letter (Latin Extended Additional, ơ, ư)."""
-    return char.isascii() or ("À" <= char <= "ɏ" and char not in _HORNED)
+    return char.isascii() or ("\u00c0" <= char <= "\u024f" and char not in _HORNED)
 
 
 def fits_language(text: str, language: NarrationLanguage = ENGLISH) -> bool:

@@ -43,7 +43,7 @@ export function narrationLanguage(code: unknown, model: unknown = ""): Narration
 
 /** A letter of a Latin-script language: ASCII, Latin-1, Latin Extended-A/B, but not a Vietnamese tone letter (Latin
  * Extended Additional, ơ, ư). */
-const latin = (char: string): boolean => char <= "\u007f" || (char >= "À" && char <= "ɏ" && !"ƠơƯư".includes(char));
+const latin = (char: string): boolean => char <= "\u007f" || (char >= "\u00c0" && char <= "\u024f" && !"ƠơƯư".includes(char));
 
 /** At least 95 % of the letters are the language's: plain a–z for English, any Latin letter for another Latin-script
  * language. Either way Vietnamese and Chinese fail. */
