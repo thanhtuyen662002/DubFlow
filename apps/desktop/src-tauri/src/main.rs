@@ -274,8 +274,23 @@ fn configure_webview_data() -> Result<(), String> {
     }
     // WebView2 reads this documented override during environment creation.
     // Set it before Tauri starts threads or creates any configured windows.
-    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", profile);
+    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", webview_folder(&profile));
     Ok(())
+}
+
+/// The profile folder as WebView2 is given it: without the `\\?\` prefix that `canonicalize` adds. With a verbatim
+/// user-data folder WebView2 never opens or creates its cookie store (`Default\Network\Cookies`), so every sign-in
+/// made in DubFlow's browser panes (Bilibili, Douyin, Shopee) lived in memory only and was lost at the next start
+/// (#1155). `\\?\X:\…` becomes `X:\…`, `\\?\UNC\server\share\…` becomes `\\server\share\…`; other paths stay.
+fn webview_folder(path: &Path) -> PathBuf {
+    let text = path.as_os_str().to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') && rest.as_bytes()[0].is_ascii_alphabetic() => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn command_with_no_window(program: &Path) -> Command {
@@ -2980,6 +2995,32 @@ mod tests {
         }
         assert!(webview_data_root(&local, &"x".repeat(65)).is_err());
         assert!(webview_data_root(&local, &"x".repeat(64)).is_ok());
+    }
+
+    #[test]
+    fn webview_gets_the_profile_without_the_verbatim_prefix_so_cookies_are_saved() {
+        // #1155: with `\\?\D:\…` WebView2 never opened its cookie store and every sign-in was lost at the next start.
+        let cases = [
+            (r"\\?\D:\Tools\DubFlow\control\webview2\312e322e3231", r"D:\Tools\DubFlow\control\webview2\312e322e3231"),
+            (r"\\?\c:\Users\Vo Thanh Tuyen\AppData\Local\DubFlow", r"c:\Users\Vo Thanh Tuyen\AppData\Local\DubFlow"),
+            (r"\\?\UNC\nas\share\DubFlow\control", r"\\nas\share\DubFlow\control"),
+            (r"D:\Tools\DubFlow\control\webview2\x", r"D:\Tools\DubFlow\control\webview2\x"),
+            (r"\\?\Volume{0d8f}\DubFlow", r"\\?\Volume{0d8f}\DubFlow"),
+        ];
+        for (given, expected) in cases {
+            assert_eq!(webview_folder(Path::new(given)), PathBuf::from(expected), "{given}");
+        }
+        #[cfg(windows)]
+        {
+            let root = std::env::temp_dir().join(format!("dubflow-webview-folder-{}", std::process::id()));
+            fs::create_dir_all(&root).unwrap();
+            let resolved = root.canonicalize().unwrap();
+            assert!(resolved.to_string_lossy().starts_with(r"\\?\"));
+            let plain = webview_folder(&resolved);
+            assert!(!plain.to_string_lossy().starts_with(r"\\?\"));
+            assert_eq!(plain.canonicalize().unwrap(), resolved);
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 
     #[test]
