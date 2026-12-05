@@ -114,6 +114,8 @@ Trang tự lưu sau mỗi thay đổi và mở lại dự án khi bạn mở app
   - **Trượt mượt:** cụm 4–6 chữ trượt lên và hiện dần.
   - Chọn được màu chữ, màu tô sáng, vị trí (mẫu Toàn màn hình) và cỡ chữ 85–130 %. **Tự động tô màu con số & từ khóa** tô giá, con số và đơn vị.
   - Viết `**giảm 50%**` trong kịch bản để tô sáng cụm đó. Giọng đọc và file `.srt` bỏ dấu sao.
+  - Viết `[chữ hiện|cách đọc]` khi phụ đề cần hiện một kiểu mà giọng đọc một kiểu, ví dụ `[Baseus|Bây sớt]`. Dùng được cả trong dấu sao: `**[169K|một trăm sáu mươi chín nghìn]**`. Phụ đề (`captions.ass`, `captions-N.srt`) hiện phần trước, giọng đọc phần sau.
+  - Giá, số và đơn vị viết bằng số (`169K`, `169.000đ`, `1,5 triệu`, `15%`, `3s`, `65W`, `2000mAh`, `4K`) thì phụ đề hiện số, còn giọng VieNeu đọc thành chữ ("một trăm sáu mươi chín nghìn", "một triệu rưỡi", "mười lăm phần trăm", "ba giây", "sáu mươi lăm oát", "hai nghìn mi li am pe", "bốn ca"). Mã sản phẩm, giờ và tỉ lệ (`S23`, `1080p`, `10:30`, `16:9`) giữ nguyên. Giọng đám mây tự đọc số. Kịch bản cũ không có số và không có `[…|…]` thì đọc và hiện như trước.
   - Phụ đề động bám theo giọng đọc (đo khoảng lặng trên file giọng) và không cần thêm mô hình AI. Bản xem trước chạy đúng kiểu đã chọn.
   - Đổi kiểu phụ đề trong **Chỉnh sửa → Mẫu** thì giữ nguyên giọng đọc.
 - **Gói đăng bài.** Mỗi lần tạo trong dự án có thư mục `post_package\run-…`:

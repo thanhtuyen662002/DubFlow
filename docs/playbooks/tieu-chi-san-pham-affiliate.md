@@ -116,7 +116,11 @@ Với từng món trong Top:
    - `price` (từ `price_text`), `commission_rate` (từ `commission_rate_text`, ví dụ "12%");
    - `source_keywords_zh`;
    - `footage_items`: `{"path": <file đã tải>, "origin": "discover", "page_url": <trang video>}`;
-   - `scripts`: 3 kịch bản 25–35 giây, mỗi kịch bản một góc mở đầu khác nhau (`{"text": …}`);
+   - `scripts`: 3 kịch bản 25–35 giây, mỗi kịch bản một góc mở đầu khác nhau (`{"text": …}`). Từ DubFlow 1.2.22
+     (Issue #1153):
+     - viết giá, số và đơn vị bằng số (`169K`, `299.000đ`, `1,5 triệu`, `15%`, `3s`, `65W`, `2000mAh`): phụ đề hiện số,
+       giọng VieNeu đọc thành chữ;
+     - tên thương hiệu khó đọc viết `[chữ hiện|cách đọc]`, ví dụ `[Baseus|Bây sớt]`, dùng được trong `**…**`;
    - `extra_notes`: link shop dự phòng và điểm (≤ 500 ký tự).
 5. `mark_affiliate_candidate`: Shop vô địch → `project_created` kèm `project_dir` trả về.
 6. Dừng lại, bàn giao bảng tóm tắt: món, shop, giá, hoa hồng/đơn, điểm, thư mục dự án và link Trang 2 (`product_url`

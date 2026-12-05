@@ -140,7 +140,10 @@ TOOLS = [
           "them in Vietnamese: hook, benefits, price, call to action), spoken by a Vietnamese voice over the product's photos and clips "
           "with captions and the price (chi-chu also shows up to 8 highlight cards). Captions are the classic ones unless "
           "subtitle_style picks an animated style (karaoke_pop, word_box, pop_chunk, slide_fade); **words** in a script are "
-          "highlighted on screen and never read aloud. Starts in the background (a minute or more per video); poll "
+          "highlighted on screen and never read aloud. Write prices, numbers and units in digits (169K, 299.000đ, 1,5 triệu, 15%, "
+          "3s, 65W, 2000mAh, 4K): captions show the digits and the VieNeu voice reads them in Vietnamese words. "
+          "[display|spoken] shows display and reads spoken (e.g. [Baseus|Bây sớt], also inside **…**). "
+          "Starts in the background (a minute or more per video); poll "
           "get_product_video. The run appears in the app's Bán hàng list and opens in Chỉnh sửa.",
           {"name": {"type": "string", "maxLength": 120, "description": "Product name, shown on screen"},
            "price": {"type": "string", "maxLength": 60, "description": "e.g. '299.000đ'"},

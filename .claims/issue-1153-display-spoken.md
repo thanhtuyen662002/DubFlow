@@ -1,7 +1,7 @@
 DUBFLOW_PR_V1
 Issue: #1153
 Lease-Owner: Claude/issue-1153-display-spoken
-Lease-Heartbeat: 2026-12-05T11:21:45Z
+Lease-Heartbeat: 2026-12-05T07:36:34Z
 Tested-Base-SHA: 4939f21f0bf6fbc5518c4f068fc95cb5715d111e
 Conflict-Domains: product-script-speech, product-subtitles, desktop-product-preview, docs-playbook
 Expected-Paths:
@@ -18,7 +18,7 @@ Expected-Paths:
 - apps/desktop/src/features/product/view.ts
 - apps/desktop/test/product_subtitles.test.mjs
 - tests/product/test_speech.py
-- tests/product/test_product.py
+- tests/product/test_subtitles.py
 - docs/adr/ADR-0067-product-display-and-spoken-text.md
 - docs/playbooks/tieu-chi-san-pham-affiliate.md
 - README.md

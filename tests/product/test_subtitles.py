@@ -375,9 +375,11 @@ class JobTests(unittest.TestCase):
             speaker = FakeSpeaker()
             result, documents = self._run(self._spec(root, subtitles={"style": "pop_chunk"}), root / "out", speaker)
             self.assertEqual(result["state"], "COMPLETED")
-            self.assertEqual(speaker.spoken, ["Nồi Đệ Nhất giá 189 nghìn.", "Mua ngay."])
+            # VieNeu reads the number in words (#1153); the captions keep the digits
+            self.assertEqual(speaker.spoken, ["Nồi Đệ Nhất giá một trăm tám mươi chín nghìn.", "Mua ngay."])
             out = root / "out"
             self.assertNotIn("**", (out / "captions-1.srt").read_text(encoding="utf-8"))
+            self.assertIn("Nồi Đệ Nhất giá 189 nghìn.", (out / "captions-1.srt").read_text(encoding="utf-8"))
             self.assertEqual((out / "script-1.txt").read_text(encoding="utf-8"), "Nồi Đệ Nhất giá 189 nghìn. Mua ngay.\n")
             sidecar = json.loads(reuse.sidecar(out / ".dubflow-work", 1).read_text(encoding="utf-8"))
             self.assertEqual(sidecar["text"], "Nồi Đệ Nhất giá 189 nghìn. Mua ngay.")
@@ -401,15 +403,78 @@ class JobTests(unittest.TestCase):
             self.assertNotIn("Kinetic", documents[0])
 
     def test_no_option_and_no_mark_writes_the_old_captions(self) -> None:
+        # A script without [display|spoken] and without digits: the voice, captions and timing of before (#1153).
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            spec = self._spec(root, variants=["Nồi chiên giá 189 nghìn. Mua ngay."])
-            _, documents = self._run(spec, root / "out", FakeSpeaker())
+            spec = self._spec(root, variants=["Nồi chiên giá một trăm tám mươi chín nghìn. Mua ngay."])
+            speaker = FakeSpeaker()
+            _, documents = self._run(spec, root / "out", speaker)
             loaded = job.load_spec(spec)
             text = loaded.variants[0]
+            self.assertEqual(speaker.spoken, script.sentences(text))
             spoken = [(sentence, 160 * len(sentence) * 1000 // 16000) for sentence in script.sentences(text)]
             captions, total = script.captions(spoken)
             self.assertEqual(documents[0], layout.ass_document(loaded.name, loaded.price, captions, total))
+            self.assertEqual((root / "out" / "captions-1.srt").read_text(encoding="utf-8"), layout.srt_document(captions))
+            self.assertEqual((root / "out" / "script-1.txt").read_text(encoding="utf-8"), text + "\n")
+
+    def test_digits_stay_on_screen_and_vieneu_reads_them_in_words(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec = self._spec(root, variants=["Nồi chiên giá 189 nghìn, giảm 15%. Mua ngay."])
+            speaker = FakeSpeaker()
+            _, documents = self._run(spec, root / "out", speaker)
+            self.assertEqual(speaker.spoken, ["Nồi chiên giá một trăm tám mươi chín nghìn, giảm mười lăm phần trăm.", "Mua ngay."])
+            srt = (root / "out" / "captions-1.srt").read_text(encoding="utf-8")
+            self.assertIn("Nồi chiên giá 189 nghìn, giảm 15%.", srt)
+            self.assertNotIn("mười lăm", srt + documents[0])
+            # each caption lasts as long as its sentence is read
+            first = len("Nồi chiên giá một trăm tám mươi chín nghìn, giảm mười lăm phần trăm.") * 160 * 1000 // 16000
+            self.assertIn(f"Dialogue: 1,{layout._time(script.LEAD_MS, ass=True)},{layout._time(script.LEAD_MS + first, ass=True)},", documents[0])
+
+    def test_display_and_spoken_pairs_in_every_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            variant = "Hãng **[Baseus|Bây sớt]** giá [**169K**|một trăm sáu mươi chín nghìn]. Mua ngay."
+            spec = self._spec(root, subtitles={"style": "karaoke_pop"}, variants=[variant])
+            speaker = FakeSpeaker()
+            result, documents = self._run(spec, root / "out", speaker)
+            self.assertEqual(result["state"], "COMPLETED")
+            self.assertEqual(speaker.spoken, ["Hãng Bây sớt giá một trăm sáu mươi chín nghìn.", "Mua ngay."])
+            out = root / "out"
+            srt = (out / "captions-1.srt").read_text(encoding="utf-8")
+            self.assertIn("Hãng Baseus giá 169K.", srt)
+            events = " ".join(line.rpartition("}")[2] for line in documents[0].splitlines() if line.startswith("Dialogue:"))
+            for hidden in ("[", "|", "Bây sớt", "sáu mươi", "**"):
+                self.assertNotIn(hidden, srt + events)
+            self.assertEqual((out / "script-1.txt").read_text(encoding="utf-8"), "Hãng Baseus giá 169K. Mua ngay.\n")
+            # both marks colour their word: the karaoke draws each word in the highlight colour from the start
+            for word in ("Baseus", "169K."):
+                line = next(event for event in documents[0].splitlines() if event.endswith("}" + word))
+                self.assertIn("\\1c&H00D4FF&\\t(", line)
+            # the sidecar keeps what was read, so the Mẫu reuses it
+            sidecar = json.loads(reuse.sidecar(out / ".dubflow-work", 1).read_text(encoding="utf-8"))
+            self.assertEqual([item[0] for item in sidecar["sentences"]], speaker.spoken)
+            again = self._spec(root, subtitles={"style": "word_box"}, variants=[variant], reuse_audio_from=str(out))
+            second = FakeSpeaker()
+            result, _ = self._run(again, root / "again", second)
+            self.assertEqual(second.spoken, [])
+            self.assertTrue(result["videos"][0]["reused_voice"])
+            # another spoken part is another narration
+            changed = self._spec(root, variants=[variant.replace("Bây sớt", "Bai sớt")], reuse_audio_from=str(out))
+            third = FakeSpeaker()
+            self._run(changed, root / "changed", third)
+            self.assertEqual(third.spoken[0], "Hãng Bai sớt giá một trăm sáu mươi chín nghìn.")
+
+    def test_a_cloud_voice_reads_the_spoken_part_and_its_own_digits(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec = self._spec(root, variants=["[Baseus|Bây sớt] sạc 65W. Mua ngay."])
+            speaker = FakeSpeaker()
+            job.run(job.load_spec(spec), root / "out", speaker=lambda status: speaker, probe=lambda path: 1000, ffmpeg=Path("ffmpeg"),
+                    ffmpeg_runner=lambda argv, cwd, cancelled: Path(argv[-1]).write_bytes(b"mp4"), voice_identity="vibi:test")
+            self.assertEqual(speaker.spoken, ["Bây sớt sạc 65W.", "Mua ngay."])
+            self.assertIn("Baseus sạc 65W.", (root / "out" / "captions-1.srt").read_text(encoding="utf-8"))
 
 
 # ---- real FFmpeg + libass ---------------------------------------------------------------------------------------------

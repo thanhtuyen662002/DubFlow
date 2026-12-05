@@ -4,7 +4,7 @@ import { LAYOUT } from "../src/features/product/layout.ts";
 import {
   chunks, chunkWidth, classicPlace, classicWordsAt, DEFAULT_SUBTITLES, fontSize, groups, hasMarks, isDefaultSubtitles, keywords, kineticFrame,
   limitUnits, Marks, normalizeSubtitleOptions, previewWords, SUBTITLE_POSITIONS, SUBTITLE_SCALES, SUBTITLE_STYLES, subtitleNotes, subtitleRequest,
-  SUBTITLES, syllables, timeWords, units, unmarked,
+  shownScript, spokenScript, SUBTITLES, syllables, timeWords, units, unmarked,
 } from "../src/features/product/subtitles.ts";
 
 // Hiệu ứng phụ đề (#1141): the same options, chunks and times as the engine (subtitles.py) and the host (product_project.rs).
@@ -109,5 +109,30 @@ const dark = classicPlace(banTin.caption, { ...DEFAULT_SUBTITLES, text_color: "#
 assert.ok(dark.outline > 0, "a text colour close to the panel takes the outline");
 assert.deepEqual(classicPlace(banTin.caption, DEFAULT_SUBTITLES, "ban-tin", banTin.outlined.caption, banTin.panel), { ...banTin.caption, size: banTin.caption.size });
 assert.deepEqual(classicWordsAt(script, 0, 9000).filter((word) => word.marked).map((word) => word.text), ["Đệ", "Nhất"]);
+
+// ---- [display|spoken] (#1153): the preview shows the display, timed by what is read ----
+const paired = "Hãng **[Baseus|Bây sớt]** giá [**169K**|một trăm sáu mươi chín nghìn] thôi. Mua ngay.";
+assert.equal(shownScript(paired), "Hãng **Baseus** giá **169K** thôi. Mua ngay.");
+assert.equal(spokenScript(paired), "Hãng **Bây sớt** giá một trăm sáu mươi chín nghìn thôi. Mua ngay.");
+assert.equal(unmarked(spokenScript(paired)), "Hãng Bây sớt giá một trăm sáu mươi chín nghìn thôi. Mua ngay.");
+for (const kept of ["Mua [ngay|] nhé.", "Mua [|ngay] nhé.", "Mua [a|b|c] nhé.", "Mua [ngay] nhé.", "Mua [x|...] nhé."]) {
+  assert.equal(shownScript(kept), kept, "not a pair: kept as written");
+  assert.equal(spokenScript(kept), kept);
+}
+assert.equal(shownScript(script), script, "a script without pairs is shown as written");
+const pairedWords = previewWords(paired, 9000);
+assert.deepEqual(pairedWords.map((sentence) => sentence.map((word) => word.text)), [["Hãng", "Baseus", "giá", "169K", "thôi."], ["Mua", "ngay."]]);
+assert.deepEqual(pairedWords[0].filter((word) => word.marked).map((word) => word.text), ["Baseus", "169K"]);
+const [, baseus, gia, price] = pairedWords[0];
+assert.ok(price.end - price.start > 4 * (gia.end - gia.start), "169K takes the time of its six spoken syllables");
+assert.ok(baseus.end - baseus.start > (gia.end - gia.start) * 1.5, "Baseus takes the time of Bây sớt");
+const twoWords = previewWords("Sạc đầy [1,5 giờ|một tiếng rưỡi] thôi.", 9000)[0];
+assert.deepEqual(twoWords.map((word) => word.text), ["Sạc", "đầy", "1,5", "giờ", "thôi."]);
+assert.ok(Math.abs((twoWords[2].end - twoWords[2].start) - (twoWords[3].end - twoWords[3].start)) <= 1, "a pair shown as two words shares its syllables");
+const classicPaired = classicWordsAt(paired, pairedWords[0][1].start + 10, 9000);
+assert.deepEqual(classicPaired.map((word) => word.text), ["Hãng", "Baseus", "giá", "169K", "thôi."]);
+assert.deepEqual(classicPaired.filter((word) => word.marked).map((word) => word.text), ["Baseus", "169K"]);
+const plainWords = previewWords(script, 9000);
+assert.deepEqual(plainWords, timed, "a script without pairs keeps its old word times");
 
 console.log("product_subtitles tests passed");

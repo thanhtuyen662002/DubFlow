@@ -67,9 +67,10 @@ def _main(argv: list[str] | None = None) -> int:
     speech = None
     if cloud is not None:
         # Every sentence the run may read, planned before the first is paid for (Issue #1147).
-        from . import script, subtitles
-        texts = cloud_narration.sentences((subtitles.unmarked(text) for number, text in enumerate(spec.variants, 1)
-                                           if not spec.only or number in spec.only), script.sentences)
+        from . import speech
+        # A cloud voice reads numbers itself; each [display|spoken] as its spoken part (Issue #1153).
+        texts = cloud_narration.sentences((text for number, text in enumerate(spec.variants, 1) if not spec.only or number in spec.only),
+                                          lambda text: [line.spoken for line in speech.lines(text, read_numbers=False)])
         speech, voice_note = cloud.choose(texts, model_root=args.model_root, ffmpeg=args.ffmpeg, error=ProductError,
                                           cancelled=lambda: (output / ".dubflow-work" / CANCEL_FILE).exists(), on_switch=tell)
 

@@ -161,6 +161,37 @@ export function unmarked(text: string): string {
   return out;
 }
 
+// ---- [display|spoken] (#1153) ------------------------------------------------------------------------------------------
+// Captions show `display`, the voice reads `spoken` (engine/dubflow/product/speech.py). The preview shows the display and
+// times it by what is read; it does not say numbers in words as VieNeu is given them (its syllable count weighs digits).
+
+const PAIR = /\[([^[\]|\n]+)\|([^[\]|\n]+)\]/g;
+const STAND_IN = 0xe000;
+const LAST_STAND_IN = 0xf8ff;
+const isStandIn = (ch: string): boolean => {
+  const code = ch.charCodeAt(0);
+  return code >= STAND_IN && code <= LAST_STAND_IN;
+};
+const squeeze = (value: string): string => value.split(/\s+/u).filter(Boolean).join(" ");
+
+/** A pair's display (marks kept) and spoken part, or null when it is not one (as `speech._pair`). */
+function pair(display: string, spoken: string): [string, string] | null {
+  const shown = squeeze(display);
+  const said = squeeze(unmarked(spoken));
+  if (!unmarked(shown).trim() || shown.length > 120 || said.length > 240 || !/[\p{L}\p{N}]/u.test(said)) return null;
+  return [shown, said];
+}
+
+/** The script as the captions show it: each `[display|spoken]` as its display, with its `**` marks. */
+export function shownScript(text: string): string {
+  return text.replace(PAIR, (whole: string, display: string, spoken: string) => pair(display, spoken)?.[0] ?? whole);
+}
+
+/** The script with each `[display|spoken]` as its spoken part. */
+export function spokenScript(text: string): string {
+  return text.replace(PAIR, (whole: string, display: string, spoken: string) => pair(display, spoken)?.[1] ?? whole);
+}
+
 /** The script's characters (spaces left out) and whether each was marked; the spoken words take their mark in order. */
 export class Marks {
   private chars: Array<[string, boolean]> = [];
@@ -324,7 +355,7 @@ function endsClause(word: string): boolean {
 export function sentenceWords(sentence: string): string[] {
   const words: string[] = [];
   for (const token of sentence.split(/\s+/u).filter(Boolean)) {
-    if (/[\p{L}\p{N}]/u.test(token) || !words.length) words.push(token);
+    if (/[\p{L}\p{N}\uE000-\uF8FF]/u.test(token) || !words.length) words.push(token);
     else words[words.length - 1] = `${words[words.length - 1]} ${token}`;
   }
   return words;
@@ -335,9 +366,9 @@ function halfUp(value: number): number {
 }
 
 /** Each word's [start, end] inside the speech from `start` to `end` ms: by syllables, with pauses after clauses. */
-export function timeWords(words: readonly string[], start: number, end: number): Array<[number, number]> {
+export function timeWords(words: readonly string[], start: number, end: number, given?: readonly number[]): Array<[number, number]> {
   if (!words.length) return [];
-  const weights = words.map(syllables);
+  const weights = given ? [...given] : words.map(syllables);
   const gaps = [...words.slice(0, -1).map(pause), 0];
   const total = weights.reduce((sum, value) => sum + value, 0) + gaps.reduce((sum, value) => sum + value, 0);
   const span = Math.max(1, end - start);
@@ -477,22 +508,56 @@ export function kineticY(template: string, position: SubtitlePosition): number {
 // ---- the preview ----------------------------------------------------------------------------------------------------------
 
 function sentencesOf(script: string): string[] {
-  return (script.match(/[^.!?…\n]+[.!?…]*/g) ?? []).map((item) => item.replace(/\s+/g, " ").trim()).filter((item) => /[\p{L}\p{N}]/u.test(item));
+  return (script.match(/[^.!?…\n]+[.!?…]*/g) ?? []).map((item) => item.replace(/\s+/g, " ").trim())
+    .filter((item) => /[\p{L}\p{N}\uE000-\uF8FF]/u.test(item));
+}
+
+/** The sentences' words as shown, each with the syllables it takes to read: a `[display|spoken]` takes its spoken
+ * part's, shared between the words it shows (as `subtitles.line_words`). */
+function shownWords(script: string): Array<{ words: string[]; weights: number[] }> {
+  const pieces: Array<[string, string]> = [];
+  const masked = unmarked(script).replace(PAIR, (whole: string, display: string, spoken: string) => {
+    const found = pair(display, spoken);
+    if (!found || STAND_IN + pieces.length > LAST_STAND_IN) return whole;
+    pieces.push([unmarked(found[0]), found[1]]);
+    return String.fromCharCode(STAND_IN + pieces.length - 1);
+  });
+  const expand = (text: string, spoken: boolean) => [...text].map((ch) => (isStandIn(ch) ? pieces[ch.charCodeAt(0) - STAND_IN][spoken ? 1 : 0] : ch)).join("");
+  return sentencesOf(masked).map((sentence) => {
+    const words: string[] = [];
+    const weights: number[] = [];
+    for (const word of sentenceWords(sentence)) {
+      if (![...word].some(isStandIn)) {
+        words.push(word);
+        weights.push(syllables(word));
+        continue;
+      }
+      const shown = sentenceWords(expand(word, false));
+      const read = expand(word, true).split(/\s+/u).filter(Boolean).reduce((sum, part) => sum + syllables(part), 0);
+      for (const part of shown) {
+        words.push(part);
+        weights.push(read / shown.length);
+      }
+    }
+    return { words, weights };
+  });
 }
 
 type TimedWord = { text: string; start: number; end: number; marked: boolean };
 
-/** The script's sentences with each word's time in a narration of about `totalMs` (lead, sentences by weight, gaps, tail). */
+/** The script's sentences with each word's time in a narration of about `totalMs` (lead, sentences by weight, gaps, tail).
+ * The words are those the captions show (`[display|spoken]` as its display), timed by what is read. */
 export function previewWords(script: string, totalMs: number): TimedWord[][] {
-  const marks = new Marks(script);
-  const sentences = sentencesOf(unmarked(script)).map(sentenceWords);
-  const weights = sentences.map((words) => words.reduce((sum, word) => sum + syllables(word), 0) + words.slice(0, -1).reduce((sum, word) => sum + pause(word), 0));
+  const marks = new Marks(shownScript(script));
+  const said = shownWords(script);
+  const sentences = said.map((item) => item.words);
+  const weights = said.map(({ words, weights: own }) => own.reduce((sum, value) => sum + value, 0) + words.slice(0, -1).reduce((sum, word) => sum + pause(word), 0));
   const spoken = Math.max(sentences.length * 200, totalMs - D.lead - D.tail - D.gap * Math.max(0, sentences.length - 1));
   const sum = weights.reduce((total, value) => total + value, 0) || 1;
   let cursor = D.lead;
   return sentences.map((words, index) => {
     const length = Math.round(spoken * weights[index] / sum);
-    const times = timeWords(words, cursor, cursor + length);
+    const times = timeWords(words, cursor, cursor + length, said[index].weights);
     cursor += length + D.gap;
     return words.map((word, at) => ({ text: word, start: times[at][0], end: times[at][1], marked: marks.take(word) }));
   });
@@ -571,9 +636,10 @@ export function classicPlace(base: TextPlace, options: SubtitleOptions, template
 
 /** The classic caption at `timeMs`: its words and which are marked (the preview's captions, `layout.captionChunks`). */
 export function classicWordsAt(script: string, timeMs: number, totalMs: number): Array<{ text: string; marked: boolean }> | null {
-  const captions = captionChunks(unmarked(script));
+  const shown = shownScript(script);
+  const captions = captionChunks(unmarked(shown));
   if (!captions.length) return null;
-  const marks = new Marks(script);
+  const marks = new Marks(shown);
   const marked = captions.map((caption) => caption.split(" ").map((word) => ({ text: word, marked: marks.take(word) })));
   const length = captions.reduce((sum, caption) => sum + caption.length, 0);
   let at = (timeMs / totalMs) * length;
@@ -605,7 +671,9 @@ export function subtitleControlsHtml(prefix: string): string {
     + `<button id="${prefix}-reset" class="link" type="button">Mặc định</button></div>`
     + `<label class="product-check"><input id="${prefix}-keywords" type="checkbox" checked /> Tự động tô màu con số &amp; từ khóa</label>`
     + `<p class="hint">Muốn tô sáng một cụm từ, viết nó giữa hai dấu sao trong kịch bản, ví dụ <code>**giảm 50%**</code>. `
-    + `Giọng đọc và file phụ đề .srt bỏ dấu sao.</p>`
+    + `Giọng đọc và file phụ đề .srt bỏ dấu sao. Muốn phụ đề hiện một kiểu mà giọng đọc một kiểu, viết `
+    + `<code>[chữ hiện|cách đọc]</code>, ví dụ <code>[Baseus|Bây sớt]</code>. Giá, số và đơn vị viết bằng số (169K, 15%, 65W) `
+    + `thì phụ đề hiện số, giọng VieNeu đọc thành chữ.</p>`
     + `<p id="${prefix}-hint" class="hint" role="status"></p>`;
 }
 

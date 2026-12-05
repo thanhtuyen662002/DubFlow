@@ -14,7 +14,7 @@ import time
 import wave
 from typing import Any, Callable, Protocol, Sequence
 
-from . import layout, render, reuse, script, subtitles
+from . import layout, render, reuse, script, speech, subtitles
 
 MAX_VARIANTS = 5
 MIN_SPEED, MAX_SPEED = 1.0, 1.3
@@ -254,7 +254,7 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
     if type(variants) is not list or not 1 <= len(variants) <= MAX_VARIANTS:
         raise ProductError(f"Cần từ 1 đến {MAX_VARIANTS} kịch bản")
     texts = tuple(_string(item, "Kịch bản", MAX_SCRIPT_CHARS, required=True) for item in variants)
-    if any(not script.sentences(subtitles.unmarked(text)) for text in texts):
+    if any(not speech.lines(text, read_numbers=False) for text in texts):
         raise ProductError("Có kịch bản không có câu nào để đọc")
     template = value.get("template", "ban-tin")
     if template not in layout.TEMPLATES:
@@ -799,10 +799,15 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                 status.write(done=number, videos=videos)
                 continue
             narration = work / f"narration-{number}.wav"
-            # What VieNeu reads: the script without the ``**`` of its marked words (#1141).
+            # What the voice reads: the script without the ``**`` of its marked words (#1141), each [display|spoken] as
+            # its spoken part and, for VieNeu, numbers and units in words (#1153); ``said`` keeps what each sentence shows.
             plain = subtitles.unmarked(text)
+            said = speech.lines(text, read_numbers=voice_identity is None)
+            sentences = [line.spoken for line in said]
+            shows_other = speech.special(said)
             # The same script, voice and speed as in the earlier run: its narration, not the voice model.
-            reused = reuse.find(spec.reuse_from, plain, voice_identity or spec.voice_id, spec.speed) if spec.reuse_from is not None else None
+            reused = (reuse.find(spec.reuse_from, plain, voice_identity or spec.voice_id, spec.speed, sentences=sentences)
+                      if spec.reuse_from is not None else None)
             if reused is not None:
                 try:
                     reuse.copy(reused, narration)
@@ -818,8 +823,8 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                     spoken = list(reused.spoken)
                     rate = _wav_rate(narration)
                 else:
-                    speech = []
-                    for sentence in script.sentences(plain):
+                    read = []
+                    for sentence in sentences:
                         check()
                         if sentence not in cache:
                             try:
@@ -828,21 +833,23 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                                 raise
                             except Exception as error:
                                 raise ProductError(f"Không đọc được câu “{sentence[:80]}”. Hãy sửa câu này rồi thử lại.") from error
-                        speech.append((sentence, cache[sentence]))
-                    spoken = [(sentence, len(samples) * 1000 // voice.sample_rate) for sentence, samples in speech]
+                        read.append((sentence, cache[sentence]))
+                    spoken = [(sentence, len(samples) * 1000 // voice.sample_rate) for sentence, samples in read]
                     rate = voice.sample_rate
-                    render.write_narration(narration, [samples for _, samples in speech], rate,
+                    render.write_narration(narration, [samples for _, samples in read], rate,
                                            lead_ms=script.LEAD_MS, gap_ms=script.GAP_MS, tail_ms=script.TAIL_MS)
                 # What this narration says, so a later Mẫu change can reuse it too.
                 reuse.write_sidecar(work, number, voice_id=voice_identity or spec.voice_id, speed=spec.speed, text=plain, sample_rate=rate,
                                     spoken=spoken)
-                captions, total_ms = script.captions(spoken)
+                # Captions show each sentence as written (169K, Baseus), timed by what is read.
+                captions, total_ms = script.captions(spoken, [line.caption_chunks() for line in said] if shows_other else None)
                 kinetic = None
-                if spec.subtitles is not None or subtitles.has_marks(text):
+                shown = speech.shown(text)
+                if spec.subtitles is not None or subtitles.has_marks(shown):
                     options = spec.subtitles or subtitles.Options()
                     voiced = subtitles.voiced_spans(narration, spoken) if options.dynamic else None
-                    kinetic = subtitles.track(options, text, spoken, captions, total_ms, template=spec.template, look=spec.look,
-                                              outlined=backdrop is not None, voiced=voiced)
+                    kinetic = subtitles.track(options, shown, spoken, captions, total_ms, template=spec.template, look=spec.look,
+                                              outlined=backdrop is not None, voiced=voiced, lines=said if shows_other else None)
                 _atomic_text(work / "captions.ass", layout.ass_document(spec.name, spec.price, captions, total_ms, outlined=backdrop is not None,
                                                                              template=spec.template, features=spec.features,
                                                                              look=spec.look, cta=spec.cta, kinetic=kinetic))
@@ -874,7 +881,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                 check()
                 os.replace(partial, final)
                 partial = None
-                _atomic_text(output_dir / f"script-{number}.txt", plain.strip() + "\n")
+                _atomic_text(output_dir / f"script-{number}.txt", subtitles.unmarked(shown).strip() + "\n")
                 _atomic_text(output_dir / f"captions-{number}.srt", layout.srt_document(captions))
                 videos.append({"index": number, "ok": True, "path": str(final), "duration_ms": total_ms, "reused_voice": reused is not None,
                                **({"mastering": mastered} if mastered is not None else {}),
