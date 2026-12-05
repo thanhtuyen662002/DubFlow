@@ -4,8 +4,10 @@ import {
   badLinks, CANDIDATE_BADGES, CANDIDATE_SORTS, CANDIDATE_STATUSES, candidateFacts, candidateQuery, candidatesCount, clearedFields, firstPicks,
   HUB_PAGE_KEYS, HUB_SITES, hubValues, MAX_REFERENCES, mergeSource, missingNote, parseCandidate, parseCandidatePage, parseRead, parseScan,
   parseSource, readFacts, reviewFields, room, savedNote, scanNote, SEARCH_SUFFIXES, searchText, siteKind, SOURCE_LIMIT, sourceSavedNote,
-  VIDEO_HOSTS,
+  VIDEO_HOSTS, SHOPEE_VIDEO_HOSTS, SHORT_LINK_HOSTS, NOT_A_HUB_PAGE, pageSite, shopeeIds, otherShopeePage, firstVideoPicks, FIRST_REVIEWS,
+  REVIEWS_HEADING, reviewLine, mergeReviews, savedReviews, extrasNote,
 } from "../src/features/affiliate/model.ts";
+import { MAX_REVIEW_CHARS } from "../src/features/product/ai.ts";
 import { SUFFIXES } from "../src/features/discovery/model.ts";
 import { MEDIA_HOSTS } from "../src/features/product/project.ts";
 
@@ -241,5 +243,82 @@ assert.ok(view.includes("keys: [item.candidateKey]"), "a judgement names the pro
 const results = html.split('id="result-bar"')[1].split("</div>")[0];
 assert.ok(results.indexOf('id="discover-attach"') >= 0 && results.indexOf('id="discover-attach"') < results.indexOf('id="discover-add"'),
   "“Gắn vào SKU đang mở” sits next to “Thêm vào Hàng đợi”");
+
+// #1160: a pasted link opens on its tab (never a short affiliate link), the product's other Shopee page, and the
+// Shopee videos, buyers' reviews and buyers' photos of a reading.
+const rustList = (source, name) => new RegExp(`\\b${name}: \\[&str; \\d+\\] = \\[([^\\]]+)\\]`).exec(source)[1].match(/"([^"]+)"/g).map((item) => item.slice(1, -1));
+assert.deepEqual([...SHOPEE_VIDEO_HOSTS], rustList(footageHost, "SHOPEE_VIDEO_HOSTS"));
+assert.deepEqual([...SHORT_LINK_HOSTS], rustList(host, "SHORT_LINK_HOSTS"));
+assert.equal(NOT_A_HUB_PAGE, /const NOT_A_HUB_PAGE: &str = "([^"]+)";/.exec(host)[1].replace(/\\\r?\n\s*/g, ""), "the same refusal on both sides");
+assert.equal(pageSite("https://affiliate.shopee.vn/offer/product_offer/22372027456"), "shopee_affiliate");
+assert.equal(pageSite(" https://shopee.vn/May-hut-bui-i.111.22372027456 "), "shopee");
+assert.equal(pageSite("https://shopee.vn/search?keyword=m%C3%A1y"), "shopee");
+assert.equal(pageSite("https://affiliate.tiktok.com/product/1"), "tiktok_creator");
+assert.equal(pageSite("https://www.tiktok.com/view/product/1729"), "tiktok_shop");
+assert.equal(pageSite("https://detail.1688.com/offer/1.html"), "1688");
+assert.equal(pageSite("https://detail.tmall.com/item.htm?id=1"), "taobao");
+for (const refused of ["https://s.shopee.vn/20xYUH0zVy", "https://vt.tiktok.com/ZS1/", "https://shope.ee/x", "http://shopee.vn/", "https://evil.com/",
+  "https://shopee.vn.evil.com/", "", "javascript:alert(1)"]) {
+  assert.equal(pageSite(refused), null, refused);
+}
+assert.deepEqual(shopeeIds("https://shopee.vn/May-hut-bui-i.111.22372027456?sp_atk=x"), { shop: "111", item: "22372027456" });
+assert.deepEqual(shopeeIds("https://shopee.vn/product/111/22372027456"), { shop: "111", item: "22372027456" });
+assert.deepEqual(shopeeIds("https://affiliate.shopee.vn/offer/product_offer/22372027456"), { shop: "", item: "22372027456" });
+assert.equal(shopeeIds("https://s.shopee.vn/20xYUH0zVy"), null);
+assert.deepEqual(otherShopeePage("https://shopee.vn/May-hut-bui-i.111.22372027456", "").url, "https://affiliate.shopee.vn/offer/product_offer/22372027456");
+assert.equal(otherShopeePage("https://shopee.vn/May-hut-bui-i.111.22372027456", "").label, "Mở trang Affiliate");
+const toShopee = otherShopeePage("https://affiliate.shopee.vn/offer/product_offer/22372027456", "  Máy hút bụi   Deerma ");
+assert.deepEqual([toShopee.label, toShopee.url], ["Mở trang Shopee", "https://shopee.vn/search?keyword=M%C3%A1y%20h%C3%BAt%20b%E1%BB%A5i%20Deerma"]);
+assert.equal(pageSite(toShopee.url), "shopee", "the search opens on the Shopee tab");
+assert.equal(otherShopeePage("https://affiliate.shopee.vn/offer/product_offer/22372027456", ""), null, "no name, nothing to search");
+assert.equal(otherShopeePage("https://www.tiktok.com/view/product/1", "x"), null);
+
+const shopeeReading = parseRead({
+  ...reading,
+  videos: [{ url: "https://cvf.shopee.vn/file/buyer.mp4", buyer: true }, { url: "https://down-tx-vn.vod.susercontent.com/api/v4/shop.mp4", buyer: false },
+    { url: "https://cvf.shopee.vn/file/buyer.mp4", buyer: false }, { url: "https://cloud.video.taobao.com/x.mp4", buyer: false }, { url: 5 }, null],
+  reviews: [{ stars: 5, variant: "Trắng", text: "  Hút   khỏe ", media: true }, { stars: 7, variant: "", text: "Giao nhanh", media: false },
+    { stars: 5, variant: "", text: "Hút khỏe", media: false }, { stars: 4, variant: "", text: "", media: true }, "x"],
+  buyerPhotos: ["https://down-vn.img.susercontent.com/file/buyer-1", "https://evil.com/p.jpg"],
+});
+assert.deepEqual(shopeeReading.videos, [{ url: "https://down-tx-vn.vod.susercontent.com/api/v4/shop.mp4", buyer: false },
+  { url: "https://cvf.shopee.vn/file/buyer.mp4", buyer: true }], "the shop's own video first, each once, Shopee's servers only");
+assert.deepEqual(shopeeReading.reviews, [{ stars: 5, variant: "Trắng", text: "Hút khỏe", media: true }, { stars: 0, variant: "", text: "Giao nhanh", media: false }]);
+assert.deepEqual(shopeeReading.buyerPhotos, ["https://down-vn.img.susercontent.com/file/buyer-1"]);
+assert.deepEqual([parseRead(reading).videos, parseRead(reading).reviews, parseRead(reading).buyerPhotos], [[], [], []], "an older reading has none");
+assert.deepEqual([...firstVideoPicks(shopeeReading.videos, 30)], shopeeReading.videos.map((video) => video.url));
+assert.deepEqual([...firstVideoPicks(shopeeReading.videos, 1)], ["https://down-tx-vn.vod.susercontent.com/api/v4/shop.mp4"]);
+assert.equal(firstVideoPicks(shopeeReading.videos, 0).size, 0);
+assert.equal(FIRST_REVIEWS, 8);
+
+// Reviews join "Mô tả sản phẩm" under one heading, once each, never past its limit; Viết kịch bản reads them back.
+assert.equal(reviewLine({ stars: 5, variant: "Trắng", text: "Hút khỏe", media: true }), "- ★5 · Phân loại: Trắng — Hút khỏe");
+assert.equal(reviewLine({ stars: 0, variant: "", text: "Giao nhanh", media: false }), "- Giao nhanh");
+const merged = mergeReviews("Mô tả của shop.", shopeeReading.reviews);
+assert.equal(merged, `Mô tả của shop.\n\n${REVIEWS_HEADING}\n- ★5 · Phân loại: Trắng — Hút khỏe\n- Giao nhanh`);
+assert.equal(mergeReviews(merged, shopeeReading.reviews), merged, "the same reviews are not added twice");
+const more = mergeReviews(`${merged}\n\nThông số: 5L`, [{ stars: 4, variant: "", text: "Pin trâu", media: false }]);
+assert.equal(more, `Mô tả của shop.\n\n${REVIEWS_HEADING}\n- ★5 · Phân loại: Trắng — Hút khỏe\n- Giao nhanh\n- ★4 — Pin trâu\n\nThông số: 5L`, "new lines go at the end of the section");
+assert.equal(mergeReviews("", [{ stars: 0, variant: "", text: "Tốt", media: false }]), `${REVIEWS_HEADING}\n- Tốt`);
+assert.equal(mergeReviews("x".repeat(SOURCE_LIMIT - 10), shopeeReading.reviews), "x".repeat(SOURCE_LIMIT - 10), "a review that does not fit is left out");
+assert.ok(mergeReviews("x".repeat(SOURCE_LIMIT - 200), shopeeReading.reviews).length <= SOURCE_LIMIT);
+assert.equal(savedReviews(more), "- ★5 · Phân loại: Trắng — Hút khỏe\n- Giao nhanh\n- ★4 — Pin trâu");
+assert.equal(savedReviews("Không có đánh giá"), "");
+assert.equal(savedReviews(`${REVIEWS_HEADING}\n${"- a\n".repeat(2000)}`).length <= 3000, true);
+assert.equal(MAX_REVIEW_CHARS, 3000);
+assert.equal(extrasNote(2, 1, [{ error: "Máy chủ video từ chối (HTTP 403)" }], 2),
+  "Đã lưu 2 đánh giá của người mua vào “Mô tả sản phẩm” (Viết kịch bản dùng làm tư liệu). Đã thêm 1 video vào footage (cần kiểm định khớp mẫu trước khi dựng). 1 video không tải được: Máy chủ video từ chối (HTTP 403)");
+assert.equal(extrasNote(0, 0, [], 0), "");
+
+// The dialog: an address box over the tabs, the videos and reviews in the review; Bán hàng: "Mở trang" beside the link.
+for (const id of ["affiliate-address", "affiliate-go", "affiliate-other", "affiliate-page-videos", "affiliate-reviews", "product-url-open", "product-url-other"]) {
+  assert.ok(html.includes(`id="${id}"`), id);
+}
+assert.ok(html.indexOf('id="affiliate-address"') < html.indexOf('id="affiliate-sites"'));
+assert.ok(html.indexOf('id="product-url"') < html.indexOf('id="product-url-open"') && html.indexOf('id="product-url-open"') < html.indexOf('id="product-affiliate"'));
+assert.ok(view.includes('origin: "shopee"') && view.includes("target.footageAdded(reply, paths)"), "Shopee videos download as origin shopee");
+assert.ok(host.includes("pub async fn affiliate_view_open(app: tauri::AppHandle, site: String, x: f64, y: f64, width: f64, height: f64, url: Option<String>)")
+  && host.split("pub async fn affiliate_view_open")[1].split("\n}\n")[0].includes("hub_page(link)"), "a pasted link is checked by the host");
+assert.ok(productView.includes("reviews: savedReviews(source.value)") && productView.includes("mergeReviews(source.value, fields.reviews)"));
 
 console.log("affiliate hub tests passed");

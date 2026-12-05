@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tempfile
 import unittest
 import urllib.error
@@ -179,6 +180,20 @@ class VideoTests(unittest.TestCase):
         for refused in ("https://down-vn.img.susercontent.com/file/x", "https://v16.tiktokcdn.com/x.mp4", "http://cloud.video.taobao.com/x.mp4",
                         "https://video.taobao.com/x.mp4", "https://cloud.video.taobao.com.evil.com/x.mp4"):
             self.assertIsNone(images.video_url(refused), refused)
+
+    def test_shopee_product_and_review_videos(self) -> None:
+        # #1160: Shopee's own video servers, the same three the host allows for origin "shopee" (product_footage.rs).
+        for allowed in ("https://down-tx-vn.vod.susercontent.com/api/v4/11110105/mms/vn-11110105-6ke15-x.16000081.mp4",
+                        "https://cvf.shopee.vn/file/api/v4/11110105/mms/vn-11110105-6ke15-x.16000081.mp4",
+                        "https://play-ws.vod.shopee.com/c3/98934353/103/x.mp4"):
+            self.assertEqual(images.video_url(allowed), allowed)
+        for refused in ("https://vod.susercontent.com/x.mp4", "https://cf.shopee.vn/file/x", "https://cvf.shopee.vn.evil.com/x.mp4",
+                        "http://cvf.shopee.vn/file/x.mp4"):
+            self.assertIsNone(images.video_url(refused), refused)
+        host = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src-tauri" / "src" / "product_footage.rs").read_text(encoding="utf-8")
+        lists = {name: re.findall(r'"([^"]+)"', re.search(r"\b" + name + r": \[&str; \d+\] = \[([^\]]+)\]", host).group(1))
+                 for name in ("VIDEO_HOSTS", "SHOPEE_VIDEO_HOSTS")}
+        self.assertEqual(list(images.VIDEO_HOSTS), lists["VIDEO_HOSTS"] + lists["SHOPEE_VIDEO_HOSTS"])
 
     def test_containers_by_their_first_bytes(self) -> None:
         self.assertEqual([images.video_kind(head) for head in (MP4, MOV, WEBM)], ["mp4", "mov", "webm"])

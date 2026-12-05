@@ -48,7 +48,7 @@ REFERENCE_SIDE = 768
 MAX_REFERENCES_SENT = 4
 MIN_CONFIDENCE = 500
 # Clips found outside the user's own folders: the gate requires a check of these when the project has reference photos.
-EXTERNAL_ORIGINS = ("discover", "1688", "taobao", "queue")
+EXTERNAL_ORIGINS = ("discover", "1688", "taobao", "queue", "shopee")
 STATES = ("MATCH", "WARNING", "MISMATCH")
 DIFFERENCE_KINDS = ("color", "version", "angle", "other_product", "missing", "other")
 # The same answer for every item: asking on would only fail again.

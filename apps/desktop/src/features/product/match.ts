@@ -15,7 +15,7 @@ export type MatchProgress = { state: "NONE" | "RUNNING" | "COMPLETED" | "FAILED"
 export type MatchRequest = { id: string; projectDir: string; footageIds: string[] | null };
 
 /** Where footage came from when the gate requires its check (`match.py::EXTERNAL_ORIGINS`). */
-export const EXTERNAL_ORIGINS: readonly string[] = ["discover", "1688", "taobao", "queue"];
+export const EXTERNAL_ORIGINS: readonly string[] = ["discover", "1688", "taobao", "queue", "shopee"];
 export const CONFIRM_RENDER = "Tôi đã tự kiểm tra khớp mẫu, vẫn dựng";
 export const CONFIRM_USE = "Tôi đã tự kiểm tra khớp mẫu, vẫn dùng";
 const STATUSES: readonly MatchStatus[] = ["UNCHECKED", "MATCH", "WARNING", "MISMATCH", "ERROR", "SKIPPED"];

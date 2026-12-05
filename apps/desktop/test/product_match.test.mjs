@@ -44,7 +44,7 @@ assert.equal(badgeTitle(matches.get("c:\\clips\\sure.mp4")), "Khác. (độ tin 
 assert.equal(badgeTitle(matches.get("c:\\clips\\mine.mp4")), "Chưa kiểm định khớp mẫu SKU.");
 
 // the render gate: external footage must be MATCH or WARNING, or confirmed; the user's own files are never stopped
-assert.deepEqual(EXTERNAL_ORIGINS, ["discover", "1688", "taobao", "queue"]);
+assert.deepEqual(EXTERNAL_ORIGINS, ["discover", "1688", "taobao", "queue", "shopee"]);
 const all = project.footage_items.map((item) => item.path.toUpperCase());
 assert.deepEqual(blockedBy(project, all).map((item) => item.id), ["f-00000003", "f-00000004", "f-00000007"]);
 assert.deepEqual(blockedBy({ ...project, reference_images: [] }, all), [], "no reference photos, no gate");

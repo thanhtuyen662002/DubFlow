@@ -168,7 +168,7 @@ TOOLS = [
            "product_project": {"type": "string", "description": "A SKU project (project_dir from list_product_projects or "
                                "create_product_project): the run is made in its folder and recorded in its renders, and its post "
                                "package (export_product_post_package) is written when the run finishes. Photos and clips from "
-                               "Khám phá, 1688, Taobao or Hàng đợi must have passed verify_product_match (or been confirmed by the "
+                               "Khám phá, 1688, Taobao, Shopee or Hàng đợi must have passed verify_product_match (or been confirmed by the "
                                "user in the app) when the project has reference photos. output_root is not used with it."},
            "mastering_level": {"type": "string", "enum": [*MASTERING_LEVELS, *LEVEL_ALIASES], "description": "Tối ưu hậu kỳ tự động; default off; strong is dynamic (Mạnh). "
                                "Anything but off is handed to the DubFlow app (it must be open), which adds the vision AI chosen in "
@@ -230,7 +230,7 @@ TOOLS = [
           ["project_dir", "base_revision", "changes"]),
     _tool("verify_product_match", "Ask the DubFlow app to check a SKU project's photos and clips against its reference photos with the "
           "user's vision AI (the key stays in the app; reference photos are added in the app). Each item gets MATCH, WARNING or MISMATCH with "
-          "a Vietnamese reason; a MISMATCH is unticked from the video. Before a render, footage from Khám phá, 1688, Taobao or Hàng đợi must "
+          "a Vietnamese reason; a MISMATCH is unticked from the video. Before a render, footage from Khám phá, 1688, Taobao, Shopee or Hàng đợi must "
           "be MATCH or WARNING (or confirmed by the user in the app). The app must be open. Follow it with get_product_project "
           "(match_request: the id returned).",
           {"project_dir": {"type": "string", "description": "From list_product_projects or create_product_project"},

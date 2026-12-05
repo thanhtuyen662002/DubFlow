@@ -1,7 +1,9 @@
 /** Nguồn sản phẩm, the Affiliate Hub (ADR-0065, #1111): the tabs, what a page reading holds, and how it reaches the
  * Bán hàng page. The host reads and checks the page (`affiliate.rs`); this side checks it again and never shows any
  * of it as HTML. */
-import { AFFILIATE_LINK_HOSTS, allowedUrl, MEDIA_HOSTS, PRODUCT_LINK_HOSTS, SOURCE_HOSTS, type Platform } from "../product/project.ts";
+import {
+  AFFILIATE_LINK_HOSTS, allowedUrl, hostAllowed, MEDIA_HOSTS, PRODUCT_LINK_HOSTS, SHOPEE_HOSTS, SOURCE_HOSTS, TIKTOK_HOSTS, type Platform,
+} from "../product/project.ts";
 
 export type HubSiteId = "shopee" | "shopee_affiliate" | "tiktok_shop" | "tiktok_creator" | "1688" | "taobao";
 
@@ -10,7 +12,7 @@ export type HubSiteId = "shopee" | "shopee_affiliate" | "tiktok_shop" | "tiktok_
  * by "Lưu sản phẩm vào dự án"; `source` pages (1688 / Taobao, #1112) by "Lấy từ khóa & video từ trang".
  */
 export const HUB_SITES: ReadonlyArray<{ id: HubSiteId; label: string; kind: "product" | "source"; hint: string }> = [
-  { id: "shopee", label: "Shopee", kind: "product", hint: "shopee.vn: tìm sản phẩm rồi bấm “Quét danh sách trên trang” để đưa cả trang kết quả vào Kho ứng viên, hoặc mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
+  { id: "shopee", label: "Shopee", kind: "product", hint: "shopee.vn: tìm sản phẩm rồi bấm “Quét danh sách trên trang” để đưa cả trang kết quả vào Kho ứng viên, hoặc mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án” (lấy cả video và đánh giá của người mua: cuộn tới phần Đánh giá, bấm phát video, rồi bấm lưu)." },
   { id: "shopee_affiliate", label: "Shopee Affiliate", kind: "product", hint: "affiliate.shopee.vn: đăng nhập, mở danh sách sản phẩm (có % hoa hồng) rồi “Quét danh sách trên trang”; bấm “Lấy link” của sản phẩm rồi “Dán link Affiliate từ Clipboard”." },
   { id: "tiktok_shop", label: "TikTok Shop", kind: "product", hint: "tiktok.com/shop: tìm sản phẩm rồi “Quét danh sách trên trang”, hoặc mở trang sản phẩm rồi bấm “Lưu sản phẩm vào dự án”." },
   { id: "tiktok_creator", label: "TikTok Creator Center", kind: "product", hint: "affiliate.tiktok.com: đăng nhập tài khoản nhà sáng tạo, mở danh sách sản phẩm rồi “Quét danh sách trên trang”; sao chép link sản phẩm rồi “Dán link Affiliate từ Clipboard”." },
@@ -25,6 +27,60 @@ export function siteKind(id: HubSiteId): "product" | "source" {
 
 /** 1688 / Taobao intro videos (`product_footage.rs::VIDEO_HOSTS`). */
 export const VIDEO_HOSTS = ["*.alicdn.com", "cloud.video.taobao.com"] as const;
+/** Shopee's product and buyers' review videos (`product_footage.rs::SHOPEE_VIDEO_HOSTS`, #1160). */
+export const SHOPEE_VIDEO_HOSTS = ["*.vod.susercontent.com", "cvf.shopee.vn", "*.vod.shopee.com"] as const;
+/** Short affiliate links (`affiliate.rs::SHORT_LINK_HOSTS`): the dialog never opens one (#1160). */
+export const SHORT_LINK_HOSTS = ["s.shopee.vn", "shope.ee", "shp.ee", "vn.shp.ee", "vt.tiktok.com", "vm.tiktok.com"] as const;
+/** Why a pasted link is not opened (`affiliate.rs::NOT_A_HUB_PAGE`). */
+export const NOT_A_HUB_PAGE = "Link không mở được ở đây: chỉ trang https của Shopee, Shopee Affiliate, TikTok Shop, 1688 hoặc Taobao. "
+  + "Link rút gọn affiliate (s.shopee.vn, vt.tiktok.com…) không mở ở đây: mở link affiliate của chính bạn sẽ bị tính là một lượt bấm.";
+
+/**
+ * The tab of a page the address box or Bán hàng's "Mở trang" opens (`affiliate.rs::hub_page`, #1160): an https page of
+ * the Shopee, TikTok, 1688 or Taobao / Tmall allowlist. null for anything else, and for a short affiliate link: opening
+ * the user's own link would count as a click on it.
+ */
+export function pageSite(value: string): HubSiteId | null {
+  const link = allowedUrl(value, PRODUCT_LINK_HOSTS);
+  if (!link) return null;
+  const host = (link.slice(8).split(/[/?#]/, 1)[0] ?? "").toLowerCase();
+  if ((SHORT_LINK_HOSTS as readonly string[]).includes(host)) return null;
+  if (host === "affiliate.shopee.vn") return "shopee_affiliate";
+  if (hostAllowed(host, SHOPEE_HOSTS)) return "shopee";
+  if (host === "affiliate.tiktok.com" || host === "affiliate-vn.tiktok.com") return "tiktok_creator";
+  if (hostAllowed(host, TIKTOK_HOSTS)) return "tiktok_shop";
+  return hostAllowed(host, ["1688.com", "*.1688.com"]) ? "1688" : "taobao";
+}
+
+/** A Shopee product link's ids: `…-i.<shop>.<item>`, `/product/<shop>/<item>`, or Shopee Affiliate's
+ * `/offer/product_offer/<item>` (no shop). */
+export function shopeeIds(value: string): { shop: string; item: string } | null {
+  const link = allowedUrl(value, SHOPEE_HOSTS);
+  if (!link) return null;
+  const path = (link.slice(8).replace(/^[^/?#]*/, "").split(/[?#]/, 1)[0]) ?? "";
+  const offer = /^\/offer\/product_offer\/(\d+)/.exec(path);
+  if (offer) return { shop: "", item: offer[1] ?? "" };
+  const found = /-i\.(\d+)\.(\d+)/.exec(path) ?? /^\/product\/(\d+)\/(\d+)/.exec(path);
+  return found ? { shop: found[1] ?? "", item: found[2] ?? "" } : null;
+}
+
+/**
+ * The product's other Shopee page (#1160): from a shopee.vn product page, its "Chi tiết Hoa hồng" page on Shopee
+ * Affiliate (to make the affiliate link); from that page, which names the item only, a shopee.vn search for the
+ * product's name (to open the shop's page and read its videos and buyers' reviews). null for any other link.
+ */
+export function otherShopeePage(link: string, name: string): { label: string; url: string; title: string } | null {
+  const ids = shopeeIds(link);
+  if (!ids) return null;
+  if (ids.shop) {
+    return { label: "Mở trang Affiliate", url: `https://affiliate.shopee.vn/offer/product_offer/${ids.item}`,
+      title: "Mở trang Chi tiết Hoa hồng của sản phẩm trên Shopee Affiliate: bấm “Lấy link” rồi “Dán link Affiliate từ Clipboard”." };
+  }
+  const words = name.replace(/\s+/g, " ").trim().slice(0, 100);
+  if (!words) return null;
+  return { label: "Mở trang Shopee", url: `https://shopee.vn/search?keyword=${encodeURIComponent(words)}`,
+    title: "Tìm sản phẩm theo tên trên shopee.vn (trang Affiliate chỉ ghi mã sản phẩm): mở đúng sản phẩm của shop rồi bấm “Lưu sản phẩm vào dự án” để lấy video, ảnh và đánh giá của người mua." };
+}
 
 /** What "Lấy từ khóa & video từ trang" read from a 1688 / Taobao page (`affiliate.rs::SourceRead`). */
 export type SourceRead = { platform: "1688" | "taobao"; pageUrl: string; keywords: string[]; videos: string[] };
@@ -64,6 +120,11 @@ export const FIRST_PICKS = 3;
 /** "Mô tả sản phẩm" holds at most this much (`#product-source`, `source_text`). */
 export const SOURCE_LIMIT = 12000;
 
+/** A video on Shopee's video servers: the shop's own, or a buyer's in a review (`affiliate.rs::PageVideo`). */
+export type PageVideo = { url: string; buyer: boolean };
+/** A buyer's review the page shows, without the buyer's name (`affiliate.rs::BuyerReview`); `stars` 0 is unknown. */
+export type BuyerReview = { stars: number; variant: string; text: string; media: boolean };
+
 /** What "Lưu sản phẩm vào dự án" read from the page (`affiliate.rs::ProductRead`). */
 export type ProductRead = {
   platform: Exclude<Platform, "manual">;
@@ -71,6 +132,8 @@ export type ProductRead = {
   /** Shown in the review only (a SKU project has no field for them): the rating, sold count and "Hoa hồng ước tính". */
   rating: string; sold: string; estCommission: string;
   affiliateLinks: string[]; images: string[]; missing: string[];
+  /** #1160: the shop's videos first, then buyers'; the reviews in the page's order; buyers' photos in them. */
+  videos: PageVideo[]; reviews: BuyerReview[]; buyerPhotos: string[];
 };
 
 const text = (value: unknown, limit: number): string => (typeof value === "string" ? value.slice(0, limit) : "");
@@ -91,7 +154,97 @@ export function parseRead(value: unknown): ProductRead | null {
     affiliateLinks: links(raw.affiliateLinks, AFFILIATE_LINK_HOSTS, 5),
     images: links(raw.images, MEDIA_HOSTS, 20),
     missing: (Array.isArray(raw.missing) ? raw.missing : []).filter((item): item is string => typeof item === "string").map((item) => item.slice(0, 40)).slice(0, 8),
+    videos: pageVideos(raw.videos),
+    reviews: buyerReviews(raw.reviews),
+    buyerPhotos: links(raw.buyerPhotos, MEDIA_HOSTS, 12),
   };
+}
+
+const record = (value: unknown): Record<string, unknown> => (value && typeof value === "object" ? value as Record<string, unknown> : {});
+
+/** Videos on Shopee's video servers, each once, the shop's own first; at most 10. */
+function pageVideos(value: unknown): PageVideo[] {
+  const found: PageVideo[] = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    const url = allowedUrl(record(item).url, SHOPEE_VIDEO_HOSTS);
+    if (url && !found.some((known) => known.url === url)) found.push({ url, buyer: record(item).buyer === true });
+  }
+  return [...found.filter((video) => !video.buyer), ...found.filter((video) => video.buyer)].slice(0, 10);
+}
+
+/** Buyers' reviews with text, each once, one line; at most 20. */
+function buyerReviews(value: unknown): BuyerReview[] {
+  const found: BuyerReview[] = [];
+  for (const item of Array.isArray(value) ? value : []) {
+    const raw = record(item);
+    const said = text(raw.text, 600).replace(/\s+/g, " ").trim();
+    if (!said || found.some((known) => known.text === said)) continue;
+    const stars = typeof raw.stars === "number" && Number.isInteger(raw.stars) && raw.stars >= 1 && raw.stars <= 5 ? raw.stars : 0;
+    found.push({ stars, variant: text(raw.variant, 80).replace(/\s+/g, " ").trim(), text: said, media: raw.media === true });
+  }
+  return found.slice(0, 20);
+}
+
+/** Reviews ticked at first in the review: the first ones the page shows. */
+export const FIRST_REVIEWS = 8;
+
+/** Videos ticked at first: the first ones (the shop's own come first), as many as the Bán hàng page has room for, at
+ * most 5 (one download). */
+export function firstVideoPicks(videos: readonly PageVideo[], footageRoom: number): Set<string> {
+  return new Set(videos.slice(0, Math.max(0, Math.min(5, footageRoom))).map((video) => video.url));
+}
+
+/** The heading of the buyers' reviews in "Mô tả sản phẩm" (#1160); Viết kịch bản reads the lines under it. */
+export const REVIEWS_HEADING = "Đánh giá của người đã mua (Shopee):";
+
+/** One review as a line of "Mô tả sản phẩm": "- ★5 · Phân loại: Trắng — what the buyer wrote". */
+export function reviewLine(review: BuyerReview): string {
+  const head = [review.stars ? `★${review.stars}` : "", review.variant ? `Phân loại: ${review.variant}` : ""].filter(Boolean).join(" · ");
+  return `- ${head ? `${head} — ` : ""}${review.text}`;
+}
+
+/**
+ * "Mô tả sản phẩm" with the reviews under REVIEWS_HEADING: a line already there is kept once; new lines go at the end of
+ * that section (made at the end of the text when there is none). The text stays within SOURCE_LIMIT: a review that
+ * does not fit is left out.
+ */
+export function mergeReviews(existing: string, reviews: readonly BuyerReview[]): string {
+  const lines = existing.replace(/\r\n?/g, "\n").split("\n");
+  const fresh = [...new Set(reviews.map(reviewLine))].filter((line) => !lines.includes(line));
+  if (!fresh.length) return existing;
+  let base = lines;
+  let at = lines.findIndex((line) => line.trim() === REVIEWS_HEADING);
+  if (at < 0) {
+    const kept = existing.replace(/\r\n?/g, "\n").trim();
+    base = kept ? [...kept.split("\n"), "", REVIEWS_HEADING] : [REVIEWS_HEADING];
+    at = base.length - 1;
+  }
+  let end = at + 1;
+  while (end < base.length && (base[end] ?? "").startsWith("- ")) end++;
+  const out = [...base];
+  let size = out.join("\n").length;
+  let added = 0;
+  for (const line of fresh) {
+    if (size + line.length + 1 > SOURCE_LIMIT) continue;
+    out.splice(end + added, 0, line);
+    size += line.length + 1;
+    added++;
+  }
+  return added ? out.join("\n") : existing;
+}
+
+/** The buyers' reviews saved in "Mô tả sản phẩm" (the lines under REVIEWS_HEADING), for Viết kịch bản; "" when none. */
+export function savedReviews(source: string, limit = 3000): string {
+  const lines = source.replace(/\r\n?/g, "\n").split("\n");
+  const at = lines.findIndex((line) => line.trim() === REVIEWS_HEADING);
+  const kept: string[] = [];
+  let size = 0;
+  for (const line of at < 0 ? [] : lines.slice(at + 1)) {
+    if (!line.startsWith("- ") || size + line.length + 1 > limit) break;
+    kept.push(line);
+    size += line.length + 1;
+  }
+  return kept.join("\n");
 }
 
 /** The line over the review: what the page did not show. */
@@ -110,14 +263,15 @@ export function readFacts(read: ProductRead): string {
   return facts.length ? `Trang hiện: ${facts.join(" · ")}.` : "";
 }
 
-/** The fields the review saves into the Bán hàng page. */
+/** The fields the review saves into the Bán hàng page; `reviews` join "Mô tả sản phẩm" under REVIEWS_HEADING (#1160). */
 export type HubFields = {
   platform: Exclude<Platform, "manual">;
   name: string; price: string; description: string; shopName: string; commission: string; productUrl: string; affiliateLink: string;
+  reviews?: readonly BuyerReview[];
 };
 
 /** What the page had for a field, when the reading did not find it (so saving never empties a field). */
-export type PageFields = Omit<HubFields, "platform" | "description">;
+export type PageFields = Omit<HubFields, "platform" | "description" | "reviews">;
 
 /** The review's first values: what was read, else what the Bán hàng page already has. */
 export function reviewFields(read: ProductRead, page: PageFields): HubFields {
@@ -310,6 +464,15 @@ export function candidatesCount(page: Pick<CandidatePage, "totalCount" | "filter
   if (!page.totalCount) return "Kho đang trống: mở trang tìm kiếm hoặc danh sách sản phẩm, cuộn cho trang hiện thêm thẻ rồi bấm “Quét danh sách trên trang”.";
   const filtered = page.filteredCount === page.totalCount ? `${page.totalCount} sản phẩm` : `${page.filteredCount}/${page.totalCount} sản phẩm khớp bộ lọc`;
   return `${filtered} · đang hiện ${shown}`;
+}
+
+/** What the save added besides the fields and photos (#1160): buyers' reviews and videos; "" when neither. */
+export function extrasNote(reviews: number, videos: number, failed: ReadonlyArray<{ error: string }>, tried: number): string {
+  const parts: string[] = [];
+  if (reviews) parts.push(`Đã lưu ${reviews} đánh giá của người mua vào “Mô tả sản phẩm” (Viết kịch bản dùng làm tư liệu).`);
+  if (tried) parts.push(videos ? `Đã thêm ${videos} video vào footage (cần kiểm định khớp mẫu trước khi dựng).` : "Chưa thêm được video nào.");
+  if (failed.length) parts.push(`${failed.length} video không tải được: ${failed[0]?.error ?? ""}`);
+  return parts.join(" ");
 }
 
 /** The line after "Lưu vào dự án". */

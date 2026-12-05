@@ -9,6 +9,9 @@
 //!   at most 300 MB each, MP4/MOV/WebM by their bytes) into a fresh folder under `.footage-fetch\`. Each one is checked
 //!   again here (a plain file, its size, its first bytes), kept as `footage\<origin>-<sha256 16 hex>.<format>`, and
 //!   recorded as origin `1688` or `taobao` with the page.
+//! - **Videos on a Shopee product page** (#1160). The same download takes the shop's product video and buyers' review
+//!   videos the user kept from Shopee's own video servers ([`SHOPEE_VIDEO_HOSTS`]), recorded as origin `shopee` with
+//!   the product page.
 //! - **Chinese keywords.** [`product_project_keywords`] keeps the titles read from those pages in
 //!   `source_keywords_zh` (newest first, at most 10).
 //!
@@ -30,6 +33,8 @@ const FETCH_DIR: &str = ".footage-fetch";
 const CLIP_EXTENSIONS: [&str; 6] = ["mp4", "mov", "mkv", "webm", "avi", "m4v"];
 /// 1688 / Taobao intro videos (`images.py::VIDEO_HOSTS`).
 pub(crate) const VIDEO_HOSTS: [&str; 2] = ["*.alicdn.com", "cloud.video.taobao.com"];
+/// Shopee's own video servers: the shop's product video and buyers' review videos (#1160, `images.py::VIDEO_HOSTS`).
+pub(crate) const SHOPEE_VIDEO_HOSTS: [&str; 3] = ["*.vod.susercontent.com", "cvf.shopee.vn", "*.vod.shopee.com"];
 const MAX_VIDEOS: usize = 5;
 const MAX_VIDEO_BYTES: u64 = 300 * 1024 * 1024;
 /// 120 s per video in `images.py`, plus starting Python.
@@ -60,7 +65,8 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 
 /// The page a footage item was found on, kept only when it is an allowed https page; "" otherwise.
 fn page_link(value: &str) -> String {
-    let hosts = [&crate::product_project::FOOTAGE_PAGE_HOSTS[..], &crate::product_project::SOURCE_HOSTS[..]].concat();
+    let hosts = [&crate::product_project::FOOTAGE_PAGE_HOSTS[..], &crate::product_project::SOURCE_HOSTS[..],
+        &crate::product_project::SHOPEE_HOSTS[..]].concat();
     allowed_url(value, &hosts).unwrap_or_default()
 }
 
@@ -178,19 +184,27 @@ fn take_videos(staging: &Path, folder: &Path, urls: &[String], origin: &str, ans
     Ok((added, failed))
 }
 
-/// "Lưu vào dự án" after "Lấy từ khóa & video từ trang": the intro videos the user kept (1–5 links on
-/// [`VIDEO_HOSTS`]) join `footage\` and the footage list as `origin` (1688 or taobao) with `page_url`.
+/// The video servers of an origin and what the refusal names: 1688 / Taobao intro videos, or Shopee's product and
+/// review videos.
+fn video_hosts(origin: &str) -> Option<(&'static [&'static str], &'static str)> {
+    match origin {
+        "1688" | "taobao" => Some((&VIDEO_HOSTS, "Link video không thuộc alicdn.com / cloud.video.taobao.com (chỉ https)")),
+        "shopee" => Some((&SHOPEE_VIDEO_HOSTS, "Link video không thuộc máy chủ video của Shopee (chỉ https)")),
+        _ => None,
+    }
+}
+
+/// "Lưu vào dự án" after "Lấy từ khóa & video từ trang" (1688 / Taobao) or after reading a Shopee product page: the
+/// videos the user kept (1–5 links on the origin's video servers) join `footage\` and the footage list as `origin`
+/// (1688, taobao or shopee) with `page_url`.
 #[tauri::command]
 pub async fn product_footage_fetch(dir: String, urls: Vec<String>, origin: String, page_url: String) -> Result<Value, String> {
     let dir = project_dir(&dir)?;
-    if origin != "1688" && origin != "taobao" {
-        return Err(fail("Nguồn của video không hợp lệ"));
-    }
+    let (hosts, refused) = video_hosts(&origin).ok_or_else(|| fail("Nguồn của video không hợp lệ"))?;
     if urls.is_empty() || urls.len() > MAX_VIDEOS {
         return Err(fail("Chọn 1–5 video"));
     }
-    let urls = urls.iter().map(|url| allowed_url(url, &VIDEO_HOSTS).filter(|link| !link.is_empty())
-        .ok_or_else(|| fail("Link video không thuộc alicdn.com / cloud.video.taobao.com (chỉ https)")))
+    let urls = urls.iter().map(|url| allowed_url(url, hosts).filter(|link| !link.is_empty()).ok_or_else(|| fail(refused)))
         .collect::<Result<Vec<_>, _>>()?;
     let folder = inner_dir(&dir, FOOTAGE_DIR)?;
     let parent = inner_dir(&dir, FETCH_DIR)?;
@@ -263,6 +277,22 @@ pub fn product_reference_folder(dir: String) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_origin_downloads_from_its_own_video_servers() {
+        let allowed = |origin: &str, url: &str| video_hosts(origin).is_some_and(|(hosts, _)| allowed_url(url, hosts).is_some_and(|link| !link.is_empty()));
+        assert!(allowed("shopee", "https://down-tx-vn.vod.susercontent.com/api/v4/11110105/mms/vn-11110105-6ke15-x.16000081.mp4"));
+        assert!(allowed("shopee", "https://cvf.shopee.vn/file/api/v4/11110105/mms/vn-11110105-6ke15-x.16000081.mp4"));
+        assert!(allowed("shopee", "https://play-ws.vod.shopee.com/c3/98934353/103/x.mp4"));
+        assert!(allowed("1688", "https://cloud.video.taobao.com/play/u/1/p/1/e/6/t/1/1.mp4"));
+        for (origin, url) in [("shopee", "https://cloud.video.taobao.com/x.mp4"), ("1688", "https://cvf.shopee.vn/file/x.mp4"),
+            ("shopee", "https://down-vn.img.susercontent.com/file/x"), ("shopee", "http://cvf.shopee.vn/file/x.mp4"),
+            ("shopee", "https://cvf.shopee.vn.evil.com/x.mp4"), ("shopee", "https://vod.susercontent.com/x.mp4")] {
+            assert!(!allowed(origin, url), "{origin} {url}");
+        }
+        assert!(video_hosts("discover").is_none() && video_hosts("local").is_none(), "only the three page origins download here");
+        assert_eq!(page_link("https://shopee.vn/product/1/22372027456"), "https://shopee.vn/product/1/22372027456");
+    }
 
     #[test]
     fn videos_are_known_by_their_bytes() {

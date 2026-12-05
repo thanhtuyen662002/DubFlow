@@ -572,6 +572,12 @@ button.job.selected { background: var(--select); }
 .douyin-view[hidden] { display: none; }
 /* Nguồn sản phẩm (#1111): tabs and actions over the Shopee / TikTok page; the review takes the page's place. */
 .affiliate-panel { width: min(1180px, 100%); }
+/* #1160: a pasted link opens here (the page has no address bar of its own). */
+.affiliate-address { display: flex; flex: none; gap: 6px; padding: 10px 20px 0; }
+.affiliate-address input { flex: 1; min-width: 0; }
+.affiliate-reviews label { align-items: flex-start; }
+.affiliate-reviews label span { overflow: visible; white-space: normal; line-height: 1.4; }
+.affiliate-reviews input[type="checkbox"] { margin-top: 2px; }
 .affiliate-bar { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; padding: 10px 20px 0; }
 .affiliate-sites { display: flex; flex-wrap: wrap; gap: 4px; }
 .affiliate-tab { height: 30px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--canvas); color: var(--text-2); font-size: 13px; cursor: pointer; }
@@ -928,6 +934,8 @@ button.job.selected { background: var(--select); }
 .product-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin-top: 12px; }
 .product-form label, .product-options label { display: grid; gap: 4px; color: var(--text-2); font-size: 12.5px; font-weight: 550; }
 .product-form .wide { grid-column: 1 / -1; }
+.product-url-row { display: flex; align-items: flex-end; gap: 6px; }
+.product-url-row label { flex: 1; min-width: 0; }
 .product-form input, .product-form textarea, .product-script textarea { width: 100%; min-width: 0; padding: 7px 10px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); font-size: 13.5px; line-height: 1.45; }
 .product-form textarea, .product-script textarea { resize: vertical; }
 .product-form select { width: 100%; min-width: 0; height: 34px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--canvas); color: var(--text); }

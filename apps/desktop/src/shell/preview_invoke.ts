@@ -1164,7 +1164,16 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       return previewSaved(dir, { ...project, reference_images: references }) as T;
     }
     // #1111 Nguồn sản phẩm: the page is not drawn in the preview; a reading and the clipboard are answered like affiliate.rs.
-    case "affiliate_view_open": previewHubSite = String(args.site); console.info("[preview] affiliate_view_open", args.site); return `https://${previewHubSite}.example/` as T;
+    case "affiliate_view_open": {
+      // #1160: a pasted link opens on its tab; the host refuses a short affiliate link or a page off the allowlists.
+      const link = String(args.url ?? "");
+      if (link && (!/^https:\/\/([a-z0-9-]+\.)*(shopee\.vn|tiktok\.com|1688\.com|taobao\.com|tmall\.com)\//i.test(link) || /^https:\/\/(s\.shopee\.vn|vt\.tiktok\.com|vm\.tiktok\.com)\//i.test(link))) {
+        throw "Link không mở được ở đây: chỉ trang https của Shopee, Shopee Affiliate, TikTok Shop, 1688 hoặc Taobao.";
+      }
+      previewHubSite = String(args.site);
+      console.info("[preview] affiliate_view_open", args.site, link);
+      return (link || `https://${previewHubSite}.example/`) as T;
+    }
     case "affiliate_view_bounds": case "affiliate_view_show": case "affiliate_view_hide": case "affiliate_view_back": case "affiliate_view_reload": return null as T;
     case "affiliate_view_close": previewHubSite = ""; console.info("[preview] affiliate_view_close"); return null as T;
     case "affiliate_read":
@@ -1177,6 +1186,15 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
         affiliateLinks: [], missing: ["Hoa hồng", "Link affiliate"],
         images: ["https://down-vn.img.susercontent.com/file/preview-a", "https://down-vn.img.susercontent.com/file/preview-b",
           "https://down-vn.img.susercontent.com/file/preview-c", "https://down-vn.img.susercontent.com/file/preview-d"],
+        // #1160: the shop's video, a buyer's video, buyers' reviews and photos (a TikTok page has no Shopee videos).
+        videos: previewHubSite.startsWith("tiktok") ? [] : [
+          { url: "https://down-tx-vn.vod.susercontent.com/api/v4/11110105/mms/vn-preview-shop.16000081.mp4", buyer: false },
+          { url: "https://cvf.shopee.vn/file/api/v4/11110105/mms/vn-preview-buyer.16000081.mp4", buyer: true }],
+        reviews: [
+          { stars: 5, variant: "Xanh rêu, 500ml", text: "Chất lượng sản phẩm: tốt / Giữ nóng thật, sáng pha trà tới chiều vẫn ấm. Nắp kín, bỏ balo không đổ.", media: true },
+          { stars: 5, variant: "Trắng, 500ml", text: "Bình nhẹ, cầm vừa tay, rửa dễ.", media: false },
+          { stars: 4, variant: "", text: "Giữ lạnh tốt nhưng nắp hơi khó vặn lúc đầu.", media: false }],
+        buyerPhotos: ["https://down-vn.img.susercontent.com/file/preview-buyer-1"],
       } as T;
     case "affiliate_clipboard_link": return "https://s.shopee.vn/PreviewAb12" as T;
     // #1133 Quét danh sách trên trang and Kho ứng viên, answered like affiliate.rs / affiliate_candidates.rs.
@@ -1206,7 +1224,7 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       const added = previewCandidates.length - before;
       return { pageTotal: 24, added, updated: 24 - added, total: previewCandidates.length, dropped: 0, remaining: 0 } as T;
     }
-    case "affiliate_view_go": console.info("[preview] affiliate_view_go", args.url); return null as T;
+    case "affiliate_view_go": console.info("[preview] affiliate_view_go", args.url); return String(args.url) as T;
     case "affiliate_candidates_list": {
       const query = (args.query ?? {}) as Record<string, unknown>;
       const keyword = String(query.keyword ?? "").toLowerCase();
