@@ -37,21 +37,32 @@ def _narrate(args: argparse.Namespace) -> dict[str, object]:
 
 def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict) -> dict[str, object]:
     """The narration in a Vibi.pro voice (#632), or an ElevenLabs voice with the user's ElevenLabs key: settings in a JSON
-    file, the key in DUBFLOW_VIBI_KEY or DUBFLOW_ELEVENLABS_KEY."""
-    from engine.dubflow.tts import vibi
+    file (with the key ``plan``, Issue #1146), the keys in DUBFLOW_VIBI_KEY and DUBFLOW_ELEVENLABS_KEY. The saved key that
+    covers the whole script reads it."""
+    from engine.dubflow.tts import vibi, voice_plan
 
     keys = vibi.take_keys()
     try:
-        settings = vibi.VoiceSettings.from_mapping(json.loads(args.vibi.read_text(encoding="utf-8")))
+        document = json.loads(args.vibi.read_text(encoding="utf-8"))
+        settings = vibi.VoiceSettings.from_mapping(document)
+        options = voice_plan.job_options(document.get("plan") if isinstance(document, dict) else None)
+        if "service" in options:  # One job's service: the narration's identity is that service's voice.
+            settings = voice_plan.for_service(settings, options["service"])
     except (OSError, ValueError) as error:
-        raise DocuError(f"Không đọc được cài đặt giọng Vibi.pro ({type(error).__name__})") from error
+        raise DocuError(f"Không đọc được cài đặt giọng Vibi.pro ({type(error).__name__}: {str(error)[:120]})") from error
     except vibi.VibiError as error:
         raise DocuError(error.message) from error
     cancel = run_dir / ".dubflow-work" / "narration" / "cancel"
+    cache_root = args.model_root / "vibi-cache"
 
-    def speaker(_report):
+    def speaker(report):
         try:
-            return vibi.VibiSpeaker(settings, keys[settings.service], args.ffmpeg, cache_root=args.model_root / "vibi-cache", cancelled=cancel.exists)
+            texts = [piece.text for piece in narration.plan(script_value)]
+            planned = voice_plan.plan(settings, keys, texts, cache=vibi.AudioCache(cache_root), **options, on_switch=report)
+            report(" ".join(planned.notes))
+            print(json.dumps({"voice_plan": planned.summary()}, ensure_ascii=True), file=sys.stderr)
+            return vibi.VibiSpeaker(planned.settings, "", args.ffmpeg, cache_root=cache_root, client=planned.client,
+                                    cancelled=cancel.exists)
         except vibi.VibiError as error:
             raise DocuError(error.message) from error
 

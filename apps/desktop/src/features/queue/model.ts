@@ -44,6 +44,11 @@ export type QueueJob = {
   separateBackground?: true;
   /** Tối ưu hậu kỳ tự động (ADR-0055); undefined is Tắt: rendered exactly as before. */
   mastering?: MasteringLevel;
+  /** An agent's voice choice for this video (Issue #1146): the profile's cloud voice read through this service, or the
+   * built-in voices; undefined follows the profile. */
+  voiceService?: "vibi" | "elevenlabs" | "built_in";
+  /** The saved key (1-based) of that service that starts the dubbing; undefined lets DubFlow pick by credits. */
+  voiceKey?: number;
   /** Speaker id ("S1"…) -> voice id, chosen in review after a multi-voice run. */
   speakerVoices?: Record<string, string>;
   /** Thuật ngữ & ngữ cảnh of this video (Issue #903); undefined: only the shared glossaries marked for every video. */
@@ -214,6 +219,8 @@ function isQueueJob(value: unknown): value is QueueJob {
     (job.multiVoice === undefined || job.multiVoice === true) &&
     (job.separateBackground === undefined || job.separateBackground === true) &&
     (job.mastering === undefined || isMasteringLevel(job.mastering)) &&
+    (job.voiceService === undefined || job.voiceService === "vibi" || job.voiceService === "elevenlabs" || job.voiceService === "built_in") &&
+    (job.voiceKey === undefined || isVoiceKey(job.voiceKey)) &&
     (job.speakerVoices === undefined || isSpeakerVoices(job.speakerVoices)) &&
     (job.glossary === undefined || isJobGlossary(job.glossary)) &&
     (job.profileId === undefined || isProfileId(job.profileId)) &&
@@ -293,6 +300,11 @@ export function siblingRunDir(outputDir: string, jobId: string): string {
   return `${parent}${separator}run-${tag}`;
 }
 
+/** A saved cloud voice key's number (ai_keys.rs keeps at most 10 per service). */
+export function isVoiceKey(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 10;
+}
+
 /** A settings profile's id (profiles.rs): p- and 8 hex digits. */
 export function isProfileId(value: unknown): value is string {
   return typeof value === "string" && /^p-[0-9a-f]{8}$/.test(value);
@@ -310,6 +322,8 @@ function copyOptions(from: QueueJob, to: QueueJob): void {
   if (from.multiVoice) to.multiVoice = true;
   if (from.separateBackground) to.separateBackground = true;
   if (from.mastering) to.mastering = from.mastering;
+  if (from.voiceService) to.voiceService = from.voiceService;
+  if (from.voiceKey) to.voiceKey = from.voiceKey;
   if (from.speakerVoices) to.speakerVoices = { ...from.speakerVoices };
   if (from.glossary) to.glossary = JSON.parse(JSON.stringify(from.glossary)) as JobGlossary;
 }
@@ -579,6 +593,18 @@ export class QueueController {
   }
 
   /** Tối ưu hậu kỳ tự động for one video; "off" removes it. */
+  /** An agent's voice choice for one video (Issue #1146); nulls follow the profile. */
+  setJobVoice(jobId: string, service: "vibi" | "elevenlabs" | "built_in" | null, key: number | null): void {
+    const job = this.requireJob(jobId);
+    if (job.status.state !== "QUEUED") throw new Error("Options can only change before processing");
+    if (key !== null && !isVoiceKey(key)) throw new Error("Invalid voice key");
+    if (service) job.voiceService = service;
+    else delete job.voiceService;
+    if (key !== null) job.voiceKey = key;
+    else delete job.voiceKey;
+    this.commit();
+  }
+
   setMastering(jobId: string, level: string): void {
     const job = this.requireJob(jobId);
     if (job.status.state !== "QUEUED") throw new Error("Options can only change before processing");

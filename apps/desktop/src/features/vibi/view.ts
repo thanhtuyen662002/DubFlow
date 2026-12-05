@@ -8,7 +8,8 @@
  * small row that shows the chosen voice on the Phim tài liệu and Thêm video pages.
  */
 import {
-  FALLBACK_MODELS, LIMITS, MEGA_RANGES, SAMPLE_LINE, SAMPLE_LINE_VI, SERVICES, SERVICE_SOURCES, defaultSettings, keyState, keysTotal, loadChoice,
+  FALLBACK_MODELS, KEY_CHOICES, LIMITS, MEGA_RANGES, SAMPLE_LINE, SAMPLE_LINE_VI, SERVICES, SERVICE_SOURCES, defaultSettings, isKeyChoice, keyState,
+  keysTotal, loadChoice,
   normalizeSettings, parseKeyChecks, promoteCheck,
   parseVoicePage, saveChoice, serviceOf, settingsAdvice, settingsFor, settingsSummary, sourceInfo, vietnameseAdvice, voiceTraits, withMegaProjects,
   type KeyCheck, type SourceInfo, type VibiChoice, type VibiModel, type VibiProvider, type VibiService, type VibiSettings, type VibiSource, type VibiVoice,
@@ -279,7 +280,7 @@ export function createVibiStudio(invoke: Invoke, mediaUrl: MediaUrl, openSetting
     const same = current && current.provider === voice.provider && serviceOf(current) === service;
     const { owner_id: _owner, ...base } = same ? current! : defaultSettings(voice.provider, undefined, service);
     current = { ...base, voice_id: voice.voice_id, voice_name: voice.name, preview_url: voice.preview_url || undefined,
-      ...(service === "elevenlabs" && voice.owner_id ? { owner_id: voice.owner_id } : {}) };
+      ...(voice.provider === "elevenlabs" && voice.owner_id ? { owner_id: voice.owner_id } : {}) };
     for (const row of list.querySelectorAll<HTMLElement>(".vibi-voice")) row.setAttribute("aria-selected", String(row.dataset.voice === voice.voice_id));
     void loadModels(service, voice.provider);
     paintPanel();
@@ -475,7 +476,7 @@ export function vibiVoiceRow(studio: VibiStudio, use: "dubbing" | "documentary",
     const choice = loadChoice();
     const picked = await studio.open(choice.settings, use);
     if (!picked) { refresh(); return; }
-    const next = { settings: picked, use: { ...choice.use, [use]: true } };
+    const next = { ...choice, settings: picked, use: { ...choice.use, [use]: true } };
     saveChoice(next);
     refresh();
     onChange(next);
@@ -491,6 +492,30 @@ export function vibiVoiceRow(studio: VibiStudio, use: "dubbing" | "documentary",
   pick.addEventListener("click", () => void choose());
   refresh();
   return { element: root, refresh, choice: loadChoice };
+}
+
+/** Cài đặt › Giọng đọc: how a job picks among the saved keys (Issue #1146). */
+export function keyChoiceRow(onChange: () => void): { element: HTMLElement; refresh(): void } {
+  const select = element("select", { className: "vibi-key-choice" });
+  select.setAttribute("aria-label", "Khi có nhiều khóa");
+  for (const choice of KEY_CHOICES) select.append(element("option", { value: choice.value, textContent: choice.label }));
+  const hint = element("small", { className: "vibi-row-summary" });
+  const root = element("div", { className: "vibi-row vibi-key-row" },
+    element("label", { className: "switch-row" }, element("span", {}, element("strong", { textContent: "Khi có nhiều khóa" }), hint), select));
+  function refresh(): void {
+    const choice = loadChoice();
+    select.value = choice.key_choice;
+    hint.textContent = KEY_CHOICES.find((item) => item.value === choice.key_choice)?.hint ?? "";
+  }
+  select.addEventListener("change", () => {
+    const value = select.value;
+    if (!isKeyChoice(value)) return;
+    saveChoice({ ...loadChoice(), key_choice: value });
+    refresh();
+    onChange();
+  });
+  refresh();
+  return { element: root, refresh };
 }
 
 /** A check is kept this long before opening Cài đặt checks the keys again (Kiểm tra lại always checks). */
@@ -603,16 +628,18 @@ function keyListCard(invoke: Invoke, provider: VibiService, onChange: () => void
 export function mountVibiSettings(container: HTMLElement, invoke: Invoke, studio: VibiStudio, onChange: () => void): { refresh(): void } {
   const cards = (["vibi", "elevenlabs"] as const).map((provider) => keyListCard(invoke, provider, () => { dubbing.refresh(); documentary.refresh(); onChange(); }));
   // One voice serves both rows: a change in either repaints both and the pages' rows.
-  const changed = () => { dubbing.refresh(); documentary.refresh(); onChange(); };
+  const changed = () => { dubbing.refresh(); documentary.refresh(); keys.refresh(); onChange(); };
   const dubbing = vibiVoiceRow(studio, "dubbing", changed);
   const documentary = vibiVoiceRow(studio, "documentary", changed);
-  const note = element("p", { className: "hint", textContent: "Mỗi khóa được Windows mã hóa và chỉ gửi tới đúng dịch vụ của nó (Vibi.pro hoặc ElevenLabs) khi tạo giọng hay kiểm tra số dư. Mỗi câu đã đọc được lưu lại trên máy, đọc lại không tốn thêm credit. Hết credit hoặc khóa lỗi khi lồng tiếng: DubFlow tự dùng giọng có sẵn và báo lý do." });
-  container.replaceChildren(...cards.map((card) => card.element), element("div", { className: "vibi-uses" }, dubbing.element, documentary.element), note);
+  const keys = keyChoiceRow(onChange);
+  const note = element("p", { className: "hint", textContent: "Mỗi khóa được Windows mã hóa và chỉ gửi tới đúng dịch vụ của nó (Vibi.pro hoặc ElevenLabs) khi tạo giọng hay kiểm tra số dư. Mỗi câu đã đọc được lưu lại trên máy, đọc lại không tốn thêm credit. Không khóa nào còn credit khi lồng tiếng: DubFlow tự dùng giọng có sẵn và báo lý do." });
+  container.replaceChildren(...cards.map((card) => card.element), element("div", { className: "vibi-uses" }, dubbing.element, documentary.element, keys.element), note);
 
   /** Opening Cài đặt lists the keys and checks each one's credits (a check a minute old is reused). */
   async function refresh(): Promise<void> {
     dubbing.refresh();
     documentary.refresh();
+    keys.refresh();
     await Promise.all(cards.map((card) => card.load(false)));
   }
   void refresh();

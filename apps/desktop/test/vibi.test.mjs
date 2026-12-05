@@ -4,8 +4,9 @@ import { readFileSync } from "node:fs";
 import {
   MEGA_PROJECTS, MEGA_RANGES, SERVICE_SOURCES, defaultSettings, dubbingVoice, loadChoice, normalizeSettings, parseVoicePage, saveChoice,
   serviceOf, settingsAdvice, settingsFor, settingsSummary, sourceInfo, vietnameseAdvice, voiceTraits, withMegaProjects,
-  keyState, keysTotal, parseKeyChecks, promoteCheck,
+  keyState, keysTotal, parseKeyChecks, promoteCheck, keyPlan, KEY_CHOICES,
 } from "../src/features/vibi/model.ts";
+import { creditsArgs, creditsReport, parseCreditsRequests } from "../src/features/vibi/credits.ts";
 
 // Oscar's Mega Projects recipe is the ElevenLabs default and sits inside its own ranges.
 const fresh = defaultSettings("elevenlabs", { voice_id: "VR6AewLTigWG4xSOukaG", name: "Arnold", preview_url: "https://x/a.mp3" });
@@ -43,7 +44,7 @@ assert.equal(settingsAdvice({ ...fresh, stability: 0.8, similarity_boost: 0.5, s
 // Stored choice: the switches never stay on without a voice; the dubbing gets the voice only when both are on.
 const store = new Map();
 const storage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
-assert.deepEqual(loadChoice(storage), { settings: null, use: { dubbing: false, documentary: false } });
+assert.deepEqual(loadChoice(storage), { settings: null, use: { dubbing: false, documentary: false }, key_choice: "auto" });
 saveChoice({ settings: null, use: { dubbing: true, documentary: true } }, storage);
 assert.deepEqual(loadChoice(storage).use, { dubbing: false, documentary: false });
 saveChoice({ settings: fresh, use: { dubbing: true, documentary: false } }, storage);
@@ -77,7 +78,10 @@ assert.equal(normalizeSettings({ ...direct }).service, "elevenlabs");
 assert.equal(normalizeSettings({ ...fresh, service: "vibi" }).service, undefined);
 for (const bad of [{ service: "elevenlabs", provider: "minimax", voice_id: "a" }, { ...direct, service: "openai" }]) assert.equal(normalizeSettings(bad), null);
 assert.equal(normalizeSettings({ ...direct, owner_id: "../x" }).owner_id, undefined);
-assert.equal(normalizeSettings({ ...fresh, owner_id: "ab12cd34" }).owner_id, undefined, "owners are ElevenLabs' own");
+assert.equal(normalizeSettings({ ...fresh, owner_id: "ab12cd34" }).owner_id, "ab12cd34", "an ElevenLabs voice keeps its owner through Vibi.pro (#1146)");
+assert.equal(normalizeSettings({ ...minimax, owner_id: "ab12cd34" }).owner_id, undefined, "owners are ElevenLabs' own");
+assert.deepEqual([settingsFor({ ...fresh, owner_id: "ab12cd34" }, "dubbing").owner_id, settingsFor({ ...fresh, owner_id: "ab12cd34" }, "dubbing").service],
+  ["ab12cd34", undefined], "a Vibi voice is sent as it was, with its owner");
 assert.equal(defaultSettings("minimax", undefined, "elevenlabs").service, undefined, "MiniMax only comes through Vibi.pro");
 assert.equal(settingsSummary(direct), "Arnold · ElevenLabs (khóa riêng) Turbo v2.5 · ổn định 45 % · rõ 78 % · kịch tính 15 %");
 assert.deepEqual([serviceOf(direct), serviceOf(fresh), serviceOf(null)], ["elevenlabs", "vibi", "vibi"]);
@@ -122,3 +126,32 @@ const view = readFileSync(new URL("../src/features/vibi/view.ts", import.meta.ur
 assert.ok(!view.includes('invoke("ai_key_set"'), "keys are added to the list, not written over the first");
 
 console.log("vibi tests passed");
+
+// Issue #1146: the key choice is kept with the voice; a job's own service and key travel as the key plan.
+assert.deepEqual(KEY_CHOICES.map((choice) => choice.value), ["auto", "same_service", "in_order"]);
+saveChoice({ settings: fresh, use: { dubbing: true, documentary: false }, key_choice: "in_order" }, storage);
+assert.equal(loadChoice(storage).key_choice, "in_order");
+store.set("dubflow.vibiVoice.v1", JSON.stringify({ settings: fresh, use: { dubbing: true, documentary: false }, key_choice: "cheapest" }));
+assert.equal(loadChoice(storage).key_choice, "auto", "an unknown choice is the default");
+const planned = { settings: fresh, use: { dubbing: false, documentary: false }, key_choice: "auto" };
+assert.equal(keyPlan(planned), null, "all defaults: nothing to send");
+assert.deepEqual(keyPlan({ ...planned, key_choice: "same_service" }, { service: "elevenlabs", key: 2 }), { choice: "same_service", service: "elevenlabs", key: 2 });
+assert.deepEqual(keyPlan(planned, { service: "built_in" }), null);
+assert.equal(dubbingVoice(planned, true), null, "the switch is off");
+assert.equal(dubbingVoice(planned, true, { service: "vibi" }).voice_id, fresh.voice_id, "an agent's service turns the profile's voice on for its job");
+assert.equal(dubbingVoice({ ...planned, use: { dubbing: true, documentary: false } }, true, { service: "built_in" }), null);
+assert.equal(dubbingVoice({ ...planned, settings: minimax }, true, { service: "elevenlabs" }), null, "MiniMax is Vibi.pro's only");
+// An agent's credits question (inbox kind voice_credits): checked again, answered with the profile's voice and masked keys.
+const questions = parseCreditsRequests([
+  { kind: "voice_credits", id: "mcp-20261205-100000-aaaaaaaa", profile: "p-0a1b2c3d", characters: 4200 },
+  { kind: "voice_credits", id: "mcp-20261205-100000-bbbbbbbb", characters: -5 },
+  { kind: "voice_credits", id: "job-1" }, { kind: "dubbing", id: "mcp-20261205-100000-cccccccc" }, null,
+]);
+assert.deepEqual(questions, [{ id: "mcp-20261205-100000-aaaaaaaa", profile: "p-0a1b2c3d", characters: 4200 },
+  { id: "mcp-20261205-100000-bbbbbbbb", profile: null, characters: 0 }]);
+assert.deepEqual(creditsArgs(planned, 10), { settings: settingsFor(fresh, "dubbing"), characters: 10 });
+assert.deepEqual(creditsArgs({ ...planned, settings: null }, 10), { settings: null, characters: 10 });
+const answered = creditsReport(planned, { services: { vibi: { keys: [{ key: 1, masked: "…aaaa", credit_balance: 5 }] } } });
+assert.equal(answered.state, "ANSWERED");
+assert.deepEqual(answered.voice, { name: "Arnold", provider: "elevenlabs", service: "vibi", model_id: "eleven_turbo_v2_5" });
+assert.equal(creditsReport({ ...planned, settings: null }, null).voice, null);

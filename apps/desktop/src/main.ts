@@ -40,7 +40,8 @@ import { mountCompilation } from "./features/compilation/view.ts";
 import { mountDocu } from "./features/docu/view.ts";
 import { mountAgentSettings } from "./features/agent/view.ts";
 import { AGENT_NAV, navOfTool } from "./features/agent/model.ts";
-import { dubbingVoice, loadChoice as loadVibiChoice } from "./features/vibi/model.ts";
+import { dubbingVoice, keyPlan, loadChoice as loadVibiChoice } from "./features/vibi/model.ts";
+import { creditsArgs, creditsReport, parseCreditsRequests } from "./features/vibi/credits.ts";
 import { createVibiStudio, mountVibiSettings, vibiVoiceRow } from "./features/vibi/view.ts";
 import { mountProductStudio } from "./features/product/view.ts";
 import { MAX_VISUALS, shortDate } from "./features/product/model.ts";
@@ -1350,6 +1351,7 @@ function applyAgentPlan(id: string, plan: AgentJobPlan): void {
     // no storage: the offline route
   }
   if (plan.translationEngine === "hachimi" && hachimiAccepted) queue.setTranslationEngine(id, "hachimi");
+  if (plan.voiceService || plan.voiceKey) queue.setJobVoice(id, plan.voiceService, plan.voiceKey);
   if (plan.dubbing) applyDubbingDefault(id, plan.voiceId);
 }
 
@@ -1418,6 +1420,19 @@ async function takeInbox(): Promise<void> {
       const report = await productStudio.agentRender(request);
       await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
       if (report.state === "STARTED") showNotice(`Agent đã gửi yêu cầu tạo video bán hàng. ${report.message}`);
+    }
+    // An agent's question about the cloud voice keys' credits (Issue #1146): masked keys only, never a key.
+    for (const request of parseCreditsRequests(taken)) {
+      let report: Record<string, unknown>;
+      try {
+        const store = profiles && request.profile && request.profile !== profiles.id
+          ? (await profiles.settingsFor(request.profile)).store : window.localStorage;
+        const choice = loadVibiChoice(store);
+        report = creditsReport(choice, await invoke<unknown>("voice_credits", creditsArgs(choice, request.characters)));
+      } catch (error) {
+        report = { state: "FAILED", message: (error instanceof Error ? error.message : String(error)).slice(0, 400) };
+      }
+      await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
     }
   } catch {
     // An older host or a busy disk: the requests wait for the next look.
@@ -1570,10 +1585,15 @@ async function startJob(job: QueueJob): Promise<void> {
   queue.updateStatus(current.id, { ...current.status, state: "RUNNING", reason: "starting", message: "Đang khởi động xử lý" });
   try {
     const request = startJobRequest(current, outputRoot(settings), cpuOnly(), rememberedSubtitleStyle(settings), rememberedCoverStyle(settings));
+    const vibiChoice = loadVibiChoice(settings);
+    const jobVoice = { ...(current.voiceService ? { service: current.voiceService } : {}), ...(current.voiceKey ? { key: current.voiceKey } : {}) };
+    const cloudVoice = dubbingVoice(vibiChoice, request.enableDubbing === true, jobVoice);
     const started = await invoke<{ output_dir: string } | null>("start_job", {
       ...request,
-      // The Vibi.pro voice when "Giọng Vibi.pro" is on; the host adds the saved key.
-      cloudVoice: dubbingVoice(loadVibiChoice(settings), request.enableDubbing === true),
+      // The Vibi.pro or ElevenLabs voice when "Giọng đám mây" is on (or an agent asked for it); the host adds the saved
+      // keys and the engine reads with the one whose credits cover the video (Issue #1146).
+      cloudVoice,
+      cloudVoicePlan: cloudVoice ? keyPlan(vibiChoice, jobVoice) : null,
       // "Dịch phụ đề bằng AI theo ngữ cảnh" and "Từ nhạy cảm" (Cài đặt › Tài khoản); the host adds the saved key.
       ...translationJobArgs(loadPrefs(settings), aiFor(settings), current.displayName, aiContext),
       // Thuật ngữ & ngữ cảnh (Issue #903): read only by the translation step.

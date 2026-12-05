@@ -117,7 +117,10 @@ class SettingsTests(unittest.TestCase):
                 vibi.VoiceSettings.from_mapping(bad)
         self.assertEqual(vibi.VoiceSettings.from_mapping({**SETTINGS, "owner_id": "ab12cd34"}).owner_id, "ab12cd34")
         self.assertEqual(vibi.VoiceSettings.from_mapping({**SETTINGS, "owner_id": "../x"}).owner_id, "")
-        self.assertEqual(vibi.VoiceSettings.from_mapping({**SETTINGS, "service": "vibi", "owner_id": "ab12cd34"}).owner_id, "")
+        # An ElevenLabs voice chosen through Vibi.pro keeps its owner: a run may read it with an ElevenLabs key (#1146).
+        self.assertEqual(vibi.VoiceSettings.from_mapping({**SETTINGS, "service": "vibi", "owner_id": "ab12cd34"}).owner_id, "ab12cd34")
+        self.assertEqual(vibi.VoiceSettings.from_mapping({**SETTINGS, "provider": "minimax", "service": "vibi", "voice_id": "Wise_Woman",
+                                                          "owner_id": "ab12cd34"}).owner_id, "")
 
     def test_each_service_gets_its_own_client_and_key(self):
         self.assertIsInstance(vibi.client_for("elevenlabs", "sk_test_1234567890"), elevenlabs.ElevenLabsClient)

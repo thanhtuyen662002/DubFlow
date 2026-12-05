@@ -12,7 +12,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
-from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio
+from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, default_path
 from engine.dubflow.docu import capcut_draft, clean_tools, edit_layers, intake, mcp_tools, overlays, roughcut, visual
 from engine.dubflow.docu.project import DocuError, load_spec, spec_path
@@ -328,6 +328,7 @@ TOOLS = [
     *sources.TOOLS,
     *studio.TOOLS,
     *dubbing.TOOLS,
+    *cloud_voices.TOOLS,
     *outputs.TOOLS,
     *editing.TOOLS,
     *profiles.TOOLS,
@@ -559,6 +560,8 @@ class Server:
             return _text(dubbing.dubbing_job(args.get("id"), data_root=install.model_root.parent))
         if name == "list_dubbing_jobs":
             return _text(dubbing.list_dubbing_jobs(data_root=install.model_root.parent))
+        if name == "get_voice_credits":
+            return _text(cloud_voices.voice_credits(args, data_root=install.model_root.parent))
         if name == "get_edit":
             return _text(editing.get_edit(args, ffprobe=install.ffprobe, data_root=install.model_root.parent))
         if name == "save_edit":

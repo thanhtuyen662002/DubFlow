@@ -411,11 +411,11 @@ const VISUAL_JOB: Job = Job { work: ".dubflow-work/visual", busy: "Kế hoạch 
 
 /// Run `python -B -m engine.dubflow.docu <args>` in the background with a status file the page polls; one at a time per kind.
 fn spawn_job(dir: &Path, job: &Job, args: Vec<OsString>) -> Result<(), String> {
-    spawn_job_with(dir, job, args, None)
+    spawn_job_with(dir, job, args, Vec::new())
 }
 
-/// `spawn_job` with one secret for the engine's environment (the Vibi.pro or ElevenLabs key, #632).
-fn spawn_job_with(dir: &Path, job: &Job, args: Vec<OsString>, secret: Option<(&str, String)>) -> Result<(), String> {
+/// `spawn_job` with secrets for the engine's environment (the Vibi.pro and ElevenLabs keys, #632, Issue #1146).
+fn spawn_job_with(dir: &Path, job: &Job, args: Vec<OsString>, secrets: Vec<(&str, String)>) -> Result<(), String> {
     let root = version_root()?;
     let work = dir.join(job.work);
     if crate::product::read_small_json(&work.join("status.json"), 64 * 1024).is_some_and(|status| status["state"] == "RUNNING") {
@@ -427,7 +427,7 @@ fn spawn_job_with(dir: &Path, job: &Job, args: Vec<OsString>, secret: Option<(&s
     let log = fs::File::create(work.join("engine.log")).map_err(|_| fail("Không ghi được nhật ký"))?;
     let mut command = Command::new(root.join("runtime/python.exe"));
     command.current_dir(root.join("app")).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::from(log));
-    if let Some((name, value)) = secret {
+    for (name, value) in secrets {
         command.env(name, value);
     }
     #[cfg(windows)]
@@ -455,16 +455,16 @@ fn cancel_job(dir: &str, job: &Job) -> Result<(), String> {
 
 /// Speak the saved script in the background; `docu_narration_status` follows it.
 #[tauri::command]
-pub fn docu_narrate(dir: String, voice: String, speed: f64, vibi: Option<Value>) -> Result<(), String> {
+pub fn docu_narrate(dir: String, voice: String, speed: f64, vibi: Option<Value>, vibi_plan: Option<Value>) -> Result<(), String> {
     let dir = docu_dir(&dir)?;
     let root = version_root()?;
     // A Vibi.pro or ElevenLabs voice (#632): its own settings, its service's key through the environment.
     if let Some(settings) = vibi.filter(|value| !value.is_null()) {
         if !dir.join("documentary_script.json").is_file() { return Err(fail("Hãy viết và lưu kịch bản trước khi tạo lời đọc")); }
-        let (extra, secret) = crate::vibi::narration_settings(&dir.join(NARRATION_JOB.work), &settings)?;
+        let (extra, secrets) = crate::vibi::narration_settings(&dir.join(NARRATION_JOB.work), &settings, vibi_plan.as_ref())?;
         let mut args = narration_args(&dir, &root, &control_root()?.join("models"), "vibi", 1.0);
         args.extend(extra);
-        return spawn_job_with(&dir, &NARRATION_JOB, args, Some(secret));
+        return spawn_job_with(&dir, &NARRATION_JOB, args, secrets);
     }
     let known = voice_profile(&root)?["voices"].as_array().into_iter().flatten().any(|item| item["voice_id"] == voice.as_str());
     if !known { return Err(fail("Giọng đọc tiếng Anh đã chọn không có trong phiên bản này")); }
@@ -1175,7 +1175,7 @@ mod tests {
         fs::write(run.join("documentary.mp4"), b"mp4").unwrap();
         let before = snapshot(&store);
         let dir = display_path(&run);
-        refused(docu_narrate(dir.clone(), "am_michael".into(), 1.0, None));
+        refused(docu_narrate(dir.clone(), "am_michael".into(), 1.0, None, None));
         refused(docu_plan(dir.clone()));
         refused(docu_render(dir.clone()));
         refused(docu_narration_cancel(dir.clone()));

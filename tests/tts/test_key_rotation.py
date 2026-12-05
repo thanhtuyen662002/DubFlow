@@ -112,11 +112,12 @@ class RotationTests(unittest.TestCase):
             config = SimpleNamespace(output_dir=Path(temp), enable_dubbing=True)
             warnings: list[str] = []
             with mock.patch.dict(os.environ, {production_job.ELEVENLABS_KEY_ENV: "sk_a\nsk_b"}):
-                settings, key = production_job._cloud_voice(config, warnings)
+                settings, key, client = production_job._cloud_voice(config, warnings, ["Xin chào các bạn."])
             self.assertEqual((settings.service, key, warnings), ("elevenlabs", "sk_a\nsk_b", []))
+            self.assertEqual(client.lane.index, 1, "the key with credit reads first (Issue #1146)")
             FakeKey.accounts = {"sk_a": {"credits": 0}, "sk_b": {"credits": 0}}
             with mock.patch.dict(os.environ, {production_job.ELEVENLABS_KEY_ENV: "sk_a\nsk_b"}):
-                self.assertIsNone(production_job._cloud_voice(config, warnings))
+                self.assertIsNone(production_job._cloud_voice(config, warnings, ["Xin chào các bạn."]))
             self.assertIn("hết credit", warnings[-1])
 
 

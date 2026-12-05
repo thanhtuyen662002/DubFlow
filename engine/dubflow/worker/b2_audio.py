@@ -659,7 +659,8 @@ def run_b2_audio(
     bypass the shared synthesis cache, so a reviewed line is spoken anew.
     ``cloud_voice`` is ``(VoiceSettings, key)`` for a Vibi.pro voice (#632), or
     an ElevenLabs voice read with the user's own ElevenLabs key: it takes the
-    VieNeu voice's place, one voice for the whole video.
+    VieNeu voice's place, one voice for the whole video. A third item is the
+    client the job planned its keys with (Issue #1146).
     """
 
     if not translated_cues:
@@ -683,9 +684,10 @@ def run_b2_audio(
         recipe = _read_json(_child(Path(app_root).absolute(), selection.get("tts_neural_profile", "")))
         if recipe.get("backend") == vieneu.ENGINE_ID and cloud_voice is not None:
             from engine.dubflow.tts import vibi
-            settings, key = cloud_voice
+            settings, key, *planned = cloud_voice
             pack, voice, engine = vibi.dubbing_engine(settings, key, media.ffmpeg_path,
-                                                      cache_root=Path(model_root or root / "model-cache") / "vibi-cache")
+                                                      cache_root=Path(model_root or root / "model-cache") / "vibi-cache",
+                                                      client=planned[0] if planned else None)
             runtime_id = "elevenlabs-api-v1" if settings.service == "elevenlabs" else "vibi-pro-api-v1"
             backend_id, producer_version = vieneu.ENGINE_ID, B2_TTS_PRODUCER_VERSION
             resources = TtsResourceProfile(max_threads=1, max_memory_mb=1024, max_batch_items=1)
