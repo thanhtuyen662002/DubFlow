@@ -14,6 +14,10 @@ export type InboxOptions = {
   separate_background: boolean | null;
   multi_voice: boolean | null;
   translation_engine: "argos" | "hachimi" | null;
+  /** Where the job's voice comes from (Issue #1146): "profile" or null follows the profile. */
+  voice_service: "profile" | "vibi" | "elevenlabs" | "built_in" | null;
+  /** The saved key (1-based) that starts the job. */
+  voice_key: number | null;
 };
 
 /** `profile`: the settings profile the agent chose for the video (ADR-0061); null runs it with the active one. */
@@ -35,6 +39,12 @@ function choice<T extends string>(value: unknown, allowed: readonly T[]): T | nu
   return allowed.includes(value as T) ? value as T : undefined;
 }
 
+/** A saved key's number (1-10); undefined when it is something else. */
+function voiceKey(value: unknown): number | null | undefined {
+  if (value === null || value === undefined) return null;
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 10 ? value : undefined;
+}
+
 function parseRequest(value: unknown): InboxRequest | null {
   if (!value || typeof value !== "object") return null;
   const item = value as Record<string, unknown>;
@@ -51,6 +61,8 @@ function parseRequest(value: unknown): InboxRequest | null {
     separate_background: flag(raw.separate_background) as boolean | null,
     multi_voice: flag(raw.multi_voice) as boolean | null,
     translation_engine: choice(raw.translation_engine, ["argos", "hachimi"] as const) as InboxOptions["translation_engine"],
+    voice_service: choice(raw.voice_service, ["profile", "vibi", "elevenlabs", "built_in"] as const) as InboxOptions["voice_service"],
+    voice_key: voiceKey(raw.voice_key) as number | null,
   };
   if (Object.values(options).some((option) => option === undefined)) return null;
   const title = typeof item.title === "string" ? item.title.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200) : "";
@@ -75,6 +87,9 @@ export type AgentJobPlan = {
   multiVoice: boolean;
   translationEngine: "argos" | "hachimi";
   mastering: JobDefaults["mastering"] | null;
+  /** The agent's voice service for this job; null follows the profile. */
+  voiceService: "vibi" | "elevenlabs" | "built_in" | null;
+  voiceKey: number | null;
 };
 
 export function agentJobPlan(options: InboxOptions, defaults: JobDefaults): AgentJobPlan {
@@ -91,5 +106,7 @@ export function agentJobPlan(options: InboxOptions, defaults: JobDefaults): Agen
     multiVoice: options.multi_voice ?? defaults.multiVoice,
     translationEngine: options.translation_engine ?? defaults.translationEngine ?? "argos",
     mastering: defaults.mastering ?? null,
+    voiceService: options.voice_service === "profile" ? null : options.voice_service,
+    voiceKey: options.voice_key,
   };
 }

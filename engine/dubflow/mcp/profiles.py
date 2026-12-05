@@ -150,10 +150,14 @@ SETTINGS: tuple[Setting, ...] = (
     Setting("cloud_voice", "dubflow.vibiVoice.v1", "json",
             "The cloud voice (Vibi.pro, or ElevenLabs with the user's own keys) and where it is used: dubbing (Lồng tiếng) "
             "and documentary narration. settings null: the built-in voices. Voices and models come from the app's voice "
-            "studio; ElevenLabs settings are fractions (stability ~0.45, similarity_boost ~0.78, style ~0.15).",
-            {"settings": None, "use": {"dubbing": False, "documentary": False}},
+            "studio; ElevenLabs settings are fractions (stability ~0.45, similarity_boost ~0.78, style ~0.15). key_choice "
+            "(Issue #1146): auto (default) starts each job with the first saved key whose credits cover it, reading an "
+            "ElevenLabs voice through the other service when its own keys are short; same_service never changes service; "
+            "in_order uses the saved order (the next key only when one runs dry). get_voice_credits shows every key's credits.",
+            {"settings": None, "use": {"dubbing": False, "documentary": False}, "key_choice": "auto"},
             _object({"settings": {"anyOf": [{"type": "null"}, _VOICE_SETTINGS]},
-                     "use": _object({"dubbing": {"type": "boolean"}, "documentary": {"type": "boolean"}}, ["dubbing", "documentary"])},
+                     "use": _object({"dubbing": {"type": "boolean"}, "documentary": {"type": "boolean"}}, ["dubbing", "documentary"]),
+                     "key_choice": {"enum": ["auto", "same_service", "in_order"]}},
                     ["settings", "use"])),
     Setting("export_loudness", "dubflow.edit.loudness", "flag",
             "Chỉnh sửa › Xuất video: normalise loudness by default.", False, {"type": "boolean"}, on="1", off="0"),

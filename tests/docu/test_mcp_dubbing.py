@@ -38,7 +38,8 @@ class DubbingTests(unittest.TestCase):
         self.assertEqual({key: request[key] for key in ("schema_version", "kind", "id", "source_path", "title")},
                          {"schema_version": 1, "kind": "dubbing", "id": made["id"], "source_path": str(self.video), "title": "Đập Tam Hiệp"})
         self.assertEqual(request["options"], {"dub": None, "voice_id": "vi-b", "source_language": "zh", "burn_in": None, "blur_auto": True,
-                                              "separate_background": None, "multi_voice": None, "translation_engine": "argos"})
+                                              "separate_background": None, "multi_voice": None, "translation_engine": "argos",
+                                              "voice_service": None, "voice_key": None})
         self.assertRegex(made["id"], dubbing.ID)
         self.assertEqual(list(self.inbox.glob("*.partial")), [])
 

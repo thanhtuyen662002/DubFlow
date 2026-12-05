@@ -12,7 +12,7 @@ import { writeScript } from "./ai.ts";
 import { closeDrawerOutside } from "../../shell/drawer.ts";
 import { wireCopyButton } from "../../shell/copy.ts";
 import { addText, type Edit } from "../edit/model.ts";
-import { loadChoice as loadVibiChoice, settingsFor as vibiSettingsFor } from "../vibi/model.ts";
+import { keyPlan as vibiKeyPlan, loadChoice as loadVibiChoice, settingsFor as vibiSettingsFor } from "../vibi/model.ts";
 import { vibiVoiceRow, type VibiStudio } from "../vibi/view.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -662,7 +662,9 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     try {
       const cloud = loadVibiChoice();
       const vibi = settings.vibi && cloud.use.documentary && cloud.settings ? vibiSettingsFor(cloud.settings, "documentary") : null;
-      await invoke("docu_narrate", { dir: selected.dir, voice: $<HTMLSelectElement>("#docu-voice").value, speed: Number($<HTMLSelectElement>("#docu-speed").value), vibi });
+      // The saved key that covers the whole script reads it (Issue #1146).
+      const vibiPlan = vibi ? vibiKeyPlan(cloud) : null;
+      await invoke("docu_narrate", { dir: selected.dir, voice: $<HTMLSelectElement>("#docu-voice").value, speed: Number($<HTMLSelectElement>("#docu-speed").value), vibi, vibiPlan });
       narration = parseNarration(await invoke("docu_narration_status", { dir: selected.dir }));
       renderNarration(); followNarration();
     } catch (error) { $("#docu-narration-state").textContent = error instanceof Error ? error.message : String(error); }

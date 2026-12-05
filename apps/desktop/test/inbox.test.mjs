@@ -33,12 +33,25 @@ assert.ok(isAgentJob({ id: ID }) && !isAgentJob({ id: "job-0123" }) && !isAgentJ
 // 2. The plan: what the agent asked for, and the user's own default for everything it left out.
 const asked = agentJobPlan(parsed[0].options, FIRST_RUN_DEFAULTS);
 assert.deepEqual(asked, { dubbing: true, voiceId: "vi-a", sourceLanguage: "zh", burnIn: true, blurAuto: true, separateBackground: true,
-  multiVoice: false, translationEngine: "argos", mastering: null });
+  multiVoice: false, translationEngine: "argos", mastering: null, voiceService: null, voiceKey: null });
 const mine = { ...FIRST_RUN_DEFAULTS, dubbing: false, voiceId: "vi-b", burnIn: false, blurAuto: false, sourceLanguage: "en",
   translationEngine: "hachimi", mastering: "balanced", blurRegions: [{ x: 0, y: 0.8, width: 1, height: 0.2 }] };
 assert.deepEqual(agentJobPlan(parsed[1].options, mine), { dubbing: false, voiceId: "vi-b", sourceLanguage: "en", burnIn: false,
-  blurAuto: true, separateBackground: true, multiVoice: false, translationEngine: "hachimi", mastering: "balanced" });
+  blurAuto: true, separateBackground: true, multiVoice: false, translationEngine: "hachimi", mastering: "balanced", voiceService: null,
+  voiceKey: null });
 assert.equal(agentJobPlan({ ...parsed[1].options, source_language: "auto" }, mine).sourceLanguage, null, "auto detects, whatever the default");
+
+// 2b. An agent's voice service and key for one job (Issue #1146); "profile" follows the profile, a bad value drops the request.
+const voiced = parseInboxRequests([
+  { id: "mcp-20261205-100000-00000001", source_path: "D:\\v.mp4", title: "", options: { ...options, voice_service: "elevenlabs", voice_key: 2 } },
+  { id: "mcp-20261205-100000-00000002", source_path: "D:\\v.mp4", title: "", options: { ...options, voice_service: "profile" } },
+  { id: "mcp-20261205-100000-00000003", source_path: "D:\\v.mp4", title: "", options: { ...options, voice_service: "openai" } },
+  { id: "mcp-20261205-100000-00000004", source_path: "D:\\v.mp4", title: "", options: { ...options, voice_key: 11 } },
+  { id: "mcp-20261205-100000-00000005", source_path: "D:\\v.mp4", title: "", options: { ...options, voice_key: 1.5 } },
+]);
+assert.deepEqual(voiced.map((request) => request.id.slice(-1)), ["1", "2"]);
+assert.deepEqual([agentJobPlan(voiced[0].options, FIRST_RUN_DEFAULTS).voiceService, agentJobPlan(voiced[0].options, FIRST_RUN_DEFAULTS).voiceKey], ["elevenlabs", 2]);
+assert.equal(agentJobPlan(voiced[1].options, FIRST_RUN_DEFAULTS).voiceService, null);
 
 // 3. The queue job keeps the request's id, once.
 const queue = new QueueController(new MemorySnapshotStorage(), () => "2026-11-28T10:00:00.000Z");
@@ -52,6 +65,11 @@ assert.equal(queue.getSnapshot().selected_job_id, mineId, "the user's selection 
 assert.equal(queue.addAgentJob("mcp-20261128-100000-00000009", "D:\\Nguồn\\other.mp4", "").valueOf(), "mcp-20261128-100000-00000009");
 assert.equal(queue.getSnapshot().jobs.at(-1).displayName, "other.mp4");
 assert.throws(() => queue.addAgentJob("job-1", "D:\\x.mp4", ""));
+queue.setJobVoice(ID, "elevenlabs", 2);
+assert.deepEqual([queue.getSnapshot().jobs.find((item) => item.id === ID).voiceService, queue.getSnapshot().jobs.find((item) => item.id === ID).voiceKey], ["elevenlabs", 2]);
+assert.throws(() => queue.setJobVoice(ID, "vibi", 0));
+queue.setJobVoice(ID, null, null);
+assert.equal("voiceService" in queue.getSnapshot().jobs.find((item) => item.id === ID), false);
 
 // 4. An agent's start never asks the AI question: the user's own answer, else offline.
 const store = (value) => ({ getItem: (key) => (key === AI_CONTEXT_KEY && value !== null ? value : null), setItem: () => { throw new Error("nothing kept"); } });

@@ -126,6 +126,9 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "queue_dubbing_job": lambda: f"Gửi video vào Hàng đợi lồng tiếng: {Path(str(args.get('video') or '')).name[:100]}",
         "get_dubbing_job": lambda: f"Xem tiến độ lồng tiếng {arg('id', 40)}",
         "list_dubbing_jobs": lambda: "Xem các video lồng tiếng do agent gửi",
+        # #1146: the cloud voice keys' credits (masked keys only).
+        "get_voice_credits": lambda: "Xem số credit còn lại của các khóa giọng đọc"
+                                     + (f" cho {args['characters']} ký tự" if isinstance(args.get("characters"), int) else ""),
         # #1000: what DubFlow makes from a dubbed video.
         "list_dubbed_videos": lambda: "Xem các video đã lồng tiếng xong",
         "get_dubbed_video": lambda: f"Xem video đã lồng tiếng {_folder(args.get('video'))}",

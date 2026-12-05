@@ -9,6 +9,10 @@
 //! line, and only for a voice of its own service. The webview never calls Vibi
 //! or ElevenLabs itself: every request, preview and sample goes through the
 //! host, so its network policy stays closed.
+//!
+//! A job's voice may be read with either service's keys (Issue #1146): with the
+//! profile's "auto" key choice an ElevenLabs voice gets both services' keys, and
+//! the engine picks the saved key whose credits cover the whole job.
 
 use std::ffi::OsString;
 use std::fs;
@@ -19,7 +23,7 @@ use std::process::{Command, Stdio};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::{ai_keys, control_root, display_path, fail, sfx, version_root};
 
@@ -35,6 +39,11 @@ pub(crate) type Secret = (&'static str, String);
 pub(crate) const CLOUD_VOICE_FILE: &str = "cloud_voice.json";
 const MAX_SETTINGS_BYTES: usize = 4 * 1024;
 const PROVIDERS: [&str; 2] = ["elevenlabs", "minimax"];
+/// How a job picks among the saved keys (Issue #1146, ADR-0066): the key that covers the whole job, through either
+/// service for an ElevenLabs voice; the same but never the other service; the saved order as before.
+const KEY_CHOICES: [&str; 3] = ["auto", "same_service", "in_order"];
+/// The most characters a credit question may ask about.
+const MAX_CREDIT_CHARACTERS: u64 = 10_000_000;
 
 /// The service a voice or request names: `vibi` when absent, `None` when unknown.
 fn service_of(value: &Value) -> Option<&'static str> {
@@ -77,7 +86,7 @@ pub async fn voice_keys_check(service: String) -> Result<Value, String> {
         return Ok(json!([]));
     }
     let masked: Vec<String> = keys.iter().map(|key| ai_keys::masked(key)).collect();
-    let answer = engine(json!({"action": "keys", "service": service}), Some((key_env(service), joined_keys(&keys)))).await?;
+    let answer = engine(json!({"action": "keys", "service": service}), vec![(key_env(service), joined_keys(&keys))]).await?;
     let mut results = answer.get("keys").and_then(Value::as_array).cloned().unwrap_or_default();
     for result in &mut results {
         let index = result.get("index").and_then(Value::as_u64).unwrap_or(u64::MAX) as usize;
@@ -86,6 +95,109 @@ pub async fn voice_keys_check(service: String) -> Result<Value, String> {
         }
     }
     Ok(Value::Array(results))
+}
+
+/// One job's key plan: the profile's `choice`, and the `service` and `key` number (1-based) an agent or the queue asked
+/// for. Anything else is refused; `None` when it says nothing.
+pub(crate) fn checked_plan(plan: Option<&Value>, provider: &str) -> Result<Option<Value>, String> {
+    let Some(plan) = plan.filter(|value| !value.is_null()) else { return Ok(None) };
+    let invalid = || fail("Cách chọn khóa giọng đọc không hợp lệ");
+    let object = plan.as_object().ok_or_else(invalid)?;
+    if object.keys().any(|name| !matches!(name.as_str(), "choice" | "service" | "key")) {
+        return Err(invalid());
+    }
+    let mut out = Map::new();
+    match object.get("choice") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(choice)) if KEY_CHOICES.contains(&choice.as_str()) => { out.insert("choice".to_owned(), json!(choice)); }
+        Some(_) => return Err(fail("Cách chọn khóa phải là auto, same_service hoặc in_order")),
+    }
+    match object.get("service") {
+        None | Some(Value::Null) => {}
+        Some(Value::String(service)) if SERVICES.contains(&service.as_str()) && (service != "elevenlabs" || provider == "elevenlabs") => {
+            out.insert("service".to_owned(), json!(service));
+        }
+        Some(_) => return Err(fail("Dịch vụ giọng của việc này phải là Vibi.pro hoặc ElevenLabs (giọng MiniMax chỉ đọc qua Vibi.pro)")),
+    }
+    match object.get("key") {
+        None | Some(Value::Null) => {}
+        Some(value) => {
+            let key = value.as_u64().filter(|key| (1..=ai_keys::MAX_VOICE_KEYS as u64).contains(key))
+                .ok_or_else(|| fail(format!("Số thứ tự khóa phải từ 1 đến {}", ai_keys::MAX_VOICE_KEYS)))?;
+            out.insert("key".to_owned(), json!(key));
+        }
+    }
+    Ok((!out.is_empty()).then_some(Value::Object(out)))
+}
+
+/// The keys a cloud voice job gets: its service's, and with the "auto" choice for an ElevenLabs voice the other
+/// service's too (the same voice can be read through either). A job that names its service gets only that one's.
+pub(crate) fn job_secrets(service: &'static str, provider: &str, plan: Option<&Value>) -> Result<Vec<Secret>, String> {
+    let named = plan.and_then(|plan| plan.get("service")).and_then(Value::as_str)
+        .and_then(|name| SERVICES.iter().copied().find(|known| *known == name));
+    if let Some(named) = named {
+        return Ok(vec![saved_key(named)?]);
+    }
+    let choice = plan.and_then(|plan| plan.get("choice")).and_then(Value::as_str).unwrap_or("auto");
+    let own = saved_key(service);
+    let mut secrets: Vec<Secret> = own.iter().cloned().collect();
+    if choice == "auto" && provider == "elevenlabs" {
+        let other = if service == "elevenlabs" { "vibi" } else { "elevenlabs" };
+        if let Ok(secret) = saved_key(other) {
+            secrets.push(secret);
+        }
+    }
+    match own {
+        Err(error) if secrets.is_empty() => Err(error),
+        _ => Ok(secrets),
+    }
+}
+
+fn provider_of(settings: &Value) -> &str {
+    settings.get("provider").and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Every saved key's credits (masked) and, for `characters` in `settings`' voice, the credits needed and the keys that
+/// cover them (Issue #1146): what an agent asks before a cloud voice job (`get_voice_credits`). No key leaves the host.
+#[tauri::command]
+pub async fn voice_credits(settings: Option<Value>, characters: Option<u64>) -> Result<Value, String> {
+    let settings = match settings.filter(|value| !value.is_null()) {
+        Some(value) => Some(checked_settings(&value)?.0),
+        None => None,
+    };
+    let characters = characters.unwrap_or(0);
+    if characters > MAX_CREDIT_CHARACTERS {
+        return Err(fail(format!("Số ký tự phải từ 0 đến {MAX_CREDIT_CHARACTERS}")));
+    }
+    let mut secrets = Vec::new();
+    let mut masked = Map::new();
+    for service in SERVICES {
+        let keys = ai_keys::job_voice_keys(service)?;
+        masked.insert(service.to_owned(), json!(keys.iter().map(|key| ai_keys::masked(key)).collect::<Vec<_>>()));
+        if !keys.is_empty() {
+            secrets.push((key_env(service), joined_keys(&keys)));
+        }
+    }
+    let mut answer = engine(json!({"action": "credits", "settings": settings, "characters": characters}), secrets).await?;
+    with_masked_keys(&mut answer, &masked);
+    if let Some(object) = answer.as_object_mut() {
+        object.remove("ok");
+    }
+    Ok(answer)
+}
+
+/// Each key of a credits answer gets its masked form (`…abcd`), by its 1-based number.
+fn with_masked_keys(answer: &mut Value, masked: &Map<String, Value>) {
+    for service in SERVICES {
+        let Some(keys) = answer.pointer_mut(&format!("/services/{service}/keys")).and_then(Value::as_array_mut) else { continue };
+        for item in keys {
+            let index = item.get("key").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let text = masked.get(service).and_then(|list| list.get(index.wrapping_sub(1))).cloned();
+            if let (Some(object), Some(text)) = (item.as_object_mut(), text) {
+                object.insert("masked".to_owned(), text);
+            }
+        }
+    }
 }
 
 /// A voice's settings as the engine validates them, checked for shape and size here, and its service.
@@ -101,31 +213,35 @@ pub(crate) fn checked_settings(value: &Value) -> Result<(Value, &'static str), S
     Ok((value.clone(), service))
 }
 
-/// cloud_voice.json beside the outputs (or none), and the key for the job's environment.
-pub(crate) fn write_cloud_voice(output: &Path, settings: Option<&Value>) -> Result<Option<Secret>, String> {
+/// cloud_voice.json beside the outputs (or none) with the job's key plan, and the keys for the job's environment.
+pub(crate) fn write_cloud_voice(output: &Path, settings: Option<&Value>, plan: Option<&Value>) -> Result<Vec<Secret>, String> {
     let path = output.join(CLOUD_VOICE_FILE);
     let Some(settings) = settings.filter(|value| !value.is_null()) else {
         if path.exists() {
             fs::remove_file(&path).map_err(|error| fail(format!("unable to update {CLOUD_VOICE_FILE}: {error}")))?;
         }
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let (settings, service) = checked_settings(settings)?;
-    let key = saved_key(service)?;
-    let document = json!({"schema_version": 1, "vibi": settings});
+    let plan = checked_plan(plan, provider_of(&settings))?;
+    let keys = job_secrets(service, provider_of(&settings), plan.as_ref())?;
+    let mut document = json!({"schema_version": 1, "vibi": settings});
+    if let Some(plan) = plan {
+        document["plan"] = plan;
+    }
     fs::write(&path, serde_json::to_vec_pretty(&document).map_err(|error| fail(error.to_string()))?)
         .map_err(|error| fail(format!("unable to write {CLOUD_VOICE_FILE}: {error}")))?;
-    Ok(Some(key))
+    Ok(keys)
 }
 
-/// One request to `python -m engine.dubflow.tts.vibi`: JSON on stdin, the key in the environment.
-async fn engine(request: Value, key: Option<Secret>) -> Result<Value, String> {
+/// One request to `python -m engine.dubflow.tts.vibi`: JSON on stdin, the keys in the environment.
+async fn engine(request: Value, keys: Vec<Secret>) -> Result<Value, String> {
     let body = serde_json::to_vec(&request).map_err(|error| fail(error.to_string()))?;
     let root = version_root()?;
     let mut command = Command::new(root.join("runtime").join("python.exe"));
     command.current_dir(root.join("app")).args(["-B", "-m", "engine.dubflow.tts.vibi"])
         .env("PYTHONUTF8", "1").env("PYTHONNOUSERSITE", "1");
-    if let Some((name, key)) = &key {
+    for (name, key) in &keys {
         command.env(name, key);
     }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -163,9 +279,9 @@ pub async fn vibi_call(request: Value, key: Option<String>) -> Result<Value, Str
     }
     let service = service_of(&request).ok_or_else(|| fail("Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs"))?;
     let key = match key.map(|key| key.trim().to_owned()).filter(|key| !key.is_empty()) {
-        Some(key) => Some((key_env(service), key)),
-        None if action == "presets" => None,
-        None => Some(saved_key(service)?),
+        Some(key) => vec![(key_env(service), key)],
+        None if action == "presets" => Vec::new(),
+        None => vec![saved_key(service)?],
     };
     engine(request, key).await
 }
@@ -202,7 +318,7 @@ pub async fn vibi_preview(url: String, service: Option<String>) -> Result<String
     let service = service_of(&json!({"service": service})).ok_or_else(|| fail("Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs"))?;
     let file = cache_file("vibi-previews", &url)?;
     if !file.is_file() {
-        engine(json!({"action": "preview", "service": service, "url": url, "out": file.to_string_lossy()}), Some(saved_key(service)?)).await?;
+        engine(json!({"action": "preview", "service": service, "url": url, "out": file.to_string_lossy()}), vec![saved_key(service)?]).await?;
     }
     playable(file)
 }
@@ -214,20 +330,25 @@ pub async fn vibi_sample(settings: Value, text: Option<String>) -> Result<String
     let text: String = text.unwrap_or_default().chars().filter(|ch| !ch.is_control()).take(400).collect();
     let file = cache_file("vibi-samples", &format!("{settings}|{text}"))?;
     if !file.is_file() {
-        engine(json!({"action": "sample", "settings": settings, "text": text, "out": file.to_string_lossy()}), Some(saved_key(service)?)).await?;
+        engine(json!({"action": "sample", "settings": settings, "text": text, "out": file.to_string_lossy()}), vec![saved_key(service)?]).await?;
     }
     playable(file)
 }
 
-/// `--vibi <file>` for the narration, with the settings written into the project's work folder.
-pub(crate) fn narration_settings(work: &Path, settings: &Value) -> Result<(Vec<OsString>, Secret), String> {
-    let (settings, service) = checked_settings(settings)?;
-    let key = saved_key(service)?;
+/// `--vibi <file>` for the narration, with the settings (and the job's key plan, Issue #1146) written into the
+/// project's work folder, and the keys for the narration's environment.
+pub(crate) fn narration_settings(work: &Path, settings: &Value, plan: Option<&Value>) -> Result<(Vec<OsString>, Vec<Secret>), String> {
+    let (mut settings, service) = checked_settings(settings)?;
+    let plan = checked_plan(plan, provider_of(&settings))?;
+    let keys = job_secrets(service, provider_of(&settings), plan.as_ref())?;
+    if let (Some(object), Some(plan)) = (settings.as_object_mut(), plan) {
+        object.insert("plan".to_owned(), plan);
+    }
     fs::create_dir_all(work).map_err(|_| fail("Không tạo được thư mục làm việc"))?;
     let path = work.join("vibi_voice.json");
     fs::write(&path, serde_json::to_vec_pretty(&settings).map_err(|error| fail(error.to_string()))?)
         .map_err(|_| fail("Không ghi được cài đặt giọng Vibi.pro"))?;
-    Ok((vec!["--vibi".into(), path.into_os_string()], key))
+    Ok((vec!["--vibi".into(), path.into_os_string()], keys))
 }
 
 #[cfg(test)]
@@ -242,6 +363,32 @@ mod tests {
         assert!(checked_settings(&json!({"provider": "elevenlabs"})).is_err());
         assert!(checked_settings(&json!({"provider": "elevenlabs", "voice_id": "a", "pad": "x".repeat(5000)})).is_err());
         assert!(checked_settings(&json!("elevenlabs")).is_err());
+    }
+
+    #[test]
+    fn a_key_plan_holds_only_a_known_choice_service_and_key_number() {
+        assert_eq!(checked_plan(None, "elevenlabs").unwrap(), None);
+        assert_eq!(checked_plan(Some(&Value::Null), "elevenlabs").unwrap(), None);
+        assert_eq!(checked_plan(Some(&json!({})), "elevenlabs").unwrap(), None);
+        assert_eq!(checked_plan(Some(&json!({"choice": "same_service", "service": "elevenlabs", "key": 2})), "elevenlabs").unwrap(),
+                   Some(json!({"choice": "same_service", "service": "elevenlabs", "key": 2})));
+        assert_eq!(checked_plan(Some(&json!({"choice": null, "service": "vibi"})), "minimax").unwrap(), Some(json!({"service": "vibi"})));
+        for bad in [json!({"choice": "cheapest"}), json!({"service": "openai"}), json!({"key": 0}), json!({"key": 11}),
+                    json!({"key": "2"}), json!({"key": 1.5}), json!({"extra": 1}), json!("auto"), json!([1])] {
+            assert!(checked_plan(Some(&bad), "elevenlabs").is_err(), "{bad}");
+        }
+        assert!(checked_plan(Some(&json!({"service": "elevenlabs"})), "minimax").is_err(), "MiniMax is Vibi.pro's only");
+    }
+
+    #[test]
+    fn a_credits_answer_gets_each_keys_masked_form_by_number() {
+        let mut answer = json!({"services": {"vibi": {"keys": [{"key": 1, "credit_balance": 5}, {"key": 2}, {"key": 9}]},
+                                             "elevenlabs": {"keys": []}}});
+        let mut masked = Map::new();
+        masked.insert("vibi".to_owned(), json!(["…aaaa", "…bbbb"]));
+        with_masked_keys(&mut answer, &masked);
+        let keys = &answer["services"]["vibi"]["keys"];
+        assert_eq!((keys[0]["masked"].as_str(), keys[1]["masked"].as_str(), keys[2].get("masked")), (Some("…aaaa"), Some("…bbbb"), None));
     }
 
     #[test]
@@ -268,9 +415,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dubflow-vibi-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join(CLOUD_VOICE_FILE), b"{}").unwrap();
-        assert_eq!(write_cloud_voice(&dir, None).unwrap(), None);
+        assert!(write_cloud_voice(&dir, None, None).unwrap().is_empty());
         assert!(!dir.join(CLOUD_VOICE_FILE).exists());
-        assert_eq!(write_cloud_voice(&dir, Some(&Value::Null)).unwrap(), None);
+        assert!(write_cloud_voice(&dir, Some(&Value::Null), None).unwrap().is_empty());
         fs::remove_dir_all(&dir).unwrap();
     }
 

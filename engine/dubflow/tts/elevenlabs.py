@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 
 from .vibi import (FALLBACK_MODELS, MAX_AUDIO_BYTES, MAX_JSON_BYTES, MAX_TEXT, REQUEST_TIMEOUT, RETRIES, VibiError, VoiceSettings,
-                   _eleven_voice, _https, _text_of)
+                   _eleven_voice, _https, _text_of, credit_rate)
 
 BASE_URL = "https://api.elevenlabs.io"
 KEY_PAGE = "https://elevenlabs.io/app/settings/api-keys"
@@ -169,7 +169,8 @@ class ElevenLabsClient:
                            "can_use_style": item.get("can_use_style", True) is not False,
                            "can_use_speaker_boost": item.get("can_use_speaker_boost", True) is not False,
                            "languages": [_text_of(lang.get("language_id"), 20) for lang in item.get("languages") or []
-                                         if isinstance(lang, dict)][:80]})
+                                         if isinstance(lang, dict)][:80],
+                           **({"credit_rate": rate} if (rate := credit_rate(item)) is not None else {})})
         return models or [dict(model) for model in FALLBACK_MODELS["elevenlabs"]]
 
     def voices(self, provider: str, source: str, *, page: int = 0, page_size: int = 30, search: str = "",

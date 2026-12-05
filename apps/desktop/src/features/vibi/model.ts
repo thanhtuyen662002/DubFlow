@@ -16,7 +16,8 @@ export type VibiSettings = {
   service?: VibiService;
   provider: VibiProvider;
   voice_id: string;
-  /** A shared-library voice's owner (ElevenLabs itself): the host adds the voice to the account when ElevenLabs asks. */
+  /** A shared-library voice's owner: ElevenLabs itself adds the voice to the account when asked, also for a voice chosen
+   * through Vibi.pro that a job reads with an ElevenLabs key (Issue #1146). */
   owner_id?: string;
   voice_name: string;
   model_id: string;
@@ -52,7 +53,25 @@ export type VibiModel = { model_id: string; name: string; description: string; c
 
 /** Where DubFlow uses the chosen voice. */
 export type VibiUse = { dubbing: boolean; documentary: boolean };
-export type VibiChoice = { settings: VibiSettings | null; use: VibiUse };
+/**
+ * How a job picks among the saved keys (Issue #1146, ADR-0066): "auto" reads with the first key whose credits cover the
+ * whole job, the same ElevenLabs voice through the other service when its own keys are short; "same_service" never
+ * changes service; "in_order" uses the saved order as before (the next key only when one runs dry).
+ */
+export type KeyChoice = "auto" | "same_service" | "in_order";
+export const KEY_CHOICES: readonly { value: KeyChoice; label: string; hint: string }[] = [
+  { value: "auto", label: "Tự chọn khóa đủ credit cho cả video",
+    hint: "Trước khi đọc, DubFlow đếm số ký tự cần đọc và hỏi số credit còn lại của từng khóa, rồi dùng khóa đầu tiên đủ cho cả video. Giọng ElevenLabs được đọc qua dịch vụ kia (Vibi.pro hoặc ElevenLabs) khi khóa của dịch vụ mình không đủ." },
+  { value: "same_service", label: "Tự chọn khóa đủ credit, không đổi dịch vụ",
+    hint: "Như trên nhưng chỉ dùng khóa của dịch vụ đã chọn cho giọng." },
+  { value: "in_order", label: "Dùng khóa theo thứ tự đã lưu",
+    hint: "Như trước: bắt đầu với khóa đầu tiên, khóa hết credit thì chuyển sang khóa sau, không hỏi số credit trước." },
+];
+export type VibiChoice = { settings: VibiSettings | null; use: VibiUse; key_choice: KeyChoice };
+
+export function isKeyChoice(value: unknown): value is KeyChoice {
+  return KEY_CHOICES.some((choice) => choice.value === value);
+}
 
 export type SourceInfo = { provider: VibiProvider; label: string; hint: string };
 
@@ -125,7 +144,7 @@ export function defaultSettings(provider: VibiProvider, voice?: Pick<VibiVoice, 
                                 service: VibiService = "vibi"): VibiSettings {
   const direct = service === "elevenlabs" && provider === "elevenlabs";
   return {
-    ...(direct ? { service: "elevenlabs" as const } : {}), ...(direct && voice?.owner_id ? { owner_id: voice.owner_id } : {}),
+    ...(direct ? { service: "elevenlabs" as const } : {}), ...(provider === "elevenlabs" && voice?.owner_id ? { owner_id: voice.owner_id } : {}),
     provider, voice_id: voice?.voice_id ?? "", voice_name: voice?.name ?? "", preview_url: voice?.preview_url || undefined,
     model_id: provider === "elevenlabs" ? MEGA_PROJECTS.model_id : FALLBACK_MODELS.minimax[0].model_id,
     ...(provider === "elevenlabs" ? { stability: MEGA_PROJECTS.stability, similarity_boost: MEGA_PROJECTS.similarity_boost, style: MEGA_PROJECTS.style }
@@ -144,7 +163,7 @@ export function normalizeSettings(value: unknown): VibiSettings | null {
   const speed = provider === "elevenlabs" ? LIMITS.elevenlabs.speed : LIMITS.minimax.speed;
   const direct = item.service === "elevenlabs" && provider === "elevenlabs";
   if (item.service !== undefined && item.service !== null && item.service !== "vibi" && !direct) return null;
-  const owner = direct && typeof item.owner_id === "string" && /^[A-Za-z0-9]{1,128}$/.test(item.owner_id) ? item.owner_id : null;
+  const owner = provider === "elevenlabs" && typeof item.owner_id === "string" && /^[A-Za-z0-9]{1,128}$/.test(item.owner_id) ? item.owner_id : null;
   return {
     ...(direct ? { service: "elevenlabs" as const } : {}), ...(owner ? { owner_id: owner } : {}),
     provider, voice_id: item.voice_id.trim(), model_id: model,
@@ -166,12 +185,13 @@ export function withMegaProjects(settings: VibiSettings): VibiSettings {
   return settings.provider === "elevenlabs" ? { ...settings, ...MEGA_PROJECTS } : settings;
 }
 
-/** What the engine receives for one use: the language set by where the voice speaks. A Vibi voice is sent as it always was. */
+/** What the engine receives for one use: the language set by where the voice speaks. A Vibi voice is sent as it always was,
+ * with its ElevenLabs owner when known (a job may read it with an ElevenLabs key, Issue #1146). */
 export function settingsFor(settings: VibiSettings, use: "dubbing" | "documentary"): Record<string, unknown> {
   const language = use === "dubbing" ? (settings.provider === "elevenlabs" ? "vi" : "Vietnamese") : (settings.provider === "elevenlabs" ? "en" : "English");
   const { preview_url: _preview, service, owner_id: owner, ...rest } = settings;
-  const direct = service === "elevenlabs" ? { service, ...(owner ? { owner_id: owner } : {}) } : {};
-  return { ...rest, ...direct, language_code: language };
+  return { ...rest, ...(service === "elevenlabs" ? { service } : {}), ...(owner && settings.provider === "elevenlabs" ? { owner_id: owner } : {}),
+    language_code: language };
 }
 
 /** Multilingual v2 has no Vietnamese (https://elevenlabs.io/docs/overview/models): a Vietnamese dub needs another model. */
@@ -212,9 +232,10 @@ export function loadChoice(storage: Pick<Storage, "getItem"> | null = safeStorag
     const value = JSON.parse(storage?.getItem(STORAGE) ?? "{}") as Record<string, unknown>;
     const use = (value.use ?? {}) as Record<string, unknown>;
     const settings = normalizeSettings(value.settings);
-    return { settings, use: { dubbing: Boolean(settings) && use.dubbing === true, documentary: Boolean(settings) && use.documentary === true } };
+    return { settings, use: { dubbing: Boolean(settings) && use.dubbing === true, documentary: Boolean(settings) && use.documentary === true },
+      key_choice: isKeyChoice(value.key_choice) ? value.key_choice : "auto" };
   } catch {
-    return { settings: null, use: { dubbing: false, documentary: false } };
+    return { settings: null, use: { dubbing: false, documentary: false }, key_choice: "auto" };
   }
 }
 
@@ -226,9 +247,28 @@ function safeStorage(): Storage | null {
   try { return typeof window === "undefined" ? null : window.localStorage; } catch { return null; }
 }
 
-/** The `cloudVoice` argument of `start_job`: the voice when "Lồng tiếng" should use it, else null. */
-export function dubbingVoice(choice: VibiChoice, dubbing: boolean): Record<string, unknown> | null {
-  return dubbing && choice.use.dubbing && choice.settings ? settingsFor(choice.settings, "dubbing") : null;
+/** One job's own voice choice (an agent's `voice_service` / `voice_key`, Issue #1146): the profile's cloud voice read
+ * through that service, or the built-in voices; `key` is the saved key (1-based) that starts it. */
+export type JobVoice = { service?: VibiService | "built_in"; key?: number };
+
+/** The `cloudVoice` argument of `start_job`: the voice when "Lồng tiếng" should use it, else null. A job that names a
+ * service uses the profile's cloud voice even when the dubbing switch is off; "built_in" never does. */
+export function dubbingVoice(choice: VibiChoice, dubbing: boolean, job: JobVoice = {}): Record<string, unknown> | null {
+  if (!dubbing || !choice.settings || job.service === "built_in") return null;
+  if (!choice.use.dubbing && !job.service) return null;
+  if (job.service === "elevenlabs" && choice.settings.provider !== "elevenlabs") return null;
+  return settingsFor(choice.settings, "dubbing");
+}
+
+/** The key plan sent with a cloud voice job (`cloudVoicePlan`, `vibiPlan`): the profile's key choice and the job's own
+ * service and key; null when everything is the default. */
+export function keyPlan(choice: VibiChoice, job: JobVoice = {}): Record<string, unknown> | null {
+  const plan: Record<string, unknown> = {
+    ...(choice.key_choice !== "auto" ? { choice: choice.key_choice } : {}),
+    ...(job.service && job.service !== "built_in" ? { service: job.service } : {}),
+    ...(job.key ? { key: job.key } : {}),
+  };
+  return Object.keys(plan).length ? plan : null;
 }
 
 /** Parse one page of voices from the host. */

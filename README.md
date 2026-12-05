@@ -121,7 +121,7 @@ Trang tự lưu sau mỗi thay đổi và mở lại dự án khi bạn mở app
   - `pinned_comment.txt` mang link affiliate. Link chỉ nằm ở bình luận ghim, không nằm trong mô tả.
   - **Viết bằng AI** viết lại bằng AI bạn chọn và không gửi link đi.
 
-Agent AI (MCP, 75 công cụ) làm được cùng việc: `list_product_projects`, `get_product_project`, `create_product_project`, `update_product_project`, `verify_product_match`, `create_product_video` (với `product_project`) và `export_product_post_package`.
+Agent AI (MCP, 76 công cụ) làm được cùng việc: `list_product_projects`, `get_product_project`, `create_product_project`, `update_product_project`, `verify_product_match`, `create_product_video` (với `product_project`) và `export_product_post_package`.
 
 - `create_product_video` nhận `subtitle_style`, `subtitle_text_color`, `subtitle_highlight_color`, `subtitle_position`, `subtitle_font_scale` (0.85–1.3) và `emphasize_keywords`. Tham số nào bỏ trống thì lấy `subtitle_options` của dự án, nếu không có thì dùng mặc định.
 
@@ -183,6 +183,22 @@ Tab **Tất cả nguồn** dùng danh sách hot và gợi ý của Bilibili. Tí
 - **Douyin**: lần đầu, dòng tải sẽ báo cần phiên truy cập. Bấm **Mở Douyin**, đợi trang hiện video (có thể đăng nhập nếu muốn), rồi bấm **Lưu phiên & thử lại**. Phiên được mã hóa trên máy và hết hạn sau khoảng 23 giờ.
 
 Chỉ tải và xử lý video bạn có quyền sử dụng.
+
+### Giọng đám mây (Vibi.pro, ElevenLabs) khi có nhiều khóa
+
+**Cài đặt › Giọng đọc** lưu được nhiều khóa Vibi.pro và ElevenLabs. Mục **Khi có nhiều khóa** chọn cách dùng chúng:
+
+- **Tự chọn khóa đủ credit cho cả video** (mặc định):
+  - Trước khi đọc, DubFlow đếm số ký tự cần đọc (câu đã có trong bộ nhớ đệm thì không tính).
+  - Số ký tự nhân với hệ số credit của model mà dịch vụ công bố, cộng dư 15 %.
+  - DubFlow hỏi số credit còn lại của từng khóa, rồi đọc cả video bằng khóa đầu tiên đủ credit.
+  - Giọng ElevenLabs được đọc qua dịch vụ kia (cùng giọng, cùng model) khi các khóa của dịch vụ mình không đủ.
+  - Không khóa nào đủ một mình: bắt đầu với khóa còn nhiều credit nhất, hết thì chuyển khóa.
+  - Mọi khóa đều hết credit hoặc lỗi: DubFlow dừng trước khi đọc câu nào nên không tốn credit. Lồng tiếng khi đó dùng giọng có sẵn.
+- **Tự chọn khóa đủ credit, không đổi dịch vụ**: như trên nhưng chỉ dùng khóa của dịch vụ đã chọn cho giọng.
+- **Dùng khóa theo thứ tự đã lưu**: như trước, khóa hết credit thì chuyển sang khóa sau.
+
+Cách này dùng cho lồng tiếng và lời đọc phim tài liệu. Agent AI (MCP) hỏi số credit từng khóa bằng `get_voice_credits` (chỉ thấy 4 ký tự cuối của khóa) và chọn dịch vụ, khóa cho một video bằng `voice_service`, `voice_key` của `queue_dubbing_job`. Xem [ADR-0066](docs/adr/ADR-0066-cloud-voice-key-plan.md).
 
 ### Cập nhật & quay lại bản cũ
 DubFlow tự kiểm tra bản mới mỗi ngày (hoặc bấm **Kiểm tra cập nhật** ở góc dưới thanh bên trái). Khi có bản mới, bấm **Cập nhật**: app tải bộ cài đã được ký số, kiểm tra chữ ký và mã băm rồi cài bên cạnh bản hiện tại và mở lại. Bấm vào số phiên bản để xem **Phiên bản đã cài** và **Dùng bản này** nếu muốn quay lại bản trước.

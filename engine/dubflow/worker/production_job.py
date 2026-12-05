@@ -1321,17 +1321,20 @@ VIBI_KEY_ENV = "DUBFLOW_VIBI_KEY"
 ELEVENLABS_KEY_ENV = "DUBFLOW_ELEVENLABS_KEY"
 
 
-def _cloud_voice(config: Any, warnings: list[str]) -> tuple[Any, str] | None:
-    """cloud_voice.json beside the outputs: a Vibi.pro or ElevenLabs voice chosen for the dubbing, and its key.
+def _cloud_voice(config: Any, warnings: list[str], texts: Sequence[str] = (),
+                 notes: list[str] | None = None) -> tuple[Any, str, Any] | None:
+    """cloud_voice.json beside the outputs: a Vibi.pro or ElevenLabs voice chosen for the dubbing, its keys and the
+    client that reads it: the saved key that covers ``texts`` (Issue #1146), the others after it.
 
-    A missing key, a refused key or an empty balance never fails the job: it
-    keeps the built-in Vietnamese voice and says why.
+    A missing key, a refused key or empty balances never fail the job: it keeps
+    the built-in Vietnamese voice and says why. ``notes`` gets the plan (which
+    key, how many credits) in plain words, never a key.
     """
     keys = {"vibi": os.environ.pop(VIBI_KEY_ENV, "") or "", "elevenlabs": os.environ.pop(ELEVENLABS_KEY_ENV, "") or ""}
     path = Path(config.output_dir) / CLOUD_VOICE_FILE
     if not getattr(config, "enable_dubbing", False) or not path.is_file():
         return None
-    from engine.dubflow.tts import vibi
+    from engine.dubflow.tts import vibi, voice_plan
     try:
         if path.stat().st_size > 64 * 1024:
             raise ValueError("file is too large")
@@ -1339,18 +1342,20 @@ def _cloud_voice(config: Any, warnings: list[str]) -> tuple[Any, str] | None:
         if not isinstance(document, dict) or document.get("schema_version") != 1:
             raise ValueError("schema_version 1 is required")
         settings = vibi.VoiceSettings.from_mapping(document.get("vibi"))
-        key = keys[settings.service]
-        account = vibi.client_for(settings.service, key).me()
-        balance = account.get("credit_balance")
-        if isinstance(balance, (int, float)) and balance <= 0:
-            raise vibi.VibiError("NO_CREDITS", f"Tài khoản {settings.service_name()} đã hết credit")
+        options = voice_plan.job_options(document.get("plan"))
+        planned = voice_plan.plan(settings, keys, texts, **options,
+                                  on_switch=lambda note: warnings.append(f"CLOUD_VOICE_KEY: {note}"))
     except (OSError, ValueError) as error:
         warnings.append(f"CLOUD_VOICE_SKIPPED: {path.name}: {str(error)[:200]} Lồng tiếng dùng giọng có sẵn.")
         return None
     except vibi.VibiError as error:
         warnings.append(f"CLOUD_VOICE_SKIPPED: {error.message} Lồng tiếng dùng giọng có sẵn.")
         return None
-    return settings, key
+    if notes is not None:
+        notes.extend(planned.notes)
+    if planned.covered is False:
+        warnings.append("CLOUD_VOICE_KEY: " + planned.notes[-1])
+    return planned.settings, keys[planned.settings.service], planned.client
 
 
 def _placement_seconds(point: Mapping[str, Any]) -> float:
@@ -2514,9 +2519,12 @@ def _run_local_file(config: WorkerConfig, emitter: _Emitter, export_dir: Path) -
         try:
             from engine.dubflow.worker.b2_audio import tts_recipe_identity, mix_recipe_identity
             selected_voice = getattr(config, "tts_voice_id", None)
-            cloud = _cloud_voice(config, warnings)
+            cloud_notes: list[str] = []
+            cloud = _cloud_voice(config, warnings, [str(getattr(cue, "translated_text", "") or "") for cue in spoken], cloud_notes)
             if cloud is not None:
                 voice_by_cue = None  # One Vibi.pro or ElevenLabs voice speaks the whole video.
+                if cloud_notes:
+                    emitter.progress(0.70, f"Giọng {cloud[0].label()}: " + " ".join(cloud_notes))
             def dub(cue_voices):
                 nonlocal cloud
                 nonlocal background_path, background_summary

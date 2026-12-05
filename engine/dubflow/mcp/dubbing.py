@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from engine.dubflow.docu.project import DocuError, write_json
-from engine.dubflow.mcp import profiles
+from engine.dubflow.mcp import profiles, voices as cloud_voices
 
 SCHEMA_VERSION = 1
 ID = re.compile(r"^mcp-[0-9a-z-]{8,64}$")
@@ -60,7 +60,8 @@ TOOLS = [
                                           "when the user has turned it on in the app"},
            "profile": {"type": "string", "description": "The settings profile (project/channel) the video runs with, id or name "
                        "from list_profiles: its defaults fill the options left out, and its folders, subtitle and cover look, "
-                       "AI, glossaries and cloud voice apply; default the active profile"}},
+                       "AI, glossaries and cloud voice apply; default the active profile"},
+           "voice_service": cloud_voices.VOICE_SERVICE_ARG, "voice_key": cloud_voices.VOICE_KEY_ARG},
           ["video"]),
     _tool("get_dubbing_job", "State of a dubbing request: WAITING_FOR_APP, QUEUED, RUNNING (with percent), COMPLETED (with the MP4 and "
           "its folder), FAILED, CANCELLED, BLOCKED_NEEDS_ACTION, or REJECTED (with the reason), plus the app's message.",
@@ -87,7 +88,7 @@ def queue_dubbing_job(args: dict[str, Any], *, data_root: Path, voices: Callable
                       now: Callable[[], float] = time.time, token: Callable[[], str] = lambda: secrets.token_hex(4)) -> dict[str, Any]:
     video = _video(args.get("video"))
     options: dict[str, Any] = {key: None for key in ("dub", "voice_id", "source_language", "burn_in", "blur_auto", "separate_background",
-                                                     "multi_voice", "translation_engine")}
+                                                     "multi_voice", "translation_engine", "voice_service", "voice_key")}
     for name, key in _FLAGS.items():
         if args.get(name) is not None:
             if not isinstance(args[name], bool):
@@ -107,6 +108,10 @@ def queue_dubbing_job(args: dict[str, Any], *, data_root: Path, voices: Callable
             raise DocuError("translation phải là offline hoặc hachimi")
         options["translation_engine"] = _TRANSLATION[args["translation"]]
     profile = profiles.resolve(profiles.profiles_dir(data_root), args["profile"]) if args.get("profile") else None
+    if options["dub"] is not False:
+        options.update(cloud_voices.job_voice(args, data_root=data_root, profile=profile))
+    elif args.get("voice_service") is not None or args.get("voice_key") is not None:
+        raise DocuError("voice_service/voice_key chỉ dùng khi lồng tiếng (dub khác false)")
     title = " ".join("".join(" " if ord(c) < 32 else c for c in str(args.get("title") or "")).split())[:200]
     job_id = f"mcp-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(now()))}-{token()}"
     request = {"schema_version": SCHEMA_VERSION, "kind": "dubbing", "id": job_id,

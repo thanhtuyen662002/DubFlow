@@ -1,6 +1,7 @@
 //! Requests an agent leaves for the app: dubbing jobs for the queue (ADR-0058, Issue #998), edits for
-//! Chỉnh sửa (ADR-0059, Issue #1002), SKU match checks for Bán hàng (ADR-0065, Issue #1109) and product renders with
-//! Tối ưu hậu kỳ (#1115), which the app runs with the vision AI chosen in Bán hàng.
+//! Chỉnh sửa (ADR-0059, Issue #1002), SKU match checks for Bán hàng (ADR-0065, Issue #1109), product renders with
+//! Tối ưu hậu kỳ (#1115), which the app runs with the vision AI chosen in Bán hàng, and questions about the cloud
+//! voice keys' credits (ADR-0066, Issue #1146), which the app answers with masked keys only.
 //!
 //! DubFlow's MCP server writes `<data root>\control\inbox\<id>.json`; `take_inbox` hands them to the
 //! frontend. Every request is untrusted input: bounded in number and size, checked again here, and only
@@ -21,12 +22,18 @@ const MAX_BYTES: u64 = 64 * 1024;
 const MAX_EDIT_BYTES: u64 = 1024 * 1024;
 const MAX_REPORT_BYTES: usize = 16 * 1024;
 const QUALITIES: [&str; 3] = ["source", "1080p", "720p"];
-const REPORT_STATES: [&str; 5] = ["SAVED", "EXPORTING", "REJECTED", "FAILED", "STARTED"];
+const REPORT_STATES: [&str; 6] = ["SAVED", "EXPORTING", "REJECTED", "FAILED", "STARTED", "ANSWERED"];
 /// What a product render request may ask (`product.rs::ProductRequest`, camelCase). Never `cpuOnly`, `visionAi`
 /// (the app's own choices), `matchConfirmed` (only the user confirms), `reuseAudioFrom` or `look`.
 const RENDER_KEYS: [&str; 19] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background", "template",
     "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta", "subtitles"];
-const OPTION_KEYS: [&str; 8] = ["dub", "voice_id", "source_language", "burn_in", "blur_auto", "separate_background", "multi_voice", "translation_engine"];
+const OPTION_KEYS: [&str; 10] = ["dub", "voice_id", "source_language", "burn_in", "blur_auto", "separate_background", "multi_voice",
+    "translation_engine", "voice_service", "voice_key"];
+/// Where one job's voice comes from (Issue #1146): the profile's choice, a service the profile's cloud voice is read
+/// through, or the built-in voices.
+const VOICE_SERVICES: [&str; 4] = ["profile", "vibi", "elevenlabs", "built_in"];
+/// The most characters a credits question may ask about (vibi.rs checks it again).
+const MAX_CREDIT_CHARACTERS: u64 = 10_000_000;
 
 /// The options of a request; `None` keeps the user's own default for that option.
 #[derive(Debug, Default, PartialEq, Serialize)]
@@ -41,6 +48,10 @@ pub struct InboxOptions {
     pub multi_voice: Option<bool>,
     /// "argos" (offline) or "hachimi".
     pub translation_engine: Option<String>,
+    /// "profile", "vibi", "elevenlabs" or "built_in" (Issue #1146).
+    pub voice_service: Option<String>,
+    /// The saved key (1-based) of the service the cloud voice is read through that starts the job.
+    pub voice_key: Option<u64>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -79,6 +90,16 @@ pub struct MatchRequest {
     pub footage_ids: Option<Vec<String>>,
 }
 
+/// An agent's question about the cloud voice keys (Issue #1146): every saved key's credits, masked, and for
+/// `characters` in the profile's cloud voice which keys cover them. The app answers through `inbox_report`.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct CreditsRequest {
+    pub id: String,
+    /// The settings profile whose cloud voice is asked about; `None` is the active one.
+    pub profile: Option<String>,
+    pub characters: u64,
+}
+
 /// An agent's product render with Tối ưu hậu kỳ (#1115): `request` is checked here for its keys only; `product_render`
 /// checks everything in it, as for the page's own request.
 #[derive(Debug, PartialEq, Serialize)]
@@ -94,6 +115,7 @@ pub enum Taken {
     Edit(EditRequest),
     ProductMatch(MatchRequest),
     ProductRender(RenderRequest),
+    VoiceCredits(CreditsRequest),
 }
 
 impl Taken {
@@ -103,6 +125,7 @@ impl Taken {
             Taken::Edit(request) => &request.id,
             Taken::ProductMatch(request) => &request.id,
             Taken::ProductRender(request) => &request.id,
+            Taken::VoiceCredits(request) => &request.id,
         }
     }
 }
@@ -206,6 +229,7 @@ fn read_request(path: &Path, name: &str) -> Result<Taken, String> {
         Some("edit") => parse_edit(&value, id).map(Taken::Edit),
         Some("product_match") if size <= MAX_BYTES => parse_match(&value, id).map(Taken::ProductMatch),
         Some("product_render") if size <= MAX_BYTES => parse_render(&value, id).map(Taken::ProductRender),
+        Some("voice_credits") if size <= MAX_BYTES => parse_credits(&value, id).map(Taken::VoiceCredits),
         _ if size > MAX_BYTES => Err("request is larger than 64 KiB".into()),
         _ => parse_request(&value, id).map(Taken::Dubbing),
     }
@@ -277,6 +301,32 @@ pub(crate) fn parse_match(value: &Value, file_id: &str) -> Result<MatchRequest, 
         Some(_) => return Err("footage_ids must be 1-200 f-… ids or null".into()),
     };
     Ok(MatchRequest { id: id.to_string(), project_dir: dir.to_string(), footage_ids })
+}
+
+/// A credits question: an optional profile id and a character count.
+pub(crate) fn parse_credits(value: &Value, file_id: &str) -> Result<CreditsRequest, String> {
+    let object = value.as_object().ok_or("request must be an object")?;
+    if object.get("schema_version") != Some(&Value::from(1)) {
+        return Err("unsupported request (schema_version 1, kind voice_credits)".into());
+    }
+    if let Some(key) = object.keys().find(|key| !["schema_version", "kind", "id", "created_at", "profile", "characters"].contains(&key.as_str())) {
+        return Err(format!("unknown field {}", key.chars().take(40).collect::<String>()));
+    }
+    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+    if !valid_id(id) || id != file_id {
+        return Err("id must be mcp-… and match the file name".into());
+    }
+    let profile = match object.get("profile") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if crate::profiles::valid_profile_id(id) => Some(id.clone()),
+        Some(_) => return Err("profile must be a profile id (p-…)".into()),
+    };
+    let characters = match object.get("characters") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value.as_u64().filter(|count| *count <= MAX_CREDIT_CHARACTERS)
+            .ok_or_else(|| format!("characters must be a whole number from 0 to {MAX_CREDIT_CHARACTERS}"))?,
+    };
+    Ok(CreditsRequest { id: id.to_string(), profile, characters })
 }
 
 /// A product render request: an object of [`RENDER_KEYS`] with Tối ưu hậu kỳ on (anything else is the MCP server's own
@@ -364,6 +414,11 @@ pub(crate) fn parse_request(value: &Value, file_id: &str) -> Result<InboxRequest
         Some(Value::String(voice)) if (1..=96).contains(&voice.len()) && voice.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-') => Some(voice.clone()),
         Some(_) => return Err("options.voice_id is invalid".into()),
     };
+    let voice_key = match options.get("voice_key") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(value.as_u64().filter(|key| (1..=crate::ai_keys::MAX_VOICE_KEYS as u64).contains(key))
+            .ok_or_else(|| format!("options.voice_key must be a key number from 1 to {}", crate::ai_keys::MAX_VOICE_KEYS))?),
+    };
     Ok(InboxRequest {
         id: id.to_string(),
         source_path: source.to_string(),
@@ -377,6 +432,8 @@ pub(crate) fn parse_request(value: &Value, file_id: &str) -> Result<InboxRequest
             separate_background: optional_bool(options, "separate_background")?,
             multi_voice: optional_bool(options, "multi_voice")?,
             translation_engine: optional_choice(options, "translation_engine", &["argos", "hachimi"])?,
+            voice_service: optional_choice(options, "voice_service", &VOICE_SERVICES)?,
+            voice_key,
         },
         profile,
     })
@@ -427,6 +484,46 @@ mod tests {
         assert!(inbox.join("accepted").join("mcp-20261128-100000-aaaaaaaa.json").is_file());
         assert!(inbox.join("mcp-20261128-100002-cccccccc.json.partial").is_file(), "a file still being written is left alone");
         assert!(take_from(&inbox).is_empty(), "each request is taken once");
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_job_may_name_its_voice_service_and_key() {
+        let base = temp("voice");
+        let video = base.join("clip.mp4");
+        fs::write(&video, b"x").unwrap();
+        let mut value = request("mcp-20261205-100000-aaaaaaaa", &video);
+        value["options"]["voice_service"] = json!("elevenlabs");
+        value["options"]["voice_key"] = json!(2);
+        let parsed = parse_request(&value, "mcp-20261205-100000-aaaaaaaa").unwrap();
+        assert_eq!((parsed.options.voice_service.as_deref(), parsed.options.voice_key), (Some("elevenlabs"), Some(2)));
+        for (option, bad) in [("voice_service", json!("openai")), ("voice_key", json!(0)), ("voice_key", json!(11)), ("voice_key", json!("2"))] {
+            let mut value = request("mcp-20261205-100000-aaaaaaaa", &video);
+            value["options"][option] = bad.clone();
+            assert!(parse_request(&value, "mcp-20261205-100000-aaaaaaaa").is_err(), "{option} {bad}");
+        }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_credits_question_holds_a_profile_and_a_character_count() {
+        let base = temp("credits");
+        let inbox = base.join("inbox");
+        let id = "mcp-20261205-100000-cccccccc";
+        fs::write(inbox.join(format!("{id}.json")), json!({"schema_version": 1, "kind": "voice_credits", "id": id,
+            "created_at": "2026-12-05T10:00:00Z", "profile": "p-0a1b2c3d", "characters": 4200}).to_string()).unwrap();
+        let taken = take_from(&inbox);
+        assert_eq!(serde_json::to_value(&taken[0]).unwrap()["kind"], "voice_credits");
+        let Taken::VoiceCredits(question) = &taken[0] else { panic!("a credits question") };
+        assert_eq!((question.profile.as_deref(), question.characters), (Some("p-0a1b2c3d"), 4200));
+        write_report(&inbox, id, &json!({"state": "ANSWERED", "credits": {"services": {}}})).unwrap();
+        for bad in [json!({"characters": -1}), json!({"characters": 10_000_001u64}), json!({"profile": "x"}), json!({"key": "sk_x"})] {
+            let mut value = json!({"schema_version": 1, "kind": "voice_credits", "id": id});
+            for (name, item) in bad.as_object().unwrap() {
+                value[name] = item.clone();
+            }
+            assert!(parse_credits(&value, id).is_err(), "{bad}");
+        }
         let _ = fs::remove_dir_all(base);
     }
 

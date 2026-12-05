@@ -130,7 +130,8 @@ class VoiceSettings:
     pitch: int = 0
     vol: float = 1.0
     service: str = "vibi"
-    # A shared-library voice's owner (ElevenLabs itself only): lets the voice be added to the account when needed.
+    # A shared-library voice's owner: lets ElevenLabs itself add the voice to the account when needed, also when the
+    # voice was chosen through Vibi.pro and a run reads it with an ElevenLabs key (Issue #1146).
     owner_id: str = ""
 
     @classmethod
@@ -144,7 +145,7 @@ class VoiceSettings:
         if service not in SERVICES or (service == "elevenlabs" and provider != "elevenlabs"):
             raise VibiError("SETTINGS_INVALID", "Dịch vụ giọng phải là Vibi.pro hoặc ElevenLabs")
         owner = value.get("owner_id") or ""
-        if service != "elevenlabs" or type(owner) is not str or not re.fullmatch(r"[A-Za-z0-9]{1,128}", owner):
+        if provider != "elevenlabs" or type(owner) is not str or not re.fullmatch(r"[A-Za-z0-9]{1,128}", owner):
             owner = ""
         voice_id = _word(value.get("voice_id"), "Mã giọng", 128)
         model_id = _word(value.get("model_id") or FALLBACK_MODELS[provider][0]["model_id"], "Model", 80)
@@ -302,7 +303,8 @@ class VibiClient:
                            "can_use_style": item.get("can_use_style", provider == "elevenlabs") is not False,
                            "can_use_speaker_boost": item.get("can_use_speaker_boost", provider == "elevenlabs") is not False,
                            "languages": [str(lang.get("language_id") if isinstance(lang, dict) else lang)[:20]
-                                         for lang in item.get("languages", []) if isinstance(lang, (dict, str))][:80]})
+                                         for lang in item.get("languages", []) if isinstance(lang, (dict, str))][:80],
+                           **({"credit_rate": rate} if (rate := credit_rate(item)) is not None else {})})
         return models or [dict(model) for model in FALLBACK_MODELS[provider]]
 
     def voices(self, provider: str, source: str, *, page: int = 0, page_size: int = 30, search: str = "",
@@ -413,7 +415,20 @@ def _eleven_voice(item: Mapping[str, Any]) -> dict[str, Any]:
             "accent": _text_of(item.get("accent"), 40), "language": _text_of(item.get("language"), 20),
             "languages": sorted(set(languages))[:12], "description": _text_of(item.get("description"), 300),
             "preview_url": _https(item.get("preview_url")), "image_url": _https(item.get("image_url")), "tags": tags,
-            "popularity": item.get("cloned_by_count") if isinstance(item.get("cloned_by_count"), int) else None}
+            "popularity": item.get("cloned_by_count") if isinstance(item.get("cloned_by_count"), int) else None,
+            **({"owner_id": owner} if re.fullmatch(r"[A-Za-z0-9]{1,128}", owner := _text_of(item.get("public_owner_id"), 128)) else {})}
+
+
+def credit_rate(item: Mapping[str, Any]) -> float | None:
+    """Credits per character of a model listing (Issue #1146): ElevenLabs' ``model_rates.character_cost_multiplier``
+    (also in Vibi.pro's ElevenLabs list), Vibi.pro's MiniMax/CapCut ``credit_ratio``; None when it does not say."""
+    rates = item.get("model_rates")
+    value = rates.get("character_cost_multiplier") if isinstance(rates, Mapping) else None
+    if value is None:
+        value = item.get("credit_ratio")
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 100:
+        return None
+    return float(value)
 
 
 def _minimax_voice(item: Mapping[str, Any]) -> dict[str, Any]:
@@ -747,6 +762,21 @@ def handle(request: Mapping[str, Any], key: str, *, client: Any = None, ffmpeg: 
     raise VibiError("REQUEST", "Yêu cầu Vibi không hợp lệ")
 
 
+MAX_CREDIT_CHARACTERS = 10_000_000
+
+
+def credits(request: Mapping[str, Any], keys: Mapping[str, str], factory: Callable[[str, str], Any] | None = None) -> dict[str, Any]:
+    """Every saved key's credits, and the credits ``characters`` would need in ``settings``' voice (Issue #1146). The
+    desktop hands this action both services' keys; no key is in the answer."""
+    from .voice_plan import keys_report
+    value = request.get("settings")
+    settings = VoiceSettings.from_mapping(value) if value is not None else None
+    characters = request.get("characters", 0)
+    if type(characters) is not int or not 0 <= characters <= MAX_CREDIT_CHARACTERS:
+        raise VibiError("REQUEST", f"Số ký tự phải từ 0 đến {MAX_CREDIT_CHARACTERS}")
+    return {"ok": True, **keys_report(settings, keys, chars=characters, factory=factory)}
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     keys = take_keys()
     try:
@@ -756,7 +786,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         request = json.loads(raw.decode("utf-8") or "{}")
         if not isinstance(request, dict):
             raise VibiError("REQUEST", "Yêu cầu Vibi không hợp lệ")
-        result = handle(request, "" if request.get("action") == "presets" else keys[request_service(request)])
+        if request.get("action") == "credits":
+            result = credits(request, keys)
+        else:
+            result = handle(request, "" if request.get("action") == "presets" else keys[request_service(request)])
     except VibiError as error:
         result = {"ok": False, "code": error.code, "message": error.message}
     except (ValueError, OSError) as error:
