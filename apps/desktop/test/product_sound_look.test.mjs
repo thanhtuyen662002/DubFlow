@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { LAYOUT } from "../src/features/product/layout.ts";
+import { LAYOUT, safeStack } from "../src/features/product/layout.ts";
 import { parseProductSpec } from "../src/features/product/model.ts";
 import { previewLayers } from "../src/features/product/preview.ts";
 import {
@@ -119,6 +119,18 @@ assert.match(previewLayers({ ...state, look: lookOf("#F2F2F2", "#FFD400") }).bas
   assert.deepEqual([before.mastering, before.visionProvider, before.ducking, before.sounds, before.look, before.cta, before.clean],
     ["off", null, false, {}, null, null, null]);
   assert.deepEqual(rerenderOptions(before), {}, "a render made before #1113 is made again exactly as it was");
+  // #1168: "Hiển thị giá" and the safe area come back from the spec, each sent only away from its old default
+  assert.deepEqual([before.priceDisplay, before.safeArea], ["always", false]);
+  const polished = parseProductSpec({ ...raw, spec: { ...raw.spec, template: "toan-man-hinh", price_display: "ending", safe_area: true } }).spec;
+  assert.deepEqual([polished.priceDisplay, polished.safeArea], ["ending", true]);
+  const options = rerenderOptions(polished);
+  assert.deepEqual([options.priceDisplay, options.safeArea], ["ending", true]);
+  assert.equal(rerenderOptions({ ...polished, template: "ban-tin" }).safeArea, undefined, "only Toàn màn hình has the safe area");
+  assert.equal(parseProductSpec({ ...raw, spec: { ...raw.spec, price_display: "soon", safe_area: 1 } }).spec.priceDisplay, "always");
+  // the CTA moves into the safe area's stack (bottom) and column (end)
+  assert.deepEqual(ctaPlace("bottom", "toan-man-hinh", null, safeStack(true, true)).y, safeStack(true, true).cta.y);
+  assert.deepEqual(ctaPlace("end", "toan-man-hinh", null, safeStack(true, false)).x, LAYOUT.safe.x);
+  assert.deepEqual(ctaPlace("bottom", "toan-man-hinh", null, null), ctaPlace("bottom", "toan-man-hinh", null));
 }
 
 // The labels on the page.

@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { LAYOUT } from "../src/features/product/layout.ts";
 import {
-  chunks, chunkWidth, classicPlace, classicWordsAt, DEFAULT_SUBTITLES, fontSize, groups, hasMarks, isDefaultSubtitles, keywords, kineticFrame,
+  backdropBox, chunks, chunkWidth, classicPlace, classicWordsAt, DEFAULT_SUBTITLES, fontSize, groups, hasMarks, isDefaultSubtitles, keywords, kineticFrame,
   limitUnits, Marks, normalizeSubtitleOptions, previewWords, SUBTITLE_POSITIONS, SUBTITLE_SCALES, SUBTITLE_STYLES, subtitleNotes, subtitleRequest,
-  shownScript, spokenScript, SUBTITLES, syllables, timeWords, units, unmarked,
+  kineticY, shownScript, spokenScript, SUBTITLES, syllables, timeWords, units, unmarked,
 } from "../src/features/product/subtitles.ts";
 
 // Hiệu ứng phụ đề (#1141): the same options, chunks and times as the engine (subtitles.py) and the host (product_project.rs).
@@ -29,6 +29,13 @@ assert.deepEqual(subtitleRequest({ ...DEFAULT_SUBTITLES, style: "karaoke_pop", h
   style: "karaoke_pop", textColor: "#FFFFFF", highlightColor: "#00E5FF", position: "auto", fontScale: 1.23, emphasizeKeywords: true,
 });
 assert.deepEqual(subtitleRequest({ ...DEFAULT_SUBTITLES, position: "upper" }).style, "classic");
+// "Nền tối mờ sau chữ" (#1168): sent only when on for an animated style; the classic captions ignore it
+assert.equal(DEFAULT_SUBTITLES.backdrop, false);
+assert.equal(subtitleRequest({ ...DEFAULT_SUBTITLES, backdrop: true }), undefined);
+assert.equal(isDefaultSubtitles({ ...DEFAULT_SUBTITLES, backdrop: true }), true);
+assert.equal(subtitleRequest({ ...DEFAULT_SUBTITLES, style: "word_box", backdrop: true }).backdrop, true);
+assert.equal("backdrop" in subtitleRequest({ ...DEFAULT_SUBTITLES, style: "word_box" }), false);
+assert.equal(normalizeSubtitleOptions({ backdrop: "yes" }).backdrop, false);
 
 assert.deepEqual(subtitleNotes(DEFAULT_SUBTITLES, "ban-tin", "#0E7A3B"), []);
 assert.equal(subtitleNotes({ ...DEFAULT_SUBTITLES, text_color: "#0E7A3B" }, "ban-tin", "#0E7A3B").length, 1);
@@ -136,3 +143,29 @@ const plainWords = previewWords(script, 9000);
 assert.deepEqual(plainWords, timed, "a script without pairs keeps its old word times");
 
 console.log("product_subtitles tests passed");
+
+// ---- #1168: Toàn màn hình's safe area and the backdrop, at the engine's numbers (subtitles.kinetic_y, backdrop_box) ----
+{
+  const band = { kineticBottom: LAYOUT.safe.stacks["11"].kineticBottom, x: LAYOUT.safe.x };
+  const script = "Giá chỉ 189k. Mua ngay hôm nay nhé cả nhà.";
+  const engine = { karaoke_pop: [1263, [250, 1200, 541, 126, 38]], word_box: [1266, [269, 1206, 502, 120, 36]],
+    pop_chunk: [1261, [243, 1197, 554, 129, 39]], slide_fade: [1272, [303, 1218, 434, 108, 32]] };
+  for (const [style, [y, box]] of Object.entries(engine)) {
+    const size = fontSize(style, 1);
+    assert.equal(kineticY("toan-man-hinh", "auto", band, size), y, style);
+    assert.deepEqual(Object.values(backdropBox(["Giá", "chỉ", "189k"], style, size, LAYOUT.safe.x, y)), box, style);
+    const options = { ...DEFAULT_SUBTITLES, style, backdrop: true };
+    const frame = kineticFrame(script, options, "toan-man-hinh", 400, 9000, band);
+    assert.equal(frame.y, y);
+    assert.equal(frame.centre, LAYOUT.safe.x);
+    assert.equal(frame.outline, SUBTITLES.looks[style].outline + SUBTITLES.strong.outline, "a thicker outline in the safe area");
+    assert.ok(frame.backdrop && frame.backdrop.opacity > 0.5 && frame.backdrop.opacity < 0.6, "50–60 % black");
+    assert.ok(frame.backdrop.top + frame.backdrop.height <= band.kineticBottom + 1, "the backdrop stays in the caption band");
+    // without the safe area and the backdrop: the frame of before
+    const plainFrame = kineticFrame(script, { ...options, backdrop: false }, "toan-man-hinh", 400, 9000);
+    assert.deepEqual([plainFrame.centre, plainFrame.backdrop, plainFrame.outline, plainFrame.y],
+      [LAYOUT.width / 2, null, SUBTITLES.looks[style].outline, kineticY("toan-man-hinh", "auto")]);
+  }
+  assert.equal(kineticY("toan-man-hinh", "upper", band, 80), kineticY("toan-man-hinh", "upper"), "only the lower third moves");
+  assert.equal(kineticY("ban-tin", "auto", band, 80), kineticY("ban-tin", "auto"));
+}

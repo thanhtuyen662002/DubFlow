@@ -319,6 +319,14 @@ pub struct ProductRequest {
     /// the spec carries nothing new and the captions are the classic ones of before.
     #[serde(default)]
     subtitles: Option<SubtitleOptions>,
+    /// When the red price box shows (#1168): "always" (or absent, as before), "ending" (the last 6 s, or the last
+    /// quarter of a video under 24 s) or "hidden".
+    #[serde(default)]
+    price_display: Option<String>,
+    /// Toàn màn hình's 9:16 safe area (#1168): captions, price and bottom CTA above the platforms' bar. Off or absent:
+    /// the layout of before.
+    #[serde(default)]
+    safe_area: Option<bool>,
     /// The profile's cloud voice (Vibi.pro, ElevenLabs) for the narration (Issue #1147) and its key plan; absent: VieNeu
     /// (`voice_id`) as before. `voice_id` stays the voice read when no key can read the cloud one.
     #[serde(default)]
@@ -343,6 +351,9 @@ pub struct SubtitleOptions {
     font_scale: Option<f64>,
     #[serde(default)]
     emphasize_keywords: Option<bool>,
+    /// "Nền tối mờ sau chữ" (#1168): a translucent black box behind each animated chunk; the classic captions ignore it.
+    #[serde(default)]
+    backdrop: Option<bool>,
 }
 
 /// "Tự giảm nhạc khi có giọng đọc" and "Tiếng gốc của clip" (0–30 %, one level per photo or clip of `visuals`).
@@ -437,11 +448,26 @@ fn subtitle_options(choice: Option<SubtitleOptions>) -> Result<Option<Value>, St
     }
     let scale = (scale * 100.0).round() / 100.0;
     let keywords = choice.emphasize_keywords.unwrap_or(true);
+    let backdrop = choice.backdrop.unwrap_or(false) && style != "classic";
     if style == "classic" && text == "#FFFFFF" && highlight == "#FFD400" && position == "auto" && scale == 1.0 && keywords {
         return Ok(None);
     }
-    Ok(Some(json!({"style": style, "text_color": text, "highlight_color": highlight, "position": position, "font_scale": scale,
-                   "emphasize_keywords": keywords})))
+    let mut spec = json!({"style": style, "text_color": text, "highlight_color": highlight, "position": position, "font_scale": scale,
+                          "emphasize_keywords": keywords});
+    if backdrop {
+        // only when on: a spec without it is the one of before #1168
+        spec["backdrop"] = json!(true);
+    }
+    Ok(Some(spec))
+}
+
+/// The spec's `price_display` (#1168), or None for "always" (the price all along, as before).
+fn price_display(choice: Option<String>) -> Result<Option<Value>, String> {
+    match choice.as_deref() {
+        None | Some("always") => Ok(None),
+        Some(value) if crate::product_project::PRICE_DISPLAYS.contains(&value) => Ok(Some(json!(value))),
+        Some(_) => Err(fail("Cách hiện giá không hợp lệ")),
+    }
 }
 
 /// The page's "Làm sạch hình" choice: the mode, the profile's cover style (Che) and the photos to cover too.
@@ -561,6 +587,9 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
     let look = look_options(request.look, &template)?;
     let cta = cta_options(request.cta)?;
     let subtitles = subtitle_options(request.subtitles)?;
+    let price_shown = price_display(request.price_display)?;
+    // Toàn màn hình's alone: the other templates keep their places
+    let safe = (request.safe_area == Some(true) && template == "toan-man-hinh").then(|| json!(true));
     // "Chỉ chữ" uses no photos or clips.
     let visuals = if template == TEXT_ONLY { Vec::new() } else { request.visuals };
     if (template != TEXT_ONLY && visuals.is_empty()) || visuals.len() > 30 || request.variants.is_empty() || request.variants.len() > 5 {
@@ -626,7 +655,8 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
         spec["clean_footage"] = clean;
     }
     // Each #1113 option off sends nothing new either, nor the classic captions (#1141).
-    for (key, value) in [("audio", audio), ("look", look), ("cta", cta), ("subtitles", subtitles)] {
+    for (key, value) in [("audio", audio), ("look", look), ("cta", cta), ("subtitles", subtitles), ("price_display", price_shown),
+                         ("safe_area", safe)] {
         if let Some(value) = value {
             spec[key] = value;
         }
@@ -1116,6 +1146,24 @@ pub(crate) mod tests {
             assert_eq!(subtitle_options(options(bad.clone())).unwrap_err(), fail("Tùy chọn phụ đề không hợp lệ"), "{bad}");
         }
         assert!(serde_json::from_value::<SubtitleOptions>(json!({"font_scale": 1.2})).is_err(), "camelCase only");
+    }
+
+    #[test]
+    fn price_display_and_the_caption_backdrop_send_nothing_at_their_old_default() {
+        // #1168: "always" and the backdrop off (or on a classic caption) leave the spec as before
+        assert_eq!(price_display(None).unwrap(), None);
+        assert_eq!(price_display(Some("always".to_owned())).unwrap(), None);
+        assert_eq!(price_display(Some("ending".to_owned())).unwrap(), Some(json!("ending")));
+        assert_eq!(price_display(Some("hidden".to_owned())).unwrap(), Some(json!("hidden")));
+        assert_eq!(price_display(Some("end".to_owned())).unwrap_err(), fail("Cách hiện giá không hợp lệ"));
+        let options = |value: Value| Some(serde_json::from_value::<SubtitleOptions>(value).unwrap());
+        assert_eq!(subtitle_options(options(json!({"backdrop": true}))).unwrap(), None, "the classic captions draw no backdrop");
+        assert_eq!(subtitle_options(options(json!({"style": "word_box", "backdrop": true}))).unwrap().unwrap()["backdrop"], json!(true));
+        assert!(subtitle_options(options(json!({"style": "word_box", "backdrop": false}))).unwrap().unwrap().get("backdrop").is_none());
+        let request: ProductRequest = serde_json::from_value(json!({"name": "x", "price": "1", "voiceId": "v", "variants": ["a"],
+            "visuals": [], "music": null, "musicVolume": 0.1, "cpuOnly": false, "outputRoot": null, "priceDisplay": "ending",
+            "safeArea": true})).unwrap();
+        assert_eq!((request.price_display.as_deref(), request.safe_area), (Some("ending"), Some(true)));
     }
 
     #[test]

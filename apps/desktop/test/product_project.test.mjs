@@ -29,6 +29,7 @@ const page = {
   voiceId: "vi-a", speed: 1.1, template: "toan-man-hinh", background: null, focus: { x: 0.5, y: 0.5 }, music: "D:\\m.mp3", volumePercent: 20,
   mastering: "balanced", cleanMode: "crop",
   ducking: true, clipSound: 10, panelColor: "#14213D", accentColor: "#FF6600", cta: { enabled: true, text: "Link mua ở bình luận", position: "end" },
+  priceDisplay: "ending", safeArea: true,
 };
 const stored = {
   revision: 3, id: "sku-0a1b2c3d4e5f", affiliate_link: "https://s.shopee.vn/old", reference_images: [{ file: "reference/a.jpg" }],
@@ -50,7 +51,7 @@ assert.deepEqual(project.footage_items, [
 assert.equal(project.clean_footage_mode, "crop");
 // #1113: the sound, Bản tin's colours and the CTA label, in product.json's names (ADR-0065)
 assert.deepEqual(project.audio_options, { auto_ducking: true, clip_sfx_volume: 0.1 });
-assert.deepEqual(project.look_options, { panel_color: "#14213D", accent_color: "#FF6600" });
+assert.deepEqual(project.look_options, { panel_color: "#14213D", accent_color: "#FF6600", price_display: "ending", safe_area: true });
 assert.deepEqual(project.cta_options, { enabled: true, text: "Link mua ở bình luận", position: "end" });
 assert.equal(project.music_volume, 0.2);
 const back = projectToPage({ ...project, features: ["Dung tích 5L", "Dễ rửa"], speed: 1.13 });
@@ -58,6 +59,12 @@ assert.equal(back.features, "Dung tích 5L\nDễ rửa");
 assert.equal(back.speed, 1.1, "the nearest speed the page offers");
 assert.deepEqual(back.media, [{ path: "C:\\a\\clip.mp4", video: true, clean: false, sfx: 0.2 }, { path: "C:\\a\\new.jpg", video: false, clean: true, sfx: null }]);
 assert.equal(back.cleanMode, "crop");
+// #1168: "Hiển thị giá" and the safe area come back; a project from before has the price all along and no safe area
+assert.deepEqual([back.priceDisplay, back.safeArea], ["ending", true]);
+assert.deepEqual([projectToPage({}).priceDisplay, projectToPage({}).safeArea], ["always", false]);
+assert.deepEqual([projectToPage({ look_options: { price_display: "soon", safe_area: "yes" } }).priceDisplay,
+  projectToPage({ look_options: { price_display: "soon", safe_area: "yes" } }).safeArea], ["always", false]);
+assert.equal(projectToPage({}).subtitles.backdrop, false, "an old project's captions have no backdrop");
 assert.deepEqual([back.ducking, back.clipSound, back.panelColor, back.accentColor, back.cta],
   [true, 10, "#14213D", "#FF6600", { enabled: true, text: "Link mua ở bình luận", position: "end" }]);
 const plain = projectToPage({ audio_options: { clip_sfx_volume: 0.9 }, look_options: { panel_color: "green" }, cta_options: { position: "top" },

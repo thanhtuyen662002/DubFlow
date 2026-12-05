@@ -3,7 +3,9 @@
  * 1080×1920 coordinates (the page scales it down), with the first photo or
  * clip, the background, the name, price, highlight cards and a caption.
  */
-import { anchorStyle, ASS_EM, cardTexts, cardTimes, inkStyle, LAYOUT, type TextPlace } from "./layout.ts";
+import {
+  anchorStyle, ASS_EM, cardTexts, cardTimes, inkStyle, LAYOUT, priceStart, safeStack, type PriceDisplay, type SafeStack, type TextPlace,
+} from "./layout.ts";
 import type { Focus, Template } from "./model.ts";
 import { banTinPlaces, ctaPlace, ctaShown, ctaText, type CtaPosition, type Look } from "./sound_look.ts";
 import {
@@ -31,6 +33,12 @@ export type PreviewState = {
   /** "Hiệu ứng phụ đề" (#1141) and the script it plays (with its `**marks**`); absent, the plain caption above. */
   subtitles?: SubtitleOptions | null;
   script?: string;
+  /** "Hiển thị giá" (#1168); absent, from the start as before. */
+  priceDisplay?: PriceDisplay;
+  /** Toàn màn hình's "Vùng an toàn 9:16" (#1168); absent, the places of before. */
+  safeArea?: boolean;
+  /** Shade what TikTok, Reels and Shorts cover (#1168). */
+  guide?: boolean;
 };
 
 export type PreviewLayers = { base: string; card: string; caption: string };
@@ -109,11 +117,17 @@ function kineticHtml(frame: KineticFrame): string {
     const radians = (angle * Math.PI) / 180;
     shadows.push(`${(Math.cos(radians) * frame.outline).toFixed(1)}px ${(Math.sin(radians) * frame.outline).toFixed(1)}px 0 ${frame.outlineColour}`);
   }
-  shadows.push(`${frame.shadow}px ${frame.shadow}px 0 ${rgba("#000000", Number((1 - SUBTITLES.shadowAlpha / 255).toFixed(3)))}`);
+  shadows.push(`${frame.shadow}px ${frame.shadow}px 0 ${rgba("#000000", frame.shadowOpacity)}`);
   const ink = `text-shadow: ${shadows.join(", ")}`;
+  const backdrop = frame.backdrop
+    ? `<div class="pv-kbackdrop" style="left: ${frame.backdrop.left}px; top: ${frame.backdrop.top}px; width: ${frame.backdrop.width}px; `
+      + `height: ${frame.backdrop.height}px; border-radius: ${frame.backdrop.radius}px; background: ${rgba("#000000", frame.backdrop.opacity)}"></div>`
+    : "";
   if (frame.style === "pop_chunk" || frame.style === "slide_fade") {
     const words = frame.words.map((word) => `<span style="color: ${word.colour}">${escapeHtml(plain(word.text))}</span>`).join(" ");
-    return `<div class="pv-kline pv-k-${frame.style}" data-key="${frame.key}" style="top: ${frame.y}px; ${font}; ${ink}">${words}</div>`;
+    // the line is centred on the frame, or on the safe area's column (#1168)
+    const left = frame.centre === LAYOUT.width / 2 ? "" : `left: ${frame.centre - LAYOUT.width / 2 + 100}px; `;
+    return `${backdrop}<div class="pv-kline pv-k-${frame.style}" data-key="${frame.key}" style="${left}top: ${frame.y}px; ${font}; ${ink}">${words}</div>`;
   }
   const box = frame.box
     ? `<div class="pv-kbox" style="left: ${frame.box.left.toFixed(1)}px; top: ${frame.box.top.toFixed(1)}px; width: ${frame.box.width}px; `
@@ -125,11 +139,11 @@ function kineticHtml(frame: KineticFrame): string {
     return `<span class="pv-kw${word.on ? " on" : ""}" style="left: ${word.x.toFixed(1)}px; top: ${frame.y}px; color: ${word.colour}; ${font}; `
       + `${flat ? "text-shadow: none" : ink}; --pop: ${frame.pop}">${escapeHtml(plain(word.text))}</span>`;
   }).join("");
-  return `<div class="pv-kinetic pv-k-${frame.style}" data-key="${frame.key}">${box}${words}</div>`;
+  return `<div class="pv-kinetic pv-k-${frame.style}" data-key="${frame.key}">${backdrop}${box}${words}</div>`;
 }
 
 /** The caption layer: the plain caption of before, or the chosen subtitle style playing the script. */
-function captionLayer(state: PreviewState, place: TextPlace): string {
+function captionLayer(state: PreviewState, place: TextPlace, safe: SafeStack | null): string {
   const options = state.subtitles ?? null;
   const script = state.script ?? "";
   if (!options || (isDefaultSubtitles(options) && !hasMarks(script))) return text(place, state.caption, "pv-caption");
@@ -140,40 +154,67 @@ function captionLayer(state: PreviewState, place: TextPlace): string {
     const words = script.trim() ? classicWordsAt(script, state.timeMs, state.totalMs) : null;
     return words ? richText(chosen, words, options.highlight_color) : text(chosen, state.caption, "pv-caption");
   }
-  const frame = kineticFrame(script.trim() ? script : state.caption, options, state.template, state.timeMs, state.totalMs);
+  const band = safe ? { kineticBottom: safe.kineticBottom, x: LAYOUT.safe.x } : null;
+  const frame = kineticFrame(script.trim() ? script : state.caption, options, state.template, state.timeMs, state.totalMs, band);
   return frame ? kineticHtml(frame) : "";
 }
 
 /** The CTA label over everything, like the render's layer 4, while it shows. */
-function ctaLayer(state: PreviewState): string {
+function ctaLayer(state: PreviewState, safe: SafeStack | null): string {
   const cta = state.cta;
   if (!cta || !ctaText(cta.text) || !ctaShown(cta.position, state.timeMs, state.totalMs)) return "";
   const look = state.template === "ban-tin" ? state.look ?? null : null;
-  return text(ctaPlace(cta.position, state.template, look), ctaText(cta.text), `pv-cta pv-cta-${cta.position}`);
+  return text(ctaPlace(cta.position, state.template, look, safe), ctaText(cta.text), `pv-cta pv-cta-${cta.position}`);
+}
+
+/** The price over the video's end (#1168 "ending"), fading in like the render's `\fad`. */
+function timedPrice(state: PreviewState, place: TextPlace): string {
+  const start = priceStart(state.priceDisplay ?? "always", state.totalMs);
+  if (start === null || state.timeMs < start) return "";
+  return text(place, state.price, "pv-price-end").replace('style="', `style="--fade: ${LAYOUT.price.fadeMs}ms; `);
+}
+
+/** The parts of the frame TikTok, Reels and Shorts cover with their own buttons and text (#1168). */
+function guideLayer(): string {
+  return LAYOUT.safe.covered.map((box) => `<div class="pv-covered" style="left: ${box.x}px; top: ${box.y}px; width: ${box.width}px; height: ${box.height}px">`
+    + `<span>${escapeHtml((box as { label?: string }).label ?? "")}</span></div>`).join("");
 }
 
 /** The preview as three layers, so a new card or caption does not redraw (and re-animate) the rest. */
 export function previewLayers(state: PreviewState): PreviewLayers {
   const parts: string[] = [];
   let caption: TextPlace;
+  let price: TextPlace;
+  const display = state.priceDisplay ?? "always";
+  const hasCtaBottom = !!state.cta && !!ctaText(state.cta.text) && state.cta.position === "bottom";
+  const safe = state.template === "toan-man-hinh" && state.safeArea ? safeStack(display !== "hidden" && !!plain(state.price), hasCtaBottom) : null;
   if (state.template === "ban-tin") {
     const layout = LAYOUT.templates["ban-tin"];
     const look = state.look ?? null;
     const places = banTinPlaces(look, Boolean(state.background));
     parts.push(`<div class="pv-fill" style="background: ${look?.panel ?? layout.panel}"></div>`, backgroundLayer(state), mediaLayer(state, layout.media),
       `<div class="pv-fill" style="top: ${layout.strip.y}px; height: ${layout.strip.height}px; background: ${look?.accent ?? layout.strip.colour}"></div>`,
-      text(places.title, state.name), text(layout.price, state.price));
+      text(places.title, state.name));
     caption = places.caption;
+    price = layout.price;
   } else if (state.template === "toan-man-hinh") {
     const layout = LAYOUT.templates["toan-man-hinh"];
-    parts.push(mediaLayer(state, layout.media), text(layout.title, state.name), text(layout.price, state.price));
-    caption = layout.caption;
+    parts.push(mediaLayer(state, layout.media), text(layout.title, state.name));
+    caption = safe ? safe.caption : layout.caption;
+    price = safe?.price ?? layout.price;
   } else {
     const layout = LAYOUT.templates["chi-chu"];
     parts.push(`<div class="pv-fill" style="background: linear-gradient(180deg, ${layout.gradient[0]}, ${layout.gradient[1]})"></div>`);
     if (state.background) parts.push(backgroundLayer(state), `<div class="pv-fill pv-scrim" style="background: rgba(0, 0, 0, ${layout.scrim})"></div>`);
-    parts.push(text(layout.title, cardTexts(state.name, state.features).title), text(layout.price, state.price));
+    parts.push(text(layout.title, cardTexts(state.name, state.features).title));
     caption = layout.caption;
+    price = layout.price;
   }
-  return { base: parts.join(""), card: cardLayer(state), caption: captionLayer(state, caption) + ctaLayer(state) };
+  // a price from the start stays in the base layer as before; one over the end comes and goes with the time
+  if (display === "always") parts.push(text(price, state.price));
+  const timed = display === "always" ? "" : timedPrice(state, price);
+  return {
+    base: parts.join(""), card: cardLayer(state),
+    caption: timed + captionLayer(state, caption, safe) + ctaLayer(state, safe) + (state.guide ? guideLayer() : ""),
+  };
 }

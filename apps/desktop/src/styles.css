@@ -2902,3 +2902,12 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 :where(.settings-pane) :where(input:not([type]), input[type="text"], input[type="search"], input[type="number"], input[type="url"], input[type="password"], select, textarea) { min-width: 0; height: 34px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--canvas); color: var(--text); font-size: 13px; }
 :where(.settings-pane) :where(textarea) { height: auto; padding: 7px 10px; line-height: 1.5; }
 :where(.settings-pane) :where(input, textarea)::placeholder { color: var(--text-3); }
+/* #1168: the price over the video's end fades in like the render's \fad; the backdrop behind a dynamic chunk; the
+   parts of the frame TikTok, Reels and Shorts cover (the preview's "Vùng che TikTok/Reels/Shorts" guide). */
+.pv-price-end { animation: pv-fade var(--fade, 150ms) linear both; }
+@keyframes pv-fade { from { opacity: 0; } }
+.pv-kbackdrop { position: absolute; pointer-events: none; }
+.pv-covered { position: absolute; display: grid; place-items: center; pointer-events: none; background: repeating-linear-gradient(135deg, rgba(255, 64, 64, .34) 0 18px, rgba(255, 64, 64, .16) 18px 36px); box-shadow: inset 0 0 0 3px rgba(255, 80, 80, .85); }
+.pv-covered span { padding: 6px 14px; border-radius: 10px; background: rgba(0, 0, 0, .6); color: #fff; font: 600 30px/1.25 system-ui, sans-serif; text-align: center; }
+@media (prefers-reduced-motion: reduce) { .pv-price-end { animation: none; } }
+.product-guide { justify-self: start; font-size: 12px; }

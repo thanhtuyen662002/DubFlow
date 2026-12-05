@@ -76,7 +76,9 @@ class GraphTests(unittest.TestCase):
                     self.assertEqual(argv[at - 5:at], ["-stream_loop", "-1", "-t", "12.340", "-i"],
                                      "the looped music ends on its own, at the video's length")
                 if ducking and music is not None:
-                    self.assertIn("asplit=2[voice][voiced];[voiced]apad[key]", graph, "the key never ends before the music")
+                    keys = ("asplit=3[voice][voiced][sfxvoiced];[voiced]apad[key];[sfxvoiced]apad[sfxkey]" if heard
+                            else "asplit=2[voice][voiced];[voiced]apad[key]")
+                    self.assertIn(keys, graph, "the keys never end before the music or the clips")
                     self.assertIn("[music][key]sidechaincompress", graph)
 
 

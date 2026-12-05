@@ -60,6 +60,8 @@ const CTA_POSITIONS: [&str; 2] = ["bottom", "end"];
 pub(crate) const SUBTITLE_STYLES: [&str; 5] = ["classic", "karaoke_pop", "word_box", "pop_chunk", "slide_fade"];
 pub(crate) const SUBTITLE_POSITIONS: [&str; 4] = ["auto", "lower", "center", "upper"];
 pub(crate) const SUBTITLE_SCALE: (f64, f64) = (0.85, 1.3);
+/// When the red price box shows (#1168): all along, the video's last seconds, or never.
+pub(crate) const PRICE_DISPLAYS: [&str; 3] = ["always", "ending", "hidden"];
 const IMAGE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "bmp"];
 const CLIP_EXTENSIONS: [&str; 6] = ["mp4", "mov", "mkv", "webm", "avi", "m4v"];
 const MUSIC_EXTENSIONS: [&str; 6] = ["mp3", "m4a", "aac", "wav", "ogg", "flac"];
@@ -146,6 +148,8 @@ pub(crate) fn subtitle_options(value: &Value) -> Value {
         "position": choice(&value["position"], &SUBTITLE_POSITIONS, "auto"),
         "font_scale": scale,
         "emphasize_keywords": value["emphasize_keywords"].as_bool().unwrap_or(true),
+        // absent in a project from before #1168: off, as it rendered then
+        "backdrop": value["backdrop"].as_bool().unwrap_or(false),
     })
 }
 
@@ -264,7 +268,10 @@ pub(crate) fn normalize(value: &Value) -> Result<Value, String> {
         "clean_footage_mode": choice(&value["clean_footage_mode"], &CLEAN_MODES, "off"),
         "audio_options": {"auto_ducking": audio["auto_ducking"].as_bool().unwrap_or(false),
                           "clip_sfx_volume": number(&audio["clip_sfx_volume"], 0.0, 0.3, 0.0)},
-        "look_options": {"panel_color": colour(&look["panel_color"], "#0E7A3B"), "accent_color": colour(&look["accent_color"], "#FFD400")},
+        // price_display and safe_area (#1168): absent in a project from before, which keeps its render (always, off)
+        "look_options": {"panel_color": colour(&look["panel_color"], "#0E7A3B"), "accent_color": colour(&look["accent_color"], "#FFD400"),
+                         "price_display": choice(&look["price_display"], &PRICE_DISPLAYS, "always"),
+                         "safe_area": look["safe_area"].as_bool().unwrap_or(false)},
         "cta_options": {"enabled": cta["enabled"].as_bool().unwrap_or(false), "text": clean_text(&cta["text"], 80, false),
                         "position": choice(&cta["position"], &CTA_POSITIONS, "bottom")},
         "subtitle_options": subtitle_options(&value["subtitle_options"]),
@@ -606,6 +613,11 @@ mod tests {
         }
         // a project from before #1141 reads with the classic captions
         assert_eq!(normalize(&json!({"name": "Nồi"})).unwrap()["subtitle_options"]["style"], "classic");
+        // and one from before #1168 with the price all along, no safe area and no backdrop, as it rendered then
+        let old = normalize(&json!({"name": "Nồi", "look_options": {"panel_color": "#0E7A3B"}})).unwrap();
+        assert_eq!(old["look_options"]["price_display"], "always");
+        assert_eq!(old["look_options"]["safe_area"], false);
+        assert_eq!(old["subtitle_options"]["backdrop"], false);
     }
 
     #[test]
