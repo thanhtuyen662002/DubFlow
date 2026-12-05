@@ -231,6 +231,18 @@ class SegmentedDownloadTests(unittest.TestCase):
         self.assertProgress(observed, len(self.payload))
         self.assertEqual(segment_threads(), [])
 
+    def test_no_range_request_spans_more_than_the_bound(self):
+        # #1166: some CDNs refuse long spans, so a segment is asked for in parts.
+        server = RangeServer(self.payload)
+        with serve(server) as url:
+            result = materializer(range_request_bytes=96 * KIB).download(candidate(url), self.destination)
+        self.assertEqual(self.destination.read_bytes(), self.payload)
+        self.assertEqual(result.sha256, hashlib.sha256(self.payload).hexdigest())
+        spans = [re.fullmatch(r"bytes=(\d+)-(\d+)", value) for value, _ in server.requests[1:]]
+        self.assertTrue(all(span is not None for span in spans))
+        self.assertTrue(all(int(span.group(2)) - int(span.group(1)) + 1 <= 96 * KIB for span in spans))
+        self.assertEqual(sum(int(span.group(2)) - int(span.group(1)) + 1 for span in spans), len(self.payload))
+
     def test_dropped_connection_retries_from_the_segment_offset(self):
         server = RangeServer(self.payload)
         second = bounds(len(self.payload), 4)[1]
