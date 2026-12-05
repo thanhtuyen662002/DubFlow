@@ -4,6 +4,7 @@
  * key: the chosen voice and every parameter, kept in WebView storage (not a
  * secret; the keys live in Windows Credential Manager on the host).
  */
+import { latinLanguage } from "../docu/language.ts";
 
 export type VibiProvider = "elevenlabs" | "minimax";
 /** Where the speech comes from: Vibi.pro, or ElevenLabs itself (its own key, "khóa riêng"). */
@@ -194,8 +195,11 @@ export function withMegaProjects(settings: VibiSettings): VibiSettings {
 /** What the engine receives for one use: the language set by where the voice speaks. A Vibi voice is sent as it always was,
  * with its ElevenLabs owner when known (a job may read it with an ElevenLabs key, Issue #1146). */
 export function settingsFor(settings: VibiSettings, use: VibiUseName): Record<string, unknown> {
-  // Only documentary narration is English; every other use reads Vietnamese.
-  const language = use !== "documentary" ? (settings.provider === "elevenlabs" ? "vi" : "Vietnamese") : (settings.provider === "elevenlabs" ? "en" : "English");
+  const elevenlabs = settings.provider === "elevenlabs";
+  // Every use but documentary narration reads Vietnamese. Narration reads the voice's own language_code when it names a
+  // Latin-script language (de, German…, #1175), else English, as before.
+  const own = use === "documentary" ? latinLanguage(settings.language_code) : null;
+  const language = use !== "documentary" ? (elevenlabs ? "vi" : "Vietnamese") : own ? (elevenlabs ? own.code : own.english) : (elevenlabs ? "en" : "English");
   const { preview_url: _preview, service, owner_id: owner, ...rest } = settings;
   return { ...rest, ...(service === "elevenlabs" ? { service } : {}), ...(owner && settings.provider === "elevenlabs" ? { owner_id: owner } : {}),
     language_code: language };

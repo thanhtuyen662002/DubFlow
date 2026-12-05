@@ -38,7 +38,7 @@ def _narrate(args: argparse.Namespace) -> dict[str, object]:
 def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict) -> dict[str, object]:
     """The narration in a Vibi.pro voice (#632), or an ElevenLabs voice with the user's ElevenLabs key: settings in a JSON
     file (with the key ``plan``, Issue #1146), the keys in DUBFLOW_VIBI_KEY and DUBFLOW_ELEVENLABS_KEY. The saved key that
-    covers the whole script reads it."""
+    covers the whole script reads it. The script must be in the voice's language (#1175)."""
     from engine.dubflow.tts import vibi, voice_plan
 
     keys = vibi.take_keys()
@@ -52,12 +52,13 @@ def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict) -
         raise DocuError(f"Không đọc được cài đặt giọng Vibi.pro ({type(error).__name__}: {str(error)[:120]})") from error
     except vibi.VibiError as error:
         raise DocuError(error.message) from error
+    language = script.narration_language(settings.language_code, settings.model_id)
     cancel = run_dir / ".dubflow-work" / "narration" / "cancel"
     cache_root = args.model_root / "vibi-cache"
 
     def speaker(report):
         try:
-            texts = [piece.text for piece in narration.plan(script_value)]
+            texts = [piece.text for piece in narration.plan(script_value, language)]
             planned = voice_plan.plan(settings, keys, texts, cache=vibi.AudioCache(cache_root), **options, on_switch=report)
             report(" ".join(planned.notes))
             print(json.dumps({"voice_plan": planned.summary()}, ensure_ascii=True), file=sys.stderr)
@@ -82,7 +83,7 @@ def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict) -
         def close(self):
             self.inner.close()
     return narration.run(run_dir, script_value, speaker=lambda report: _Speaker(speaker(report)), voice_id=settings.label(),
-                         speed=settings.speed, ffmpeg=args.ffmpeg, producer="vibi:" + settings.identity())
+                         speed=settings.speed, ffmpeg=args.ffmpeg, producer="vibi:" + settings.identity(), language=language)
 
 
 def _plan(args: argparse.Namespace) -> dict[str, object]:

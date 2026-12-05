@@ -26,7 +26,7 @@ import wave
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
 from .project import DocuError, work_dir, write_json
-from .script import CHAPTERS, is_english, script_sha256
+from .script import CHAPTERS, ENGLISH, NarrationLanguage, fits_language, script_sha256
 
 SENTENCE_PAUSE = 0.22
 # After a sentence ending in "?" or "!": a beat longer, so it lands.
@@ -125,7 +125,8 @@ def fade_tail(frames: bytes, rate: int, seconds: float = TAIL_FADE) -> bytes:
     return samples.tobytes()
 
 
-def plan(script: dict[str, Any]) -> list[Piece]:
+def plan(script: dict[str, Any], language: NarrationLanguage = ENGLISH) -> list[Piece]:
+    """The synthesis requests, refused when a scene is not written in the voice's language (#1175)."""
     pieces: list[Piece] = []
     chapters = [chapter for chapter in script.get("chapters", []) if chapter.get("chapter_type") in CHAPTERS]
     for chapter_index, chapter in enumerate(chapters):
@@ -149,9 +150,10 @@ def plan(script: dict[str, Any]) -> list[Piece]:
     if not pieces:
         raise DocuError("Kịch bản chưa có lời đọc")
     foreign = [scene["scene_id"] for chapter in chapters for scene in chapter.get("scenes", [])
-               if str(scene.get("narration_text", "")).strip() and not is_english(scene["narration_text"])]
+               if str(scene.get("narration_text", "")).strip() and not fits_language(scene["narration_text"], language)]
     if foreign:
-        raise DocuError(f"Các cảnh {', '.join(foreign[:6])}{'…' if len(foreign) > 6 else ''} chưa viết bằng tiếng Anh; hãy sửa rồi tạo lời đọc")
+        raise DocuError(f"Các cảnh {', '.join(foreign[:6])}{'…' if len(foreign) > 6 else ''} chưa viết bằng {language.name}; "
+                        "hãy sửa rồi tạo lời đọc")
     return pieces
 
 
@@ -224,15 +226,17 @@ def _loudness(ffmpeg: Path, source: Path, work: Path, cancelled: Callable[[], bo
 
 
 def run(run_dir: Path, script: dict[str, Any], *, speaker: Callable[[Callable[[str], None]], Speaker], voice_id: str, speed: float,
-        ffmpeg: Path, producer: str = "", now: Callable[[], float] = time.monotonic) -> dict[str, Any]:
-    """Speak the script into ``narration.wav``, ``master_audio_timeline.json`` and ``captions_en.srt``."""
+        ffmpeg: Path, producer: str = "", now: Callable[[], float] = time.monotonic,
+        language: NarrationLanguage = ENGLISH) -> dict[str, Any]:
+    """Speak the script into ``narration.wav``, ``master_audio_timeline.json`` and ``captions_en.srt``; ``language`` is
+    the voice's (``script.narration_language``), English for Kokoro."""
     work = work_dir(run_dir) / "narration"
     cache = work / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     cancel = work / "cancel"
     cancel.unlink(missing_ok=True)
     try:
-        pieces = plan(script)
+        pieces = plan(script, language)
     except DocuError as error:
         return _Status(work / "status.json", 0, state="FAILED", message=error.message).value
     status = _Status(work / "status.json", len(pieces))

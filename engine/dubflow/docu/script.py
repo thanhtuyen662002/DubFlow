@@ -6,6 +6,7 @@ benchmark table do not explain marks its scene ``needs_review`` for the user.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -228,11 +229,75 @@ def check(draft: Any, spec: Spec, contexts: dict[str, dict[str, Any]]) -> dict[s
     return result
 
 
+@dataclass(frozen=True)
+class NarrationLanguage:
+    """What a documentary narration is written in (#1175): English, one Latin-script language, or (code "") whichever
+    Latin-script language the text is in, for a voice that reads the text's own language."""
+
+    code: str
+    # In Vietnamese, for messages.
+    name: str
+
+
+ENGLISH = NarrationLanguage("en", "tiếng Anh")
+ANY_LATIN = NarrationLanguage("", "tiếng Anh hoặc một tiếng viết bằng chữ Latinh (Đức, Pháp…)")
+# The Latin-script languages a voice's language_code may name: (ISO 639-1 code as ElevenLabs takes it, English name as
+# MiniMax takes it, Vietnamese name). The page has the same list (apps/desktop/src/features/docu/language.ts).
+LATIN_LANGUAGES = (
+    ("en", "English", "tiếng Anh"), ("de", "German", "tiếng Đức"), ("fr", "French", "tiếng Pháp"),
+    ("es", "Spanish", "tiếng Tây Ban Nha"), ("it", "Italian", "tiếng Ý"), ("pt", "Portuguese", "tiếng Bồ Đào Nha"),
+    ("nl", "Dutch", "tiếng Hà Lan"), ("pl", "Polish", "tiếng Ba Lan"), ("cs", "Czech", "tiếng Séc"),
+    ("sk", "Slovak", "tiếng Slovakia"), ("ro", "Romanian", "tiếng Romania"), ("hu", "Hungarian", "tiếng Hungary"),
+    ("hr", "Croatian", "tiếng Croatia"), ("sv", "Swedish", "tiếng Thụy Điển"), ("da", "Danish", "tiếng Đan Mạch"),
+    ("no", "Norwegian", "tiếng Na Uy"), ("fi", "Finnish", "tiếng Phần Lan"), ("tr", "Turkish", "tiếng Thổ Nhĩ Kỳ"),
+    ("id", "Indonesian", "tiếng Indonesia"), ("ms", "Malay", "tiếng Mã Lai"),
+)
+# ElevenLabs models that take no language_code (tts/elevenlabs.py NO_LANGUAGE_CODE, less the English-only one): they
+# read the text's own language.
+AUTO_LANGUAGE_MODELS = frozenset({"eleven_multilingual_v2", "eleven_multilingual_v1"})
+# Vietnamese tone letters outside Latin Extended Additional; no other Latin-script language uses them.
+_HORNED = frozenset("ƠơƯư")
+
+
+def latin_language(language_code: Any) -> NarrationLanguage | None:
+    """The Latin-script language a language_code names ("de", "de-DE", "German"), or None."""
+    wanted = " ".join(str(language_code or "").split()).casefold()
+    base = wanted.split("-")[0]
+    for code, english, name in LATIN_LANGUAGES:
+        if code in (wanted, base) or english.casefold() == wanted:
+            return NarrationLanguage(code, name)
+    return None
+
+
+def narration_language(language_code: Any = "en", model_id: Any = "") -> NarrationLanguage:
+    """The language a voice narrates in: its language_code when that names a Latin-script language other than English,
+    else the text's own for a model that takes no language code (ElevenLabs Multilingual), else English (Kokoro, and a
+    Vietnamese, Chinese or unknown code, as before)."""
+    named = latin_language(language_code)
+    if named is not None and named.code != ENGLISH.code:
+        return named
+    return ANY_LATIN if model_id in AUTO_LANGUAGE_MODELS else ENGLISH
+
+
+def _latin(char: str) -> bool:
+    """A letter of a Latin-script language: ASCII, Latin-1, Latin Extended-A/B (äöüß, éèàç, łšő…), but not a
+    Vietnamese tone letter (Latin Extended Additional, ơ, ư)."""
+    return char.isascii() or ("\u00c0" <= char <= "\u024f" and char not in _HORNED)
+
+
+def fits_language(text: str, language: NarrationLanguage = ENGLISH) -> bool:
+    """At least 95 % of the letters are the language's: plain a–z for English, any Latin letter for another Latin-script
+    language. Either way Vietnamese and Chinese fail (the page uses the same rule)."""
+    letters = [char for char in unicodedata.normalize("NFC", text) if char.isalpha()]
+    if not letters:
+        return True
+    own = sum(1 for char in letters if (char.isascii() if language.code == ENGLISH.code else _latin(char)))
+    return own / len(letters) >= 0.95
+
+
 def is_english(text: str) -> bool:
     """Mostly plain Latin letters: English, not Vietnamese or Chinese (the page uses the same rule)."""
-    letters = sum(1 for char in text if char.isalpha())
-    plain = sum(1 for char in text if "a" <= char.lower() <= "z" and char.isascii())
-    return letters == 0 or plain / letters >= 0.95
+    return fits_language(text, ENGLISH)
 
 
 def script_sha256(script: dict[str, Any]) -> str:
