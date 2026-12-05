@@ -12,11 +12,8 @@ Expected-Paths:
 - engine/dubflow/shorts/render.py
 - engine/dubflow/reframe/render.py
 - apps/desktop/src-tauri/src/gpu.rs
-- tests/compilation/test_render.py
-- tests/package/test_render.py
-- tests/product/test_render.py
-- tests/shorts/test_render.py
-- tests/reframe/test_render.py
+- tests/compilation/**
+- tests/production/** (only tests for compilation/package/product/shorts/reframe renderers; no unrelated suites)
 - apps/desktop/src-tauri/src/gpu.rs (editor export implementation; sole writer in this task)
 
 ## Bounded assignment — Coder 2 / Claude (sole active task)
@@ -51,7 +48,7 @@ Implement Issue #1079 only: move legacy product/compilation/package/shorts/refra
 - tests/reframe/test_render.py
 
 ## Forbidden
-All other source/tests/docs; media/encoders.py and shared encoder contracts (already owned/integrated by #1075); manifests/lockfiles; CI workflows/component registry/watchdog; desktop files other than gpu.rs; source adapters/downloader/egress; documentary/MCP; schema/migrations; release metadata/signing/publishing; media/model assets; credentials/customer data; unrelated refactors. If a required test file does not exist, stop and report the exact missing path rather than broadening the allowlist.
+All other source/tests/docs; media/encoders.py and shared encoder contracts (already owned/integrated by #1075); manifests/lockfiles; CI workflows/component registry/watchdog; desktop files other than gpu.rs; source adapters/downloader/egress; documentary/MCP; schema/migrations; release metadata/signing/publishing; media/model assets; credentials/customer data; unrelated refactors. Do not edit tests outside `tests/compilation/**` and the named renderer-specific tests under `tests/production/**`; if a suitable existing test module is elsewhere, report the exact path and request a serialized allowlist update before editing.
 
 ## Branch and claim
 Branch: agent/issue-1079-legacy-render-encoder-chain
