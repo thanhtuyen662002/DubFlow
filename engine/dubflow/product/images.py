@@ -13,8 +13,10 @@ checks each file again (format by its first bytes, size in pixels, at most 20 MB
 - Only JPEG, PNG, WebP or BMP by the first bytes; anything else (an HTML error page, AVIF, GIF, SVG) is refused.
 
 Intro videos (#1112). "Lấy từ khóa & video từ trang" on a 1688 / Taobao page lists the videos the page shows; the
-ones the user keeps come here with ``--kind video``: only https links on :data:`VIDEO_HOSTS` (``*.alicdn.com``,
-``cloud.video.taobao.com``), redirects kept on that list, at most :data:`MAX_VIDEO_BYTES` and :data:`VIDEO_TIMEOUT_S`
+ones the user keeps come here with ``--kind video``. A Shopee product page's own video and buyers' review videos
+(#1160) come the same way. Only https links on :data:`VIDEO_HOSTS` (``*.alicdn.com``, ``cloud.video.taobao.com``, and
+Shopee's ``*.vod.susercontent.com``, ``cvf.shopee.vn``, ``*.vod.shopee.com``); the host also checks each link against
+its page's own servers. Redirects are kept on that list, at most :data:`MAX_VIDEO_BYTES` and :data:`VIDEO_TIMEOUT_S`
 each, at most :data:`MAX_VIDEOS` per call, and only MP4/MOV (``ftyp``) or WebM (EBML) by the first bytes.
 
 Run as ``python -m engine.dubflow.product.images [--kind image|video] --out <staging folder> <url>...``: the files become
@@ -43,8 +45,9 @@ MAX_REDIRECTS = 3
 CHUNK = 256 * 1024
 #: The image formats the reference set accepts (``product_match.rs::image_info``); no AVIF: it is never asked for.
 ACCEPT = "image/webp,image/jpeg,image/png,image/bmp;q=0.9,*/*;q=0.1"
-#: 1688 / Taobao intro videos (a subset of MEDIA_HOSTS).
-VIDEO_HOSTS = ("*.alicdn.com", "cloud.video.taobao.com")
+#: 1688 / Taobao intro videos (``product_footage.rs::VIDEO_HOSTS``) and Shopee's product and review videos
+#: (``product_footage.rs::SHOPEE_VIDEO_HOSTS``).
+VIDEO_HOSTS = ("*.alicdn.com", "cloud.video.taobao.com", "*.vod.susercontent.com", "cvf.shopee.vn", "*.vod.shopee.com")
 MAX_VIDEOS = 5
 MAX_VIDEO_BYTES = 300 * 1024 * 1024
 VIDEO_TIMEOUT_S = 120.0
@@ -129,7 +132,7 @@ def fetch(url: str, target: Path, *, open_url: Open | None = None, timeout: floa
     too_big = f"{what} quá lớn (tối đa {limit // (1024 * 1024)} MB)"
     link = video_url(url) if video else media_url(url)
     if link is None:
-        raise ImageFetchError("Link video không thuộc alicdn.com / cloud.video.taobao.com (chỉ https)" if video
+        raise ImageFetchError("Link video không thuộc máy chủ video được phép (alicdn.com, cloud.video.taobao.com, Shopee; chỉ https)" if video
                               else "Link ảnh không thuộc máy chủ ảnh Shopee/TikTok/Alibaba được phép (chỉ https)")
     request = urllib.request.Request(link, headers={"Accept": VIDEO_ACCEPT if video else ACCEPT, "User-Agent": USER_AGENT}, method="GET")
     partial = target.with_name(target.name + ".partial")

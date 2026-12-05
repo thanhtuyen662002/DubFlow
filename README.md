@@ -98,8 +98,18 @@ Trang tự lưu sau mỗi thay đổi và mở lại dự án khi bạn mở app
   - DubFlow chỉ đọc phần đang hiện trên trang khi bạn bấm **Lưu sản phẩm vào dự án** hoặc **Lấy từ khóa & video từ trang**.
   - Không gọi API ẩn, không tự bấm, không chạy ngầm.
   - **Dán link Affiliate từ Clipboard** chỉ nhận link https của Shopee / TikTok Shop.
+  - Ô dán link trên cùng và nút **Mở trang** cạnh "Link sản phẩm" ở Bán hàng mở link trang Shopee, Shopee Affiliate,
+    TikTok Shop, 1688 hoặc Taobao. Link rút gọn affiliate (s.shopee.vn…) không mở ở đây: mở link của chính bạn bị tính
+    là một lượt bấm.
+  - **Mở trang Affiliate** đi từ trang shopee.vn của sản phẩm sang trang Chi tiết Hoa hồng của nó. **Mở trang Shopee**
+    đi ngược lại: tìm tên sản phẩm trên shopee.vn.
+  - Trên trang sản phẩm Shopee, **Lưu sản phẩm vào dự án** còn đọc video của shop và video người mua (sau khi bạn bấm
+    phát), ảnh người mua và đánh giá của người đã mua (không lấy tên). Cuộn tới phần Đánh giá trước khi bấm.
+    - Video chọn được tải vào `footage\` (nguồn `shopee`, chỉ từ máy chủ video của Shopee).
+    - Đánh giá chọn được thêm vào "Mô tả sản phẩm" dưới dòng "Đánh giá của người đã mua (Shopee):"; **Viết kịch bản**
+      dùng chúng làm tư liệu.
 - **Ảnh mẫu.** **Thêm ảnh mẫu…** nhận tối đa 10 ảnh mẫu. **Kiểm định khớp mẫu** dùng AI đọc ảnh bạn chọn để so từng ảnh/clip với ảnh mẫu.
-  - Clip lấy từ Khám phá (**Gắn vào SKU đang mở**), 1688, Taobao hay Hàng đợi phải khớp mẫu thì mới được dựng.
+  - Clip lấy từ Khám phá (**Gắn vào SKU đang mở**), 1688, Taobao, Shopee hay Hàng đợi phải khớp mẫu thì mới được dựng.
   - Nếu chưa khớp, bạn phải tự xác nhận: **Tôi đã tự kiểm tra khớp mẫu, vẫn dựng**.
 - **Tùy chọn khi dựng.** Mỗi tùy chọn mặc định tắt; khi tắt, video dựng y như trước:
   - **Làm sạch hình:** tự che chữ & logo, hoặc cắt khung sạch;

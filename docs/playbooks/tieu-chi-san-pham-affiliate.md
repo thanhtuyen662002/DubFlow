@@ -137,9 +137,16 @@ Với từng món trong Top:
 1. Kho ứng viên → "Mở trang" của món: DubFlow tải `product_url` vào khung đang mở (Trang 2, Chi tiết Hoa hồng, khi kho
    đã thấy trang đó; không thì trang sản phẩm) và mở dự án SKU của món. Xem điểm sao (≥ 4.8★), bấm "Lấy link" trên
    trang.
-2. Bấm "Xem sản phẩm" trên trang để sang Trang 3 (shopee.vn); liếc nhanh đánh giá 1–3★.
-3. Bấm "Lưu sản phẩm vào dự án" rồi "Dán link Affiliate từ Clipboard". Lưu từ shopee.vn không xóa hoa hồng, link
-   affiliate, tên shop hay SKU đã có. Chỉ ô người dùng tự xóa tay trong bảng duyệt mới bị xóa.
+   Có sẵn link ở Bán hàng: bấm "Mở trang" cạnh "Link sản phẩm" (hoặc dán link vào ô trên cùng của Nguồn sản phẩm).
+2. Sang Trang 3 (shopee.vn): bấm "Xem sản phẩm" trên trang, hoặc "Mở trang Shopee" (tìm tên sản phẩm, mở đúng món
+   của shop). Liếc nhanh đánh giá 1–3★.
+3. Trên shopee.vn: bấm phát video của sản phẩm, cuộn tới phần Đánh giá (lọc "Có Hình Ảnh / Video" nếu muốn), bấm phát
+   vài video của người mua. Rồi bấm "Lưu sản phẩm vào dự án" rồi "Dán link Affiliate từ Clipboard".
+   - Bảng duyệt có thêm video của shop / người mua (tải vào footage, nguồn `shopee`, phải khớp mẫu trước khi dựng),
+     ảnh người mua và đánh giá (không có tên người mua). Đánh giá được chọn vào "Mô tả sản phẩm"; "Viết kịch bản" dùng
+     làm tư liệu.
+   - Lưu từ shopee.vn không xóa hoa hồng, link affiliate, tên shop hay SKU đã có. Chỉ ô người dùng tự xóa tay trong
+     bảng duyệt mới bị xóa.
 4. Bấm "Kiểm định khớp mẫu" (so với ảnh mẫu đã chọn khi "Lưu sản phẩm vào dự án"). Clip từ ngoài phải `MATCH` hoặc
    `WARNING`, hoặc được người dùng tự xác nhận trong app, mới được dựng; `MISMATCH` bị bỏ chọn.
 5. Dựng video và gói đăng bài. Khi dựng qua `create_product_video` với `product_project`, gói đăng bài được ghi khi

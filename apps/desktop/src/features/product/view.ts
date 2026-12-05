@@ -34,7 +34,7 @@ import {
   audioRequest, clipSoundOptions, ctaRequest, ctaText, DEFAULT_ACCENT, DEFAULT_PANEL, isCtaPosition, lookNotes, lookOf, lookRequest,
   soundHint, type CtaChoice, type Look,
 } from "./sound_look.ts";
-import { hubValues, mergeSource, type HubFields, type PageFields, type PageKey } from "../affiliate/model.ts";
+import { hubValues, mergeReviews, mergeSource, otherShopeePage, savedReviews, type HubFields, type PageFields, type PageKey } from "../affiliate/model.ts";
 import { mountAffiliateHub } from "../affiliate/view.ts";
 import { mountPostPackage } from "./post_view.ts";
 import {
@@ -729,6 +729,8 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     state.textContent = `${name} đang viết kịch bản…`;
     try {
       const written = await writeScripts(provider, key, product, {
+        // #1160: buyers' reviews saved from a Shopee page ("Mô tả sản phẩm"), as material for the scripts.
+        reviews: savedReviews(source.value),
         count: Number($<HTMLSelectElement>("#product-count").value),
         seconds: Number($<HTMLSelectElement>("#product-seconds").value),
         speed: Number($<HTMLSelectElement>("#product-speed").value),
@@ -1294,7 +1296,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
         const names = stopped.slice(0, 3).map((match) => fileName(match.path)).join(", ") + (stopped.length > 3 ? ` và ${stopped.length - 3} mục khác` : "");
         matchConfirmed = await confirmDialog({
           title: "Có clip chưa được xác nhận khớp mẫu SKU",
-          message: `${stopped.length} ảnh/clip lấy từ Khám phá, 1688, Taobao hoặc Hàng đợi chưa khớp mẫu hoặc chưa được kiểm định: ${names}. `
+          message: `${stopped.length} ảnh/clip lấy từ Khám phá, 1688, Taobao, Shopee hoặc Hàng đợi chưa khớp mẫu hoặc chưa được kiểm định: ${names}. `
             + "Hãy bấm “Kiểm định khớp mẫu” hoặc bỏ chọn các clip này. Chỉ xác nhận khi bạn đã tự xem kỹ từng clip là đúng sản phẩm.",
           confirmLabel: CONFIRM_RENDER, cancelLabel: "Để tôi kiểm tra", initialFocus: "cancel",
         });
@@ -1453,6 +1455,18 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     $("#product-link-state").textContent = problems.length ? `${problems.join(" ")} Link chưa hợp lệ sẽ không được lưu.` : "";
     field("#product-url").setAttribute("aria-invalid", String(problems.some((text) => text.startsWith("Link sản phẩm"))));
     field("#product-affiliate").setAttribute("aria-invalid", String(problems.some((text) => text.startsWith("Link affiliate"))));
+    showUrlTools();
+  }
+
+  /** #1160: "Mở trang Shopee" / "Mở trang Affiliate" beside "Link sản phẩm", for its link and the product's name. */
+  function showUrlTools(): void {
+    const other = otherShopeePage(field("#product-url").value.trim(), field("#product-name").value);
+    const button = $<HTMLButtonElement>("#product-url-other");
+    button.hidden = !other;
+    if (other) {
+      button.textContent = other.label;
+      button.title = other.title;
+    }
   }
 
   function projectRoots(): string[] {
@@ -1749,6 +1763,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       if (next[key] !== now[key]) field(HUB_IDS[key]).value = next[key];
     }
     if (fields.description) source.value = mergeSource(source.value, fields.description);
+    if (fields.reviews?.length) source.value = mergeReviews(source.value, fields.reviews);
     if (fields.platform) platformSelect.value = fields.platform;
     checkLinks();
     updateReadButton();
@@ -1788,12 +1803,30 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     keywordsSaved: (reply) => took(reply),
     footageAdded: (reply, paths) => {
       if (tookFootage(reply, paths)) {
-        matchState("Đã thêm video giới thiệu từ 1688 / Taobao vào footage. Video lấy từ bên ngoài phải khớp mẫu trước khi tạo video: bấm “Kiểm định khớp mẫu”.");
+        matchState("Đã thêm video từ trang sản phẩm vào footage. Video lấy từ bên ngoài phải khớp mẫu trước khi tạo video: bấm “Kiểm định khớp mẫu”.");
       }
     },
     search: (text) => settings.search?.(text),
   });
   $("#product-hub-open").addEventListener("click", () => void hub.open());
+  // #1160: "Mở trang" opens "Link sản phẩm" in Nguồn sản phẩm (the dialog has no address bar of the page itself), and
+  // "Mở trang Shopee" / "Mở trang Affiliate" the product's other Shopee page.
+  $("#product-url-open").addEventListener("click", async () => {
+    const link = field("#product-url").value.trim();
+    if (!link) {
+      await hub.open();
+      return;
+    }
+    const problem = await hub.openLink(link);
+    if (problem) $("#product-link-state").textContent = problem;
+  });
+  $("#product-url-other").addEventListener("click", async () => {
+    const other = otherShopeePage(field("#product-url").value.trim(), field("#product-name").value);
+    if (!other) return;
+    const problem = await hub.openLink(other.url);
+    if (problem) $("#product-link-state").textContent = problem;
+  });
+  field("#product-name").addEventListener("input", showUrlTools);
   // "Tìm nguồn gốc bằng ảnh": 1688's own search by image, with the project's reference photos open beside it.
   $("#product-reference-search").addEventListener("click", async () => {
     await hub.open("1688");

@@ -26,10 +26,15 @@
 //!   [`SOURCE_SCRIPT`], a fixed read-only script, on an https 1688 / Taobao / Tmall page only: the Chinese titles shown
 //!   and the intro videos the page holds. [`parse_source`] keeps titles with Chinese text (at most 10, 100 characters)
 //!   and videos on `*.alicdn.com` / `cloud.video.taobao.com` only (at most 5).
+//! - **Opening a link** (#1160). The dialog's address box and Bán hàng's "Mở trang" open a page the user pasted
+//!   ([`hub_page`]): an https page of the Shopee, TikTok, 1688 or Taobao / Tmall allowlist, never a short affiliate link.
+//! - **Shopee videos and buyers' reviews** (#1160). The same reading also keeps the videos the product page holds on
+//!   Shopee's video servers (the shop's own, and buyers' videos in their reviews), the reviews the page shows (stars,
+//!   the variant bought and what the buyer wrote; never the buyer's name) and the buyers' photos in them.
 
 use serde::{Deserialize, Serialize};
 
-use crate::product_footage::VIDEO_HOSTS;
+use crate::product_footage::{SHOPEE_VIDEO_HOSTS, VIDEO_HOSTS};
 use crate::product_project::{allowed_url, host_allowed, MEDIA_HOSTS, SHOPEE_HOSTS, SOURCE_HOSTS, TIKTOK_HOSTS};
 use crate::affiliate_candidates;
 use crate::{fail, open_embedded, Embed, EmbeddedView, ViewBounds};
@@ -62,6 +67,14 @@ const PRICE_LIMIT: usize = 60;
 const DESCRIPTION_LIMIT: usize = 8000;
 const SHOP_LIMIT: usize = 120;
 const COMMISSION_LIMIT: usize = 20;
+/// Videos kept from one reading (#1160): the download takes at most 5 at a time.
+const MAX_PAGE_VIDEOS: usize = 10;
+/// Buyers' reviews kept from one reading, and the length of each.
+const MAX_REVIEWS: usize = 20;
+const REVIEW_LIMIT: usize = 600;
+const VARIANT_LIMIT: usize = 80;
+/// Buyers' photos kept from one reading (offered as reference photos, not ticked at first).
+const MAX_BUYER_PHOTOS: usize = 12;
 
 /// The start page of a tab.
 pub fn site_url(site: &str) -> Result<tauri::Url, String> {
@@ -215,7 +228,7 @@ pub const READ_SCRIPT: &str = r##"(() => {
   const meta = (name) => flat((document.querySelector(`meta[property='${name}'], meta[name='${name}']`) || {}).content, 4000);
   const SHORT = /^https:\/\/(s\.shopee\.vn|shope\.ee|shp\.ee|vn\.shp\.ee|vt\.tiktok\.com|vm\.tiktok\.com)\/[^\s"'<>]+$/i;
   const result = { url: location.href, canonical: "", name: "", price: "", description: "", shop: "", commission: "", rating: "", sold: "",
-    estCommission: "", images: [], links: [] };
+    estCommission: "", images: [], links: [], videos: [], reviews: [], buyerImages: [] };
   try {
     let product = null;
     for (const script of document.querySelectorAll("script[type='application/ld+json']")) {
@@ -339,6 +352,67 @@ pub const READ_SCRIPT: &str = r##"(() => {
     }
     for (const found of text.match(/https:\/\/[^\s"'<>]+/gi) || []) addLink(found);
     for (const a of document.querySelectorAll("a[href]")) { const href = abs(a.getAttribute("href")); if (SHORT.test(href) && shown(a)) addLink(href); }
+
+    // #1160: buyers' reviews the page shows ("Đánh giá sản phẩm") and the videos it holds. A review is the largest
+    // block, up to 8 levels above its date line ("2024-05-12 14:03 | Phân loại hàng: Trắng"), that holds one date
+    // only; its lines after the date are kept, never the buyer's name above it. Shopee lists a few reviews at a time:
+    // the user scrolls to them (and may filter "Có Hình Ảnh / Video") before pressing.
+    const DATE = /^(?:\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-\/]\d{1,2}[-\/]\d{4})\s+\d{1,2}:\d{2}/;
+    const NOISE = /^(?:\d+|\d{1,2}:\d{2}|hữu ích\??|helpful\??|báo cáo|report|xem thêm|thu gọn|see more|show less|\d+\s*(?:lượt thích|likes?))$/i;
+    const STOP = /^(?:phản hồi của người bán|seller'?s? response)/i;
+    const blocks = [];
+    for (let i = 0; i < all.length && i < 20000 && blocks.length < 30; i++) {
+      const el = all[i];
+      if (el.childElementCount > 6) continue;
+      const own = el.textContent || "";
+      if (own.length > 300 || !DATE.test(flat(own, 300)) || !shown(el)) continue;
+      if (Array.from(el.children).some((child) => DATE.test(flat(child.textContent, 300)))) continue;
+      let block = el;
+      for (let depth = 0; depth < 8 && block.parentElement && block.parentElement !== document.body; depth++) {
+        const above = String(block.parentElement.innerText || "");
+        if (above.length > 4000 || above.split("\n").filter((line) => DATE.test(line.trim())).length > 1) break;
+        block = block.parentElement;
+      }
+      if (!blocks.some((known) => known.contains(block) || block.contains(known))) blocks.push(block);
+    }
+    const addVideo = (value, buyer) => {
+      if (!value) return;
+      const url = abs(value);
+      if (url.startsWith("https://") && !result.videos.some((item) => item.url === url) && result.videos.length < 30) result.videos.push({ url, buyer });
+    };
+    const addBuyerImage = (value) => { const url = value ? abs(value) : ""; if (url.startsWith("https://") && !result.buyerImages.includes(url) && result.buyerImages.length < 30) result.buyerImages.push(url); };
+    for (const block of blocks) {
+      const lines = String(block.innerText || "").split("\n").map((line) => flat(line, 1000)).filter(Boolean);
+      const at = lines.findIndex((line) => DATE.test(line));
+      if (at < 0) continue;
+      const kept = [];
+      for (const line of lines.slice(at + 1)) {
+        if (STOP.test(line)) break;
+        if (!NOISE.test(line)) kept.push(line);
+      }
+      let media = 0;
+      for (const video of block.querySelectorAll("video")) {
+        media++;
+        addVideo(video.currentSrc || video.getAttribute("src"), true);
+        for (const source of video.querySelectorAll("source[src]")) addVideo(source.getAttribute("src"), true);
+      }
+      for (const el of block.querySelectorAll("img, [style*='background-image']")) {
+        const box = el.getBoundingClientRect();
+        if (box.width < 56 || box.height < 56 || !shown(el)) continue;
+        const found = el.tagName === "IMG" ? (el.currentSrc || el.src) : (/url\(["']?([^"')]+)["']?\)/.exec(el.style.backgroundImage || "") || [])[1];
+        if (found) { media++; addBuyerImage(found); }
+      }
+      const stars = block.querySelectorAll("[class*='solid--active']").length;
+      const variant = (/(?:phân loại(?: hàng)?|variation)\s*:\s*(.+)$/i.exec(lines[at]) || [])[1];
+      if (kept.length && result.reviews.length < 30) result.reviews.push({ stars, variant: flat(variant, 120), text: kept.join(" / ").slice(0, 1200), media });
+    }
+    // The shop's product video (the page's gallery, once played) and a buyer's video opened from a review.
+    for (const video of document.querySelectorAll("video")) {
+      const buyer = blocks.some((block) => block.contains(video)) || Boolean(video.closest("[class*='rating' i], [class*='review' i]"));
+      addVideo(video.currentSrc || video.getAttribute("src"), buyer);
+      for (const source of video.querySelectorAll("source[src]")) addVideo(source.getAttribute("src"), buyer);
+    }
+    for (const name of ["og:video", "og:video:url", "og:video:secure_url"]) addVideo(meta(name), false);
   } catch (error) {
     return JSON.stringify({ error: String(error).slice(0, 200) });
   }
@@ -472,7 +546,49 @@ struct RawRead {
     est_commission: String,
     images: Vec<String>,
     links: Vec<String>,
+    videos: Vec<RawVideo>,
+    reviews: Vec<RawReview>,
+    buyer_images: Vec<String>,
     error: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawVideo {
+    url: String,
+    buyer: bool,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawReview {
+    stars: u32,
+    variant: String,
+    text: String,
+    media: u32,
+}
+
+/// A video the product page holds on Shopee's video servers (#1160).
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PageVideo {
+    pub url: String,
+    /// In a buyer's review (else the shop's own video).
+    pub buyer: bool,
+}
+
+/// A buyer's review the product page shows (#1160), without the buyer's name.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BuyerReview {
+    /// 1–5, or 0 when the page did not show the stars plainly.
+    pub stars: u8,
+    /// The variant bought ("Phân loại hàng: …"), else "".
+    pub variant: String,
+    /// What the buyer wrote, one line.
+    pub text: String,
+    /// The review holds photos or videos.
+    pub media: bool,
 }
 
 /// What "Lưu sản phẩm vào dự án" read from the page, checked; `missing` names the fields the page did not show.
@@ -494,6 +610,12 @@ pub struct ProductRead {
     pub est_commission: String,
     pub affiliate_links: Vec<String>,
     pub images: Vec<String>,
+    /// Videos on Shopee's video servers: the shop's product video and buyers' review videos (#1160).
+    pub videos: Vec<PageVideo>,
+    /// Buyers' reviews the page shows, in its order (#1160).
+    pub reviews: Vec<BuyerReview>,
+    /// Buyers' photos in those reviews, on the image CDN allowlist and not among `images` (#1160).
+    pub buyer_photos: Vec<String>,
     pub missing: Vec<&'static str>,
 }
 
@@ -589,6 +711,28 @@ pub fn parse_read(platform: &'static str, json_text: &str) -> Result<ProductRead
             links.push(link);
         }
     }
+    let mut videos: Vec<PageVideo> = Vec::new();
+    for video in raw.videos.iter().take(30) {
+        let Some(url) = allowed_url(&video.url, &SHOPEE_VIDEO_HOSTS).filter(|link| !link.is_empty()) else { continue };
+        if !videos.iter().any(|known| known.url == url) && videos.len() < MAX_PAGE_VIDEOS {
+            videos.push(PageVideo { url, buyer: video.buyer });
+        }
+    }
+    let mut buyer_photos: Vec<String> = Vec::new();
+    for link in raw.buyer_images.iter().take(30).filter_map(|value| photo_link(value)) {
+        if !images.contains(&link) && !buyer_photos.contains(&link) && buyer_photos.len() < MAX_BUYER_PHOTOS {
+            buyer_photos.push(link);
+        }
+    }
+    let mut reviews: Vec<BuyerReview> = Vec::new();
+    for review in raw.reviews.iter().take(30) {
+        let said = text(&review.text, REVIEW_LIMIT, false);
+        if said.is_empty() || reviews.iter().any(|known| known.text == said) || reviews.len() >= MAX_REVIEWS {
+            continue;
+        }
+        let stars = if (1..=5).contains(&review.stars) { review.stars as u8 } else { 0 };
+        reviews.push(BuyerReview { stars, variant: text(&review.variant, VARIANT_LIMIT, false), text: said, media: review.media > 0 });
+    }
     let read = ProductRead {
         platform,
         product_url: product_link(&raw),
@@ -602,6 +746,9 @@ pub fn parse_read(platform: &'static str, json_text: &str) -> Result<ProductRead
         est_commission: affiliate_candidates::money_in(&text(&raw.est_commission, 60, false)).map(|(amount, _)| amount).unwrap_or_default(),
         affiliate_links: links,
         images,
+        videos,
+        reviews,
+        buyer_photos,
         missing: Vec::new(),
     };
     let missing = [
@@ -627,11 +774,15 @@ fn page(app: &tauri::AppHandle) -> Result<EmbeddedView, String> {
     EmbeddedView::find(app, EMBED).ok_or_else(|| fail("Hãy mở trang Shopee hoặc TikTok Shop trước"))
 }
 
-/// Open the dialog's page at a tab's start page (`site`: shopee, shopee_affiliate, tiktok_shop, tiktok_creator), over
-/// the box at `x, y, width, height` (CSS pixels of the main window).
+/// Open the dialog's page at a tab's start page (`site`: shopee, shopee_affiliate, tiktok_shop, tiktok_creator, 1688,
+/// taobao), or at `url` when given (a [`hub_page`]), over the box at `x, y, width, height` (CSS pixels of the main
+/// window).
 #[tauri::command]
-pub async fn affiliate_view_open(app: tauri::AppHandle, site: String, x: f64, y: f64, width: f64, height: f64) -> Result<String, String> {
-    let url = site_url(&site)?;
+pub async fn affiliate_view_open(app: tauri::AppHandle, site: String, x: f64, y: f64, width: f64, height: f64, url: Option<String>) -> Result<String, String> {
+    let url = match url.as_deref().map(str::trim).filter(|link| !link.is_empty()) {
+        Some(link) => tauri::Url::parse(&hub_page(link).ok_or_else(|| fail(NOT_A_HUB_PAGE))?).map_err(|error| fail(error.to_string()))?,
+        None => site_url(&site)?,
+    };
     let bounds = ViewBounds::new(x, y, width, height)?;
     open_embedded(&app, EMBED, url.clone(), true, bounds)?;
     Ok(url.to_string())
@@ -789,12 +940,31 @@ pub async fn affiliate_list_scan(app: tauri::AppHandle) -> Result<ListScan, Stri
     Ok(ListScan { page_total, added: merged.added, updated: merged.updated, total: merged.total, dropped, remaining })
 }
 
-/// "Mở trang sản phẩm" in Kho ứng viên: the page goes to a product of the store (a product page of the allowlists only).
+/// Why a pasted link is not opened.
+const NOT_A_HUB_PAGE: &str = "Link không mở được ở đây: chỉ trang https của Shopee, Shopee Affiliate, TikTok Shop, 1688 hoặc Taobao. \
+    Link rút gọn affiliate (s.shopee.vn, vt.tiktok.com…) không mở ở đây: mở link affiliate của chính bạn sẽ bị tính là một lượt bấm.";
+
+/// A page the dialog opens from a link the user gave (#1160): Kho ứng viên's product link, the address box or Bán
+/// hàng's "Mở trang". A product page of the allowlists is kept as Kho ứng viên keeps it (without tracking words); any
+/// other https page of the Shopee, TikTok, 1688 or Taobao / Tmall allowlist as it is. Never a short affiliate link:
+/// opening the user's own link would count as a click on it.
+pub fn hub_page(value: &str) -> Option<String> {
+    let hosts = [&SHOPEE_HOSTS[..], &TIKTOK_HOSTS[..], &SOURCE_HOSTS[..]].concat();
+    let link = allowed_url(value, &hosts).filter(|link| !link.is_empty())?;
+    let host = link[8..].split(['/', '?', '#']).next().unwrap_or_default().to_ascii_lowercase();
+    if SHORT_LINK_HOSTS.contains(&host.as_str()) {
+        return None;
+    }
+    Some(affiliate_candidates::candidate_link(&link).unwrap_or(link))
+}
+
+/// "Mở trang sản phẩm" in Kho ứng viên, and the address box (#1160): the page goes to a [`hub_page`]; the link opened.
 #[tauri::command]
-pub async fn affiliate_view_go(app: tauri::AppHandle, url: String) -> Result<(), String> {
-    let link = affiliate_candidates::candidate_link(&url).ok_or_else(|| fail("Link sản phẩm không hợp lệ (chỉ trang sản phẩm Shopee / TikTok Shop)"))?;
+pub async fn affiliate_view_go(app: tauri::AppHandle, url: String) -> Result<String, String> {
+    let link = hub_page(&url).ok_or_else(|| fail(NOT_A_HUB_PAGE))?;
     let target = tauri::Url::parse(&link).map_err(|error| fail(error.to_string()))?;
-    page(&app)?.webview().navigate(target).map_err(|error| fail(error.to_string()))
+    page(&app)?.webview().navigate(target).map_err(|error| fail(error.to_string()))?;
+    Ok(link)
 }
 
 /// "Dán link Affiliate từ Clipboard": the first Shopee / TikTok Shop https link in the clipboard's text.
@@ -897,6 +1067,9 @@ mod tests {
             images: vec!["https://down-vn.img.susercontent.com/file/vn-11134207-abc".into(),
                          "https://down-vn.img.susercontent.com/file/vn-11134207-def".into(),
                          "https://p16-oec-va.ibyteimg.com/tos/img~tplv.jpeg".into()],
+            videos: Vec::new(),
+            reviews: Vec::new(),
+            buyer_photos: Vec::new(),
             missing: vec!["Tên shop"],
         });
         let empty = read(serde_json::json!({"url": "https://shopee.vn/search?keyword=noi"})).unwrap();
@@ -921,6 +1094,65 @@ mod tests {
         let odd = read(serde_json::json!({"rating": "9.9", "sold": "Đã bán", "estCommission": "Xem chi tiết\u{202E}"})).unwrap();
         assert_eq!((odd.rating.as_str(), odd.sold.as_str(), odd.est_commission.as_str()), ("", "", ""));
         assert_eq!(odd.missing.len(), 8, "rating, sold count and estimate are extras, never named as missing");
+    }
+
+    #[test]
+    fn shopee_videos_and_buyers_reviews_are_checked() {
+        let found = read(serde_json::json!({
+            "url": "https://shopee.vn/May-hut-bui-i.111.22372027456",
+            "images": ["https://down-vn.img.susercontent.com/file/vn-11134207-abc"],
+            "videos": [
+                {"url": "https://down-tx-vn.vod.susercontent.com/api/v4/11110105/mms/vn-shop.16000081.mp4", "buyer": false},
+                {"url": "https://cvf.shopee.vn/file/api/v4/11110105/mms/vn-buyer.16000081.mp4", "buyer": true},
+                {"url": "https://cvf.shopee.vn/file/api/v4/11110105/mms/vn-buyer.16000081.mp4", "buyer": false},
+                {"url": "blob:https://shopee.vn/1234", "buyer": false},
+                {"url": "https://evil.com/v.mp4", "buyer": true},
+                {"url": "https://down-vn.img.susercontent.com/file/x", "buyer": true},
+                {"url": "http://cvf.shopee.vn/file/x.mp4", "buyer": true},
+            ],
+            "reviews": [
+                {"stars": 5, "variant": " Trắng,\u{202E}M ", "text": "Chất lượng sản phẩm: tốt / Hút khỏe,\n pin trâu", "media": 2},
+                {"stars": 5, "variant": "", "text": "Chất lượng sản phẩm: tốt / Hút khỏe, pin trâu", "media": 0},
+                {"stars": 9, "variant": "", "text": "Giao nhanh", "media": 0},
+                {"stars": 3, "variant": "Đen", "text": "   ", "media": 3},
+                {"stars": 4, "variant": "x".repeat(200), "text": "y".repeat(2000), "media": 0},
+            ],
+            "buyerImages": ["https://down-vn.img.susercontent.com/file/vn-11134103-buyer1_tn", "https://down-vn.img.susercontent.com/file/vn-11134207-abc",
+                            "https://evil.com/p.jpg", "https://down-vn.img.susercontent.com/file/vn-11134103-buyer1"],
+        })).unwrap();
+        assert_eq!(found.videos, [
+            PageVideo { url: "https://down-tx-vn.vod.susercontent.com/api/v4/11110105/mms/vn-shop.16000081.mp4".into(), buyer: false },
+            PageVideo { url: "https://cvf.shopee.vn/file/api/v4/11110105/mms/vn-buyer.16000081.mp4".into(), buyer: true },
+        ]);
+        assert_eq!(found.reviews.len(), 3, "the same text once, an empty one dropped");
+        assert_eq!(found.reviews[0], BuyerReview { stars: 5, variant: "Trắng,M".into(), text: "Chất lượng sản phẩm: tốt / Hút khỏe, pin trâu".into(), media: true });
+        assert_eq!((found.reviews[1].stars, found.reviews[1].media), (0, false), "stars that are not 1–5 are unknown");
+        assert_eq!((found.reviews[2].variant.chars().count(), found.reviews[2].text.chars().count()), (VARIANT_LIMIT, REVIEW_LIMIT));
+        assert_eq!(found.buyer_photos, ["https://down-vn.img.susercontent.com/file/vn-11134103-buyer1"], "a shop photo or a thumbnail twice is kept once");
+        assert_eq!(found.missing.len(), 6, "videos and reviews are extras, never named as missing");
+        // A TikTok page keeps no Shopee video servers' links of its own: nothing else is a video.
+        let tiktok = parse_read("tiktok_shop", &serde_json::to_string(&serde_json::json!({
+            "videos": [{"url": "https://v16-webapp.tiktok.com/v.mp4", "buyer": false}]}).to_string()).unwrap()).unwrap();
+        assert!(tiktok.videos.is_empty());
+        let script = READ_SCRIPT.split("// #1160").nth(1).unwrap();
+        assert!(script.contains("STOP.test(line)) break") && script.contains("lines.slice(at + 1)"), "the buyer's name above the date is never kept");
+    }
+
+    #[test]
+    fn a_pasted_link_opens_a_page_of_the_allowlists_but_never_a_short_affiliate_link() {
+        assert_eq!(hub_page("https://affiliate.shopee.vn/offer/product_offer/22372027456").as_deref(),
+                   Some("https://affiliate.shopee.vn/offer/product_offer/22372027456"));
+        assert_eq!(hub_page(" https://shopee.vn/May-hut-bui-i.111.22372027456?sp_atk=abc ").as_deref(),
+                   Some("https://shopee.vn/May-hut-bui-i.111.22372027456"), "a product page without tracking words");
+        assert_eq!(hub_page("https://shopee.vn/search?keyword=m%C3%A1y%20h%C3%BAt%20b%E1%BB%A5i").as_deref(),
+                   Some("https://shopee.vn/search?keyword=m%C3%A1y%20h%C3%BAt%20b%E1%BB%A5i"));
+        assert_eq!(hub_page("https://detail.1688.com/offer/123.html").as_deref(), Some("https://detail.1688.com/offer/123.html"));
+        assert_eq!(hub_page("https://www.tiktok.com/shop").as_deref(), Some("https://www.tiktok.com/shop"));
+        for refused in ["https://s.shopee.vn/20xYUH0zVy", "https://shope.ee/abc", "https://vt.tiktok.com/ZS123/", "https://vm.tiktok.com/x",
+                        "http://shopee.vn/", "https://shopee.vn.evil.com/", "https://evil.com/?u=shopee.vn", "https://shopee.vn:444/",
+                        "https://user@shopee.vn/", "https://accounts.google.com/", "javascript:alert(1)", "", "shopee.vn/abc"] {
+            assert_eq!(hub_page(refused), None, "{refused}");
+        }
     }
 
     #[test]

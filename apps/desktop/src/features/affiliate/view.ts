@@ -3,15 +3,18 @@
  * (#1112) the user searches by image with the page's own picker ("Mở thư mục ảnh mẫu" opens the project's photos), and
  * "Lấy từ khóa & video từ trang" reads the Chinese titles and intro videos the page shows. "Quét danh sách trên trang"
  * (#1133) reads every product card the page shows into Kho ứng viên, which the dialog lists, filters and marks (#1137:
- * one shop's listing per product, never merged by title). Saving never empties a field the page already had unless the
- * user empties it by hand in the review. Everything read is shown as text or input values, never as HTML. */
+ * one shop's listing per product, never merged by title). #1160: an address box (and Bán hàng's "Mở trang") opens a
+ * pasted link, "Mở trang Shopee" / "Mở trang Affiliate" goes to the product's other Shopee page, and reading a Shopee
+ * product page also offers its videos (the shop's and buyers'), buyers' reviews and buyers' photos. Saving never
+ * empties a field the page already had unless the user empties it by hand in the review. Everything read is shown as
+ * text or input values, never as HTML. */
 import { confirmDialog } from "../../shell/confirm.ts";
 import { copyText } from "../../shell/copy.ts";
 import {
-  badLinks, CANDIDATE_BADGES, CANDIDATE_SORTS, CANDIDATE_STATUSES, candidateFacts, candidateQuery, candidatesCount, clearedFields, firstPicks,
-  HUB_SITES, missingNote, parseCandidatePage, parseRead, parseScan, parseSource, readFacts, reviewFields, room, savedNote, scanNote,
-  SEARCH_SUFFIXES, searchText, siteKind, sourceSavedNote, type Candidate, type HubFields, type HubSiteId, type PageFields, type PageKey,
-  type ProductRead, type SourceRead,
+  badLinks, CANDIDATE_BADGES, CANDIDATE_SORTS, CANDIDATE_STATUSES, candidateFacts, candidateQuery, candidatesCount, clearedFields, extrasNote,
+  FIRST_REVIEWS, firstPicks, firstVideoPicks, HUB_SITES, missingNote, NOT_A_HUB_PAGE, otherShopeePage, pageSite, parseCandidatePage, parseRead,
+  parseScan, parseSource, readFacts, reviewFields, reviewLine, room, savedNote, scanNote, SEARCH_SUFFIXES, searchText, siteKind, sourceSavedNote,
+  type Candidate, type HubFields, type HubSiteId, type PageFields, type PageKey, type ProductRead, type SourceRead,
 } from "./model.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -54,7 +57,7 @@ export type HubTarget = {
 };
 
 /** The review's inputs, by the field name the reading reports when the page did not show it. */
-const FIELDS: ReadonlyArray<{ key: Exclude<keyof HubFields, "platform">; id: string; missing: string }> = [
+const FIELDS: ReadonlyArray<{ key: Exclude<keyof HubFields, "platform" | "reviews">; id: string; missing: string }> = [
   { key: "name", id: "#affiliate-name", missing: "Tên sản phẩm" },
   { key: "price", id: "#affiliate-price", missing: "Giá" },
   { key: "shopName", id: "#affiliate-shop", missing: "Tên shop" },
@@ -69,6 +72,8 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   open(site?: HubSiteId): Promise<void>;
   /** "Mở thư mục ảnh mẫu": the project's reference photos in Explorer. */
   openFolder(): Promise<void>;
+  /** "Mở trang" (Bán hàng, #1160): open a pasted link in the dialog; "" when it opens, else why not. */
+  openLink(link: string): Promise<string>;
 } {
   const dialog = $("#affiliate-dialog");
   const box = $("#affiliate-view");
@@ -89,6 +94,9 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   const candidatesList = $("#affiliate-candidates-list");
   const moreButton = $<HTMLButtonElement>("#affiliate-candidates-more");
   const clearButton = $<HTMLButtonElement>("#affiliate-candidates-clear");
+  const address = $<HTMLInputElement>("#affiliate-address");
+  const goButton = $<HTMLButtonElement>("#affiliate-go");
+  const otherButton = $<HTMLButtonElement>("#affiliate-other");
   const input = (id: string) => $<HTMLInputElement | HTMLTextAreaElement>(id);
   let site: HubSiteId = "shopee";
   /** What covers the page: the review of a Shopee / TikTok Shop product or of a 1688 / Taobao source page, or Kho ứng viên. */
@@ -98,6 +106,9 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   let keywords: Array<{ text: string; use: boolean }> = [];
   let videoPicks = new Set<string>();
   let picks = new Set<string>();
+  /** #1160: the Shopee videos and buyers' reviews (by their place in the reading) ticked in the review. */
+  let pageVideoPicks = new Set<string>();
+  let reviewPicks = new Set<number>();
   /** The review's first values: a field shown with a value and saved empty was emptied by the user. */
   let shownValues: Partial<PageFields> = {};
   let returnFocus: HTMLElement | null = null;
@@ -138,19 +149,33 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     pasteButton.hidden = saveButton.hidden = scanButton.hidden = sourcePage;
     folderButton.hidden = sourceButton.hidden = !sourcePage;
     for (const button of [saveButton, sourceButton, folderButton, scanButton, candidatesButton, $<HTMLButtonElement>("#affiliate-back"),
-      $<HTMLButtonElement>("#affiliate-reload")]) {
+      $<HTMLButtonElement>("#affiliate-reload"), goButton, otherButton]) {
       button.disabled = Boolean(reviewing);
+    }
+    address.disabled = Boolean(reviewing);
+  }
+
+  /** A tab's start page, or `url` (a page of the allowlists, checked again by the host) on that tab. */
+  async function openSite(id: HubSiteId, url = ""): Promise<void> {
+    site = id;
+    await showPage();
+    const hint = HUB_SITES.find((item) => item.id === id)?.hint ?? "";
+    say(url ? `Đang mở ${url}` : hint);
+    try {
+      await invoke("affiliate_view_open", { site: id, ...bounds(), ...(url ? { url } : {}) });
+      if (url) say(hint);
+    } catch (error) {
+      say(`Không mở được trang: ${String(error).replace(/^Error: /, "").slice(0, 300)}`, "error");
     }
   }
 
-  async function openSite(id: HubSiteId): Promise<void> {
-    site = id;
-    await showPage();
-    say(HUB_SITES.find((item) => item.id === id)?.hint ?? "");
-    try {
-      await invoke("affiliate_view_open", { site: id, ...bounds() });
-    } catch (error) {
-      say(`Không mở được trang: ${String(error).slice(0, 160)}`, "error");
+  /** "Mở trang Shopee" / "Mở trang Affiliate" for the link in the address box and the project's product name. */
+  function showOther(): void {
+    const other = otherShopeePage(address.value.trim(), target.page().name);
+    otherButton.hidden = !other;
+    if (other) {
+      otherButton.textContent = other.label;
+      otherButton.title = other.title;
     }
   }
 
@@ -168,12 +193,17 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     await invoke("affiliate_view_show", bounds()).catch(() => undefined);
   }
 
-  async function open(next?: HubSiteId): Promise<void> {
+  async function open(next?: HubSiteId, url = ""): Promise<void> {
     if (!dialog.hidden) {
-      if (next && next !== site && !reviewing) await openSite(next);
+      if (reviewing) return;
+      if (url) await openSite(next ?? site, url);
+      else if (next && next !== site) await openSite(next);
       return;
     }
     if (next) site = next;
+    // The address box starts with the product's link (Bán hàng's "Link sản phẩm"), ready to open or switch.
+    address.value = url || target.page().productUrl;
+    showOther();
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.hidden = false;
     reviewing = "";
@@ -184,9 +214,42 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     renderTabs();
     await nextFrame();
     observer?.observe(box);
-    await openSite(site);
+    await openSite(site, url);
     (tabs.querySelector<HTMLButtonElement>("[aria-selected='true']") ?? saveButton).focus();
   }
+
+  /** The address box, Bán hàng's "Mở trang": a pasted page of the allowlists, on its tab; "" when it opens, else why not. */
+  async function openLink(value: string): Promise<string> {
+    const url = value.trim();
+    const at = pageSite(url);
+    if (!at) return NOT_A_HUB_PAGE;
+    address.value = url;
+    showOther();
+    await open(at, url);
+    return "";
+  }
+
+  async function go(): Promise<void> {
+    if (reviewing) return;
+    if (!address.value.trim()) {
+      say("Dán link trang sản phẩm (Shopee, Shopee Affiliate, TikTok Shop, 1688 hoặc Taobao) vào ô rồi bấm “Mở”.", "error");
+      return;
+    }
+    const problem = await openLink(address.value);
+    if (problem) say(problem, "error");
+  }
+  goButton.addEventListener("click", () => void go());
+  address.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    void go();
+  });
+  address.addEventListener("input", showOther);
+  otherButton.addEventListener("click", () => {
+    const other = otherShopeePage(address.value.trim(), target.page().name);
+    const at = other && pageSite(other.url);
+    if (other && at && !reviewing) void open(at, other.url);
+  });
 
   function close(): void {
     if (dialog.hidden) return;
@@ -224,13 +287,17 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   }
 
   function renderPhotos(): void {
-    const images = read?.images ?? [];
+    const shopPhotos = read?.images.length ?? 0;
+    // The shop's photos, then buyers' photos in their reviews (#1160; none ticked at first).
+    const images = [...(read?.images ?? []), ...(read?.buyerPhotos ?? [])];
     const free = room(target.references());
     $("#affiliate-photos-room").textContent = !images.length
       ? "Trang không hiện ảnh sản phẩm nào trên máy chủ ảnh được phép; bạn có thể thêm ảnh mẫu từ máy ở trang Bán hàng."
       : free ? `Chọn tối đa ${free} ảnh (dự án giữ tối đa 10 ảnh mẫu). Ảnh được tải từ máy chủ ảnh của Shopee/TikTok, không dùng cookie.`
+        + (read?.buyerPhotos.length ? ` ${read.buyerPhotos.length} ảnh cuối là ảnh người mua chụp trong đánh giá.` : "")
         : "Dự án đã đủ 10 ảnh mẫu; hãy bỏ bớt ảnh cũ ở trang Bán hàng nếu muốn thêm.";
     $("#affiliate-photos").replaceChildren(...images.map((url, index) => {
+      const what = index < shopPhotos ? `Ảnh ${index + 1}` : `Ảnh người mua ${index - shopPhotos + 1}`;
       const row = document.createElement("li");
       const label = document.createElement("label");
       label.className = "affiliate-photo";
@@ -238,14 +305,14 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
       tick.type = "checkbox";
       tick.checked = picks.has(url);
       tick.disabled = !tick.checked && picks.size >= free;
-      tick.setAttribute("aria-label", `Ảnh ${index + 1}`);
+      tick.setAttribute("aria-label", what);
       tick.addEventListener("change", () => {
         if (tick.checked) picks.add(url);
         else picks.delete(url);
         renderPhotos();
       });
       const image = document.createElement("img");
-      image.alt = `Ảnh ${index + 1} trên trang`;
+      image.alt = `${what} trên trang`;
       image.loading = "lazy";
       image.referrerPolicy = "no-referrer";
       image.draggable = false;
@@ -257,17 +324,78 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     }));
   }
 
+  /** #1160: the Shopee videos the page holds, the shop's own first. */
+  function renderPageVideos(): void {
+    const videos = read?.videos ?? [];
+    const free = Math.min(5, target.footageRoom());
+    $("#affiliate-page-videos-room").textContent = read?.platform !== "shopee" ? "Chỉ lấy được video trên trang sản phẩm Shopee."
+      : !videos.length ? "Trang chưa hiện video nào trên máy chủ video của Shopee: bấm phát video của sản phẩm (và video trong phần Đánh giá) rồi đọc lại."
+        : free ? `Chọn tối đa ${free} video. Video tải từ máy chủ video của Shopee, không dùng cookie, tối đa 300 MB mỗi video.`
+          : "Trang Bán hàng đã đủ 30 ảnh/clip; hãy bỏ bớt trước khi thêm video.";
+    let shop = 0;
+    let buyer = 0;
+    $("#affiliate-page-videos").replaceChildren(...videos.map((video) => {
+      const row = document.createElement("li");
+      const label = document.createElement("label");
+      const tick = document.createElement("input");
+      tick.type = "checkbox";
+      tick.checked = pageVideoPicks.has(video.url);
+      tick.disabled = !tick.checked && pageVideoPicks.size >= free;
+      tick.addEventListener("change", () => {
+        if (tick.checked) pageVideoPicks.add(video.url);
+        else pageVideoPicks.delete(video.url);
+        renderPageVideos();
+      });
+      const name = document.createElement("span");
+      const file = decodeURIComponent(new URL(video.url).pathname.split("/").pop() ?? "").slice(0, 60);
+      name.textContent = `${video.buyer ? `Video người mua ${++buyer}` : `Video của shop ${++shop}`}: ${new URL(video.url).hostname}/…/${file}`;
+      label.title = video.url;
+      label.append(tick, name);
+      row.append(label);
+      return row;
+    }));
+  }
+
+  /** #1160: buyers' reviews, without their names; the ticked ones join "Mô tả sản phẩm". */
+  function renderReviews(): void {
+    const reviews = read?.reviews ?? [];
+    $("#affiliate-reviews-room").textContent = reviews.length
+      ? "Đánh giá được chọn thêm vào “Mô tả sản phẩm” (không kèm tên người mua); AI dùng làm tư liệu khi viết kịch bản ở bước 4."
+      : "Trang chưa hiện đánh giá nào: cuộn tới phần Đánh giá sản phẩm (có thể lọc “Có Hình Ảnh / Video”) rồi đọc lại.";
+    $("#affiliate-reviews").replaceChildren(...reviews.map((review, index) => {
+      const row = document.createElement("li");
+      const label = document.createElement("label");
+      const tick = document.createElement("input");
+      tick.type = "checkbox";
+      tick.checked = reviewPicks.has(index);
+      tick.setAttribute("aria-label", `Đánh giá ${index + 1}`);
+      tick.addEventListener("change", () => {
+        if (tick.checked) reviewPicks.add(index);
+        else reviewPicks.delete(index);
+      });
+      const said = document.createElement("span");
+      said.textContent = reviewLine(review).slice(2) + (review.media ? " (có ảnh/video)" : "");
+      label.append(tick, said);
+      row.append(label);
+      return row;
+    }));
+  }
+
   function startReview(found: ProductRead): void {
     read = found;
     const values = reviewFields(found, target.page());
     for (const item of FIELDS) input(item.id).value = values[item.key];
     shownValues = { ...values };
     picks = firstPicks(found.images, target.references());
+    pageVideoPicks = found.platform === "shopee" ? firstVideoPicks(found.videos, target.footageRoom()) : new Set();
+    reviewPicks = new Set(found.reviews.slice(0, FIRST_REVIEWS).map((_, index) => index));
     $("#affiliate-missing").textContent = [missingNote(found), readFacts(found)].filter(Boolean).join(" ");
     $("#affiliate-target").textContent = target.projectLabel();
     markMissing();
     showLinkProblems();
     renderPhotos();
+    renderPageVideos();
+    renderReviews();
     reviewing = "product";
     box.hidden = true;
     review.hidden = false;
@@ -321,7 +449,8 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   review.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (showLinkProblems().length) return;
-    const values = fields();
+    const reviews = (read?.reviews ?? []).filter((_, index) => reviewPicks.has(index));
+    const values: HubFields = { ...fields(), ...(reviews.length ? { reviews } : {}) };
     reviewSave.disabled = true;
     say("Đang lưu vào dự án…");
     try {
@@ -340,7 +469,27 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
         added = typeof reply.added === "number" ? reply.added : 0;
         failed = (Array.isArray(reply.failed) ? reply.failed : []).map((item) => ({ error: String((item as Record<string, unknown>)?.error ?? "").slice(0, 200) }));
       }
-      say(savedNote(values.name, added, failed, urls.length), failed.length ? "error" : "ok");
+      // #1160: the Shopee videos the user kept join footage\ (checked against the reference photos before a render).
+      const videoUrls = read?.platform === "shopee" ? [...pageVideoPicks].slice(0, Math.min(5, target.footageRoom())) : [];
+      let videosAdded = 0;
+      let videoFailed: Array<{ error: string }> = [];
+      if (videoUrls.length) {
+        say(`Đang tải ${videoUrls.length} video từ máy chủ video của Shopee (tối đa 300 MB mỗi video)…`);
+        try {
+          const reply = await invoke<Record<string, unknown>>("product_footage_fetch",
+            { dir, urls: videoUrls, origin: "shopee", pageUrl: values.productUrl || read?.productUrl || "" });
+          const paths = (Array.isArray(reply.added) ? reply.added : []).filter((item): item is string => typeof item === "string");
+          videosAdded = paths.length;
+          videoFailed = (Array.isArray(reply.failed) ? reply.failed : []).map((item) => ({ error: String((item as Record<string, unknown>)?.error ?? "").slice(0, 200) }));
+          target.footageAdded(reply, paths);
+        } catch (error) {
+          videoFailed = [{ error: String(error).replace(/^Error: /, "").slice(0, 200) }];
+        }
+      }
+      say([savedNote(values.name, added, failed, urls.length), extrasNote(reviews.length, videosAdded, videoFailed, videoUrls.length)].filter(Boolean).join(" "),
+        failed.length || videoFailed.length ? "error" : "ok");
+      if (values.productUrl) address.value = values.productUrl;
+      showOther();
       await showPage();
     } catch (error) {
       say(`Chưa lưu được: ${String(error).replace(/^Error: /, "").slice(0, 300)}`, "error");
@@ -716,5 +865,5 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     }
   });
 
-  return { open, openFolder };
+  return { open, openFolder, openLink };
 }

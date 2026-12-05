@@ -11,7 +11,7 @@
 //!   AI about each photo and clip; its key, read from Windows Credential Manager, goes only into that process's
 //!   environment. Progress is `<project>\.match\status.json`; results are written into `product.json` under the lock.
 //! - **The gate.** A render from a project with reference photos refuses a photo or clip found outside the user's own
-//!   folders (Khám phá, 1688, Taobao, Hàng đợi) that is not MATCH or WARNING, unless the user confirmed "Tôi đã tự kiểm
+//!   folders (Khám phá, 1688, Taobao, Shopee, Hàng đợi) that is not MATCH or WARNING, unless the user confirmed "Tôi đã tự kiểm
 //!   tra khớp mẫu, vẫn dựng" (recorded as the item's `override`).
 
 use serde_json::{json, Value};
@@ -30,7 +30,7 @@ use crate::{display_path, fail, version_root, AiTranslation, CREATE_NO_WINDOW};
 const MATCH_DIR: &str = ".match";
 const IMAGE_EXTENSIONS: [&str; 5] = ["jpg", "jpeg", "png", "webp", "bmp"];
 /// Where a photo or clip came from when the gate requires its check (`match.py::EXTERNAL_ORIGINS`).
-pub(crate) const EXTERNAL_ORIGINS: [&str; 4] = ["discover", "1688", "taobao", "queue"];
+pub(crate) const EXTERNAL_ORIGINS: [&str; 5] = ["discover", "1688", "taobao", "queue", "shopee"];
 const MAX_REFERENCE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_SIDE: u32 = 20_000;
 const STATUS_LIMIT: u64 = 256 * 1024;

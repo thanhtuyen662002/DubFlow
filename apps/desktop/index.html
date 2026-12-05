@@ -276,7 +276,11 @@
                     <label>Thông tin thêm<input id="product-notes" type="text" maxlength="500" /></label>
                     <label>Mã SKU<input id="product-sku" type="text" maxlength="64" autocomplete="off" /></label>
                     <label>Nguồn<select id="product-platform"><option value="manual">Tự nhập</option><option value="shopee">Shopee</option><option value="tiktok_shop">TikTok Shop</option></select></label>
-                    <label class="wide">Link sản phẩm<input id="product-url" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://shopee.vn/… · TikTok Shop · 1688 · Taobao" /></label>
+                    <div class="wide product-url-row">
+                      <label>Link sản phẩm<input id="product-url" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://shopee.vn/… · TikTok Shop · 1688 · Taobao" /></label>
+                      <button id="product-url-open" class="btn" type="button" title="Mở link này trong Nguồn sản phẩm (trang thật của Shopee, Shopee Affiliate, TikTok Shop, 1688 hoặc Taobao)">Mở trang</button>
+                      <button id="product-url-other" class="btn" type="button" hidden>Mở trang Affiliate</button>
+                    </div>
                     <label class="wide">Link affiliate<input id="product-affiliate" type="url" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="https://s.shopee.vn/… hoặc link TikTok Shop của bạn" /></label>
                     <label>Tên shop<input id="product-shop" type="text" maxlength="120" /></label>
                     <label>Hoa hồng<input id="product-commission" type="text" maxlength="20" placeholder="Ví dụ 12%" /></label>
@@ -2153,12 +2157,17 @@
         <header class="review-head">
           <div>
             <h2 id="affiliate-title">Nguồn sản phẩm</h2>
-            <p class="subtitle">Trang thật của Shopee, TikTok Shop, 1688 và Taobao. Bạn tự đăng nhập, tự tìm sản phẩm và tự tạo link affiliate; DubFlow chỉ đọc những gì trang đang hiện khi bạn bấm “Lưu sản phẩm vào dự án”, “Quét danh sách trên trang” hoặc “Lấy từ khóa &amp; video từ trang”.</p>
+            <p class="subtitle">Trang thật của Shopee, TikTok Shop, 1688 và Taobao. Bạn tự đăng nhập, tự tìm sản phẩm và tự tạo link affiliate; DubFlow chỉ đọc những gì trang đang hiện khi bạn bấm “Lưu sản phẩm vào dự án” (cả video và đánh giá của người mua trên trang Shopee), “Quét danh sách trên trang” hoặc “Lấy từ khóa &amp; video từ trang”.</p>
           </div>
           <button id="affiliate-close" class="icon-btn" type="button" aria-label="Đóng">
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
           </button>
         </header>
+        <div class="affiliate-address">
+          <input id="affiliate-address" type="url" maxlength="2048" autocomplete="off" spellcheck="false" aria-label="Link trang cần mở" placeholder="Dán link trang Shopee, Shopee Affiliate, TikTok Shop, 1688 hoặc Taobao rồi bấm Mở (không dán link rút gọn s.shopee.vn)" />
+          <button id="affiliate-go" class="btn" type="button">Mở</button>
+          <button id="affiliate-other" class="btn" type="button" hidden>Mở trang Affiliate</button>
+        </div>
         <div class="affiliate-bar">
           <div id="affiliate-sites" class="affiliate-sites" role="tablist" aria-label="Trang nguồn sản phẩm"></div>
           <div class="affiliate-actions">
@@ -2192,6 +2201,16 @@
             <span id="affiliate-photos-room" class="hint"></span>
           </div>
           <ul id="affiliate-photos" class="affiliate-photos" aria-label="Ảnh trên trang sản phẩm"></ul>
+          <div class="affiliate-photos-head">
+            <h3>Video trên trang (footage)</h3>
+            <span id="affiliate-page-videos-room" class="hint"></span>
+          </div>
+          <ul id="affiliate-page-videos" class="affiliate-videos" aria-label="Video của shop và của người mua trên trang"></ul>
+          <div class="affiliate-photos-head">
+            <h3>Đánh giá của người đã mua</h3>
+            <span id="affiliate-reviews-room" class="hint"></span>
+          </div>
+          <ul id="affiliate-reviews" class="affiliate-videos affiliate-reviews" aria-label="Đánh giá của người mua trên trang"></ul>
           <div class="product-actions affiliate-review-actions">
             <button id="affiliate-review-back" class="btn" type="button">Quay lại trang</button>
             <button id="affiliate-review-save" class="btn primary" type="submit">Lưu vào dự án</button>
