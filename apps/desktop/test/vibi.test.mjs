@@ -4,9 +4,10 @@ import { readFileSync } from "node:fs";
 import {
   MEGA_PROJECTS, MEGA_RANGES, SERVICE_SOURCES, defaultSettings, dubbingVoice, loadChoice, normalizeSettings, parseVoicePage, saveChoice,
   serviceOf, settingsAdvice, settingsFor, settingsSummary, sourceInfo, vietnameseAdvice, voiceTraits, withMegaProjects,
-  keyState, keysTotal, parseKeyChecks, promoteCheck, keyPlan, KEY_CHOICES,
+  keyState, keysTotal, parseKeyChecks, promoteCheck, keyPlan, KEY_CHOICES, toolVoice, useVoice, VIBI_USES,
 } from "../src/features/vibi/model.ts";
 import { creditsArgs, creditsReport, parseCreditsRequests } from "../src/features/vibi/credits.ts";
+import { parseAgentRuns, RUN_KEYS, runCommand, startedReport } from "../src/features/vibi/agent_runs.ts";
 
 // Oscar's Mega Projects recipe is the ElevenLabs default and sits inside its own ranges.
 const fresh = defaultSettings("elevenlabs", { voice_id: "VR6AewLTigWG4xSOukaG", name: "Arnold", preview_url: "https://x/a.mp3" });
@@ -44,9 +45,10 @@ assert.equal(settingsAdvice({ ...fresh, stability: 0.8, similarity_boost: 0.5, s
 // Stored choice: the switches never stay on without a voice; the dubbing gets the voice only when both are on.
 const store = new Map();
 const storage = { getItem: (key) => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
-assert.deepEqual(loadChoice(storage), { settings: null, use: { dubbing: false, documentary: false }, key_choice: "auto" });
-saveChoice({ settings: null, use: { dubbing: true, documentary: true } }, storage);
-assert.deepEqual(loadChoice(storage).use, { dubbing: false, documentary: false });
+const NO_USE = { dubbing: false, documentary: false, product: false, compilation: false, package: false };
+assert.deepEqual(loadChoice(storage), { settings: null, use: NO_USE, key_choice: "auto" });
+saveChoice({ settings: null, use: { dubbing: true, documentary: true, product: true } }, storage);
+assert.deepEqual(loadChoice(storage).use, NO_USE);
 saveChoice({ settings: fresh, use: { dubbing: true, documentary: false } }, storage);
 const choice = loadChoice(storage);
 assert.equal(choice.settings.voice_name, "Arnold");
@@ -155,3 +157,53 @@ const answered = creditsReport(planned, { services: { vibi: { keys: [{ key: 1, m
 assert.equal(answered.state, "ANSWERED");
 assert.deepEqual(answered.voice, { name: "Arnold", provider: "elevenlabs", service: "vibi", model_id: "eleven_turbo_v2_5" });
 assert.equal(creditsReport({ ...planned, settings: null }, null).voice, null);
+
+// Issue #1147: Bán hàng, Tổng hợp and Gói đăng bài have their own switches (off by default: VieNeu as before), read
+// Vietnamese, and send the voice with the key plan; a run's own service turns the voice on for that run.
+assert.deepEqual([...VIBI_USES], ["dubbing", "documentary", "product", "compilation", "package"]);
+saveChoice({ settings: fresh, use: { ...NO_USE, product: true }, key_choice: "same_service" }, storage);
+const tools = loadChoice(storage);
+assert.deepEqual(tools.use, { ...NO_USE, product: true });
+assert.equal(useVoice(tools, "product").language_code, "vi");
+assert.equal(useVoice(tools, "documentary", { service: "vibi" }).language_code, "en");
+assert.equal(useVoice(tools, "compilation"), null, "Tổng hợp's switch is off");
+assert.deepEqual(toolVoice(tools, "package"), {}, "nothing new: VieNeu");
+assert.deepEqual(toolVoice(tools, "product"), { vibi: settingsFor(fresh, "product"), vibiPlan: { choice: "same_service" } });
+assert.deepEqual(toolVoice(tools, "package", { service: "elevenlabs", key: 3 }),
+  { vibi: settingsFor(fresh, "package"), vibiPlan: { choice: "same_service", service: "elevenlabs", key: 3 } });
+assert.deepEqual(toolVoice(tools, "product", { service: "built_in" }), {});
+assert.deepEqual(toolVoice(tools, "compilation", { service: "profile", key: 2 }), {}, "profile follows the switch");
+assert.equal(vietnameseAdvice({ ...fresh, model_id: "eleven_multilingual_v2" }, "product") !== null, true);
+// An agent's run through the inbox: checked again, started with the page's command and the voice, or refused.
+const runs = parseAgentRuns([
+  { kind: "compilation", id: "mcp-20261205-100000-aaaaaaaa", voice_service: "profile", request: { title: "Top", items: [] } },
+  { kind: "package", id: "mcp-20261205-100000-bbbbbbbb", voice_service: "vibi", voice_key: 2, request: { outputPath: "D:/x/final_vi.mp4" } },
+  { kind: "docu_narrate", id: "mcp-20261205-100000-cccccccc", voice_service: "elevenlabs", voice_key: 11, request: { dir: "D:/Phim", voice: "am_michael" } },
+  { kind: "package", id: "mcp-20261205-100000-dddddddd", voice_service: "built_in", request: {} },
+  { kind: "compilation", id: "mcp-20261205-100000-eeeeeeee", voice_service: "vibi", request: { cpuOnly: true } },
+  { kind: "product_render", id: "mcp-20261205-100000-ffffffff", voice_service: "vibi", request: {} }, null,
+]);
+assert.deepEqual(runs.map((run) => [run.kind, run.voiceService, run.voiceKey]),
+  [["compilation", "profile", null], ["package", "vibi", 2], ["docu_narrate", "elevenlabs", null]]);
+assert.deepEqual(RUN_KEYS.docu_narrate, ["dir", "voice", "speed"]);
+const off = { settings: fresh, use: { ...NO_USE }, key_choice: "auto" };
+assert.match(runCommand(runs[0], off, false).refused, /đang tắt giọng đám mây cho Tổng hợp/);
+assert.deepEqual(runCommand(runs[0], { ...off, use: { ...NO_USE, compilation: true } }, true),
+  { command: "compilation_render", args: { request: { title: "Top", items: [], cpuOnly: true, vibi: settingsFor(fresh, "compilation"), vibiPlan: null } } });
+assert.deepEqual(runCommand(runs[1], off, false),
+  { command: "package_video", args: { request: { outputPath: "D:/x/final_vi.mp4", cpuOnly: false, vibi: settingsFor(fresh, "package"), vibiPlan: { service: "vibi", key: 2 } } } });
+assert.deepEqual(runCommand(runs[2], off, false),
+  { command: "docu_narrate", args: { dir: "D:/Phim", voice: "am_michael", speed: 1, vibi: settingsFor(fresh, "documentary"), vibiPlan: { service: "elevenlabs" } } });
+assert.match(runCommand(runs[2], { ...off, settings: minimax }, false).refused, /MiniMax/);
+assert.match(runCommand(runs[1], { ...off, settings: null }, false).refused, /chưa chọn giọng đám mây/);
+assert.deepEqual(startedReport(runs[0], "D:/out/run-1").run, "D:/out/run-1");
+assert.equal(startedReport(runs[1], null).video, "D:/x/final_vi.mp4");
+assert.equal(startedReport(runs[2], null).project, "D:/Phim");
+// The inbox keys match the host's lists.
+const inbox = readFileSync(new URL("../src-tauri/src/inbox.rs", import.meta.url), "utf8");
+for (const [name, kind] of [["COMPILATION_KEYS", "compilation"], ["PACKAGE_KEYS", "package"], ["NARRATE_KEYS", "docu_narrate"]]) {
+  const found = inbox.match(new RegExp(`const ${name}: \\[&str; (\\d+)\\] = \\[([^\\]]+)\\]`));
+  assert.ok(found, name);
+  assert.deepEqual([...found[2].matchAll(/"([A-Za-z]+)"/g)].map((match) => match[1]), [...RUN_KEYS[kind]]);
+}
+console.log("vibi tool voice tests passed");

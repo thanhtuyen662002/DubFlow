@@ -7,6 +7,11 @@ to ``inbox/results/<id>.json``. The tool waits a short while for it, else return
 
 ``job_voice`` checks an agent's ``voice_service`` / ``voice_key`` for one job against the profile's cloud voice, so a
 request the app would refuse is refused before anything is queued.
+
+Issue #1147: Bán hàng, Tổng hợp, Gói đăng bài and documentary narration take the same arguments. ``tool_voice`` says
+whether a run reads with the cloud voice (the profile's switch for that tool, or a service the agent names); such a run
+goes to the open app (``app_run``), which holds the keys, and ``run_state`` follows it. Any other run is the MCP server's
+own, as before.
 """
 from __future__ import annotations
 
@@ -32,6 +37,16 @@ VOICE_SERVICE_ARG = {"type": "string", "enum": list(VOICE_SERVICES),
                                     "switch; vibi or elevenlabs reads the profile's cloud voice through that service (an "
                                     "ElevenLabs voice can be read through either; MiniMax only through vibi); built_in uses "
                                     "the voices on this computer. See get_voice_credits"}
+# Issue #1147: the tools that narrate (Bán hàng, Tổng hợp, Gói đăng bài, documentary narration).
+RUN_VOICE_SERVICE_ARG = {"type": "string", "enum": list(VOICE_SERVICES),
+                         "description": "Where this run's narration voice comes from: profile (default) follows the profile's "
+                                        "cloud voice switch for this tool (Cài đặt › Giọng đọc); vibi or elevenlabs reads the "
+                                        "profile's cloud voice through that service (an ElevenLabs voice through either, MiniMax "
+                                        "only through vibi); built_in uses the voices on this computer. A run with the cloud "
+                                        "voice is started by the open DubFlow app, which holds the keys and picks the key whose "
+                                        "credits cover the whole run: the tool then returns a request id. See get_voice_credits"}
+# The profile's switch per tool (the app's VibiUse), and the tool's name in messages.
+TOOL_USES = {"product": "Bán hàng", "compilation": "Tổng hợp", "package": "Gói đăng bài", "documentary": "lời đọc phim tài liệu"}
 VOICE_KEY_ARG = {"type": "integer", "minimum": 1, "maximum": MAX_KEY,
                  "description": "The saved key (number from get_voice_credits) that starts the job. Leave out to let DubFlow "
                                 "pick the first key whose credits cover the whole job"}
@@ -119,6 +134,94 @@ def voice_credits(args: dict[str, Any], *, data_root: Path, wait: float = WAIT_S
             return {"request": job_id, "request_state": state, "characters": characters,
                     "message": "DubFlow chưa trả lời (ứng dụng phải đang mở); gọi lại get_voice_credits với request này"}
         sleep(0.5)
+
+
+def _profile_voice(data_root: Path) -> dict[str, Any]:
+    """The active profile's cloud voice choice (settings, use, key_choice)."""
+    try:
+        profile = profiles.resolve(profiles.profiles_dir(data_root), None)
+    except DocuError:
+        profile = None
+    setting = profiles.BY_NAME["cloud_voice"]
+    choice = profiles.decode(setting, profile["settings"].get(setting.key)) if profile else setting.default
+    return choice if isinstance(choice, dict) else {}
+
+
+def tool_voice(args: dict[str, Any], *, data_root: Path | None, use: str) -> dict[str, Any] | None:
+    """The cloud voice a narrating tool's run reads with (Issue #1147) as the inbox's ``voice_service`` / ``voice_key``, or
+    None: the run is the MCP server's own, with the voices on this computer, as before."""
+    service, key = args.get("voice_service"), args.get("voice_key")
+    if service is not None and service not in VOICE_SERVICES:
+        raise DocuError("voice_service phải là profile, vibi, elevenlabs hoặc built_in")
+    if key is not None and (type(key) is not int or not 1 <= key <= MAX_KEY):
+        raise DocuError(f"voice_key phải là số thứ tự khóa từ 1 đến {MAX_KEY} (xem get_voice_credits)")
+    if service == "built_in":
+        if key is not None:
+            raise DocuError("voice_key chỉ dùng với giọng cloud (voice_service vibi, elevenlabs hoặc profile)")
+        return None
+    if data_root is None:
+        if service is None and key is None:
+            return None
+        raise DocuError("Không tìm thấy hộp thư của DubFlow")
+    choice = _profile_voice(data_root)
+    voice = choice.get("settings")
+    name = TOOL_USES[use]
+    if service in ("vibi", "elevenlabs"):
+        if not isinstance(voice, dict):
+            raise DocuError("Hồ sơ này chưa chọn giọng cloud (cloud_voice); chọn giọng trong Cài đặt › Giọng đọc hoặc dùng "
+                            "update_profile_settings, hoặc bỏ voice_service/voice_key")
+        if service == "elevenlabs" and voice.get("provider") != "elevenlabs":
+            raise DocuError("Giọng MiniMax của hồ sơ chỉ đọc được qua Vibi.pro; dùng voice_service vibi")
+        return {"voice_service": service, "voice_key": key}
+    on = isinstance(voice, dict) and isinstance(choice.get("use"), dict) and choice["use"].get(use) is True
+    if on:
+        return {"voice_service": "profile", "voice_key": key}
+    if key is not None:
+        raise DocuError(f"Hồ sơ đang tắt giọng cloud cho {name}; dùng voice_service vibi hoặc elevenlabs để bật cho lần này")
+    return None
+
+
+def app_run(kind: str, request: dict[str, Any], voice: dict[str, Any], *, data_root: Path, next_step: str,
+            now: Callable[[], float] = time.time, token: Callable[[], str] = lambda: secrets.token_hex(4)) -> dict[str, Any]:
+    """A run with the cloud voice handed to the open app (inbox.rs::parse_tool / parse_render): the app adds the voice and
+    its keys; ``run_state`` follows it."""
+    when = now()
+    job_id = f"mcp-{time.strftime('%Y%m%d-%H%M%S', time.gmtime(when))}-{token()}"
+    write_json(_inbox(data_root) / f"{job_id}.json",
+               {"schema_version": SCHEMA_VERSION, "kind": kind, "id": job_id,
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)), "request": request,
+                **{name: value for name, value in voice.items() if value is not None}})
+    return {"request": job_id, "request_state": "WAITING_FOR_APP",
+            "message": "DubFlow phải đang mở: ứng dụng bắt đầu trong vài giây với giọng cloud của hồ sơ (khóa đủ credit được chọn "
+                       "trước khi đọc; khóa không rời ứng dụng).",
+            "next": next_step}
+
+
+def run_state(data_root: Path, value: Any) -> dict[str, Any]:
+    """A run handed to the app: WAITING_FOR_APP, IN_APP, STARTED (with where it runs: run, video or project), REJECTED
+    or FAILED."""
+    job_id = str(value or "")
+    if not ID.fullmatch(job_id):
+        raise DocuError("request phải là mã mcp-… mà công cụ trả về")
+    inbox = _inbox(data_root)
+    if (inbox / f"{job_id}.json").is_file():
+        return {"request": job_id, "request_state": "WAITING_FOR_APP", "message": "Chờ DubFlow nhận yêu cầu: hãy mở ứng dụng DubFlow"}
+    if (inbox / "rejected" / f"{job_id}.json").is_file():
+        return _answer(inbox, job_id) or {"request": job_id, "request_state": "REJECTED"}
+    if not (inbox / "accepted" / f"{job_id}.json").is_file():
+        raise DocuError("Không có yêu cầu này")
+    answer = _read(inbox / "results" / f"{job_id}.json") or {}
+    state = answer.get("state") if answer.get("state") in ("STARTED", "REJECTED", "FAILED") else "IN_APP"
+    found = {"request": job_id, "request_state": state, "message": str(answer.get("message") or "DubFlow đang nhận yêu cầu")[:400]}
+    for key in ("run", "video", "project"):
+        if state == "STARTED" and isinstance(answer.get(key), str):
+            found[key] = answer[key]
+    return found
+
+
+def narration_status(run: Path) -> dict[str, Any]:
+    """A documentary project's narration job (docu.rs NARRATION_JOB): its state and message."""
+    return _read(run / ".dubflow-work" / "narration" / "status.json") or {}
 
 
 def job_voice(args: dict[str, Any], *, data_root: Path, profile: dict[str, Any] | None) -> dict[str, Any]:

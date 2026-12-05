@@ -42,6 +42,7 @@ import { mountAgentSettings } from "./features/agent/view.ts";
 import { AGENT_NAV, navOfTool } from "./features/agent/model.ts";
 import { dubbingVoice, keyPlan, loadChoice as loadVibiChoice } from "./features/vibi/model.ts";
 import { creditsArgs, creditsReport, parseCreditsRequests } from "./features/vibi/credits.ts";
+import { parseAgentRuns, runCommand, startedReport } from "./features/vibi/agent_runs.ts";
 import { createVibiStudio, mountVibiSettings, vibiVoiceRow } from "./features/vibi/view.ts";
 import { mountProductStudio } from "./features/product/view.ts";
 import { MAX_VISUALS, shortDate } from "./features/product/model.ts";
@@ -1433,6 +1434,20 @@ async function takeInbox(): Promise<void> {
         report = { state: "FAILED", message: (error instanceof Error ? error.message : String(error)).slice(0, 400) };
       }
       await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
+    }
+    // An agent's Tổng hợp, Gói đăng bài or documentary narration with the cloud voice (Issue #1147): started here with
+    // the page's own command, so the voice keys never leave DubFlow.
+    for (const run of parseAgentRuns(taken)) {
+      let report: Record<string, unknown>;
+      try {
+        const start = runCommand(run, loadVibiChoice(), cpuOnly());
+        report = "refused" in start ? { state: "REJECTED", message: start.refused }
+          : startedReport(run, await invoke<unknown>(start.command, start.args));
+      } catch (error) {
+        report = { state: "REJECTED", message: (error instanceof Error ? error.message : String(error)).slice(0, 300) };
+      }
+      await invoke("inbox_report", { id: run.id, report }).catch(() => undefined);
+      if (report.state === "STARTED") showNotice(`Agent đã gửi yêu cầu. ${String(report.message)}`);
     }
   } catch {
     // An older host or a busy disk: the requests wait for the next look.

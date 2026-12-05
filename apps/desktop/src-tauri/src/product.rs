@@ -319,6 +319,12 @@ pub struct ProductRequest {
     /// the spec carries nothing new and the captions are the classic ones of before.
     #[serde(default)]
     subtitles: Option<SubtitleOptions>,
+    /// The profile's cloud voice (Vibi.pro, ElevenLabs) for the narration (Issue #1147) and its key plan; absent: VieNeu
+    /// (`voice_id`) as before. `voice_id` stays the voice read when no key can read the cloud one.
+    #[serde(default)]
+    vibi: Option<Value>,
+    #[serde(default)]
+    vibi_plan: Option<Value>,
 }
 
 /// The page's "Hiệu ứng phụ đề" (`subtitle_options` of product.json); a value left out takes its default.
@@ -634,12 +640,17 @@ pub fn product_render(request: ProductRequest) -> Result<String, String> {
             key = crate::ai_keys::job_key(&ai.provider)?.filter(|key| !key.trim().is_empty());
         }
     }
+    // Issue #1147: the cloud voice and its keys; nothing new when it is off, and the spec stays the one before.
+    let voice = match request.vibi.as_ref().filter(|value| !value.is_null()) {
+        Some(settings) => Some(crate::vibi::tool_narration(&work, settings, request.vibi_plan.as_ref())?),
+        None => None,
+    };
     let spec_path = work.join("spec.json");
     fs::write(&spec_path, serde_json::to_vec(&spec).map_err(|error| fail(error.to_string()))?)
         .map_err(|error| fail(format!("Không ghi được yêu cầu render: {error}")))?;
     fs::write(work.join("status.json"), r#"{"schema_version":1,"state":"RUNNING","done":0,"total":0,"message":"Đang khởi động…","videos":[]}"#)
         .map_err(|error| fail(format!("Không ghi được trạng thái: {error}")))?;
-    spawn_product(&root, &spec_path, &output, request.cpu_only, key)?;
+    spawn_product(&root, &spec_path, &output, request.cpu_only, key, voice)?;
     if let Some(dir) = &project {
         // The run is in the project's folder whatever happens here; the list in product.json is its history.
         let _ = crate::product_project::record_render(dir, &run_folder_name(&output), spec["variants"].as_array().map_or(0, Vec::len), "RUNNING");
@@ -651,8 +662,10 @@ fn run_folder_name(run: &Path) -> String {
     run.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_owned()
 }
 
-/// `python -m engine.dubflow.product` on a written spec; the AI key (if any) only in its environment.
-fn spawn_product(root: &Path, spec_path: &Path, output: &Path, cpu_only: bool, key: Option<String>) -> Result<(), String> {
+/// `python -m engine.dubflow.product` on a written spec; the AI key (if any) and the cloud voice keys (Issue #1147) only
+/// in its environment.
+fn spawn_product(root: &Path, spec_path: &Path, output: &Path, cpu_only: bool, key: Option<String>,
+                 voice: Option<(Vec<std::ffi::OsString>, Vec<crate::vibi::Secret>)>) -> Result<(), String> {
     let media = root.join("runtime").join("media");
     let mut command = Command::new(root.join("runtime").join("python.exe"));
     command.current_dir(root.join("app"))
@@ -676,6 +689,12 @@ fn spawn_product(root: &Path, spec_path: &Path, output: &Path, cpu_only: bool, k
     }
     if let Some(key) = key {
         command.env(crate::ai_keys::JOB_KEY_ENV, key);
+    }
+    if let Some((args, secrets)) = voice {
+        command.args(args);
+        for (name, secret) in secrets {
+            command.env(name, secret);
+        }
     }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
@@ -708,7 +727,10 @@ fn spawn_product(root: &Path, spec_path: &Path, output: &Path, cpu_only: bool, k
 pub fn product_rerender(output_dir: String, video: u32, cpu_only: bool) -> Result<(), String> {
     let dir = product_dir(&output_dir)?;
     let work = dir.join(".dubflow-work");
-    rerender_in(&dir, &work, video, |spec_path, key| spawn_product(&version_root()?, spec_path, &dir, cpu_only, key))
+    // A run read with a cloud voice keeps it (Issue #1147): its narration is reused in that voice.
+    rerender_in(&dir, &work, video, |spec_path, key| {
+        spawn_product(&version_root()?, spec_path, &dir, cpu_only, key, crate::vibi::narration_again(&work)?)
+    })
 }
 
 /// The terminal states a run can be rendered again from; anything else (running, unreadable) is refused.

@@ -185,7 +185,10 @@ def run_program(spec: Program, output_dir: Path, *, speaker: Callable[[Status], 
                 inspect: Callable[[Path], scene.StreamInfo], ffmpeg: Path,
                 ffmpeg_runner: Callable[[list[str], Path, Callable[[], bool]], None] = run_ffmpeg,
                 encoder: str = render.ENCODER, vision: Callable[..., Any] | None = None,
-                ask_text: AskText | None = None, producer_key: str = "") -> dict[str, Any]:
+                ask_text: AskText | None = None, producer_key: str = "",
+                before_speech: Callable[[list[str]], None] | None = None) -> dict[str, Any]:
+    """``before_speech`` hears every part's narration (drafted lines included) once, before the first is read: a cloud
+    voice plans its keys then (Issue #1147)."""
     work = output_dir / ".dubflow-work"
     work.mkdir(parents=True, exist_ok=True)
     folder = work / "mastering"
@@ -347,12 +350,16 @@ def run_program(spec: Program, output_dir: Path, *, speaker: Callable[[Status], 
             context = f"{title}: " if kind == "item" else ""
             status.write(message=f"{context}Đang đọc lời bình ({index}/{len(parts)})…")
             if voice is None:
+                if before_speech is not None:  # Issue #1147: the whole programme's narration, drafted lines included
+                    before_speech([part[2] for part in parts])
                 voice = speaker(status)
             speech = []
             for sentence in script.sentences(text):
                 check()
                 try:
                     speech.append((sentence, voice.speak(sentence)))
+                except CompilationError:  # a cloud voice's own reason (no credits left, …)
+                    raise
                 except Exception as error:
                     raise CompilationError(f"Không đọc được câu “{sentence[:80]}”. Hãy sửa câu này rồi thử lại.") from error
             spoken = [(s, len(samples) * 1000 // voice.sample_rate) for s, samples in speech]

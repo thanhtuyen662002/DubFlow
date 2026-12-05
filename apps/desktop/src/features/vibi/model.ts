@@ -51,8 +51,14 @@ export type VibiVoice = {
 
 export type VibiModel = { model_id: string; name: string; description: string; can_use_style?: boolean; can_use_speaker_boost?: boolean };
 
-/** Where DubFlow uses the chosen voice. */
-export type VibiUse = { dubbing: boolean; documentary: boolean };
+/** Where DubFlow uses the chosen voice: dubbing, documentary narration, and (Issue #1147) Bán hàng, Tổng hợp and Gói
+ * đăng bài, which read with VieNeu when theirs is off. */
+export type VibiUse = { dubbing: boolean; documentary: boolean; product: boolean; compilation: boolean; package: boolean };
+export type VibiUseName = keyof VibiUse;
+export const VIBI_USES: readonly VibiUseName[] = ["dubbing", "documentary", "product", "compilation", "package"];
+/** The tools that read Vietnamese with VieNeu on this computer unless their cloud voice switch is on (Issue #1147). */
+export type ToolUse = "product" | "compilation" | "package";
+const NO_USE: VibiUse = { dubbing: false, documentary: false, product: false, compilation: false, package: false };
 /**
  * How a job picks among the saved keys (Issue #1146, ADR-0066): "auto" reads with the first key whose credits cover the
  * whole job, the same ElevenLabs voice through the other service when its own keys are short; "same_service" never
@@ -187,16 +193,17 @@ export function withMegaProjects(settings: VibiSettings): VibiSettings {
 
 /** What the engine receives for one use: the language set by where the voice speaks. A Vibi voice is sent as it always was,
  * with its ElevenLabs owner when known (a job may read it with an ElevenLabs key, Issue #1146). */
-export function settingsFor(settings: VibiSettings, use: "dubbing" | "documentary"): Record<string, unknown> {
-  const language = use === "dubbing" ? (settings.provider === "elevenlabs" ? "vi" : "Vietnamese") : (settings.provider === "elevenlabs" ? "en" : "English");
+export function settingsFor(settings: VibiSettings, use: VibiUseName): Record<string, unknown> {
+  // Only documentary narration is English; every other use reads Vietnamese.
+  const language = use !== "documentary" ? (settings.provider === "elevenlabs" ? "vi" : "Vietnamese") : (settings.provider === "elevenlabs" ? "en" : "English");
   const { preview_url: _preview, service, owner_id: owner, ...rest } = settings;
   return { ...rest, ...(service === "elevenlabs" ? { service } : {}), ...(owner && settings.provider === "elevenlabs" ? { owner_id: owner } : {}),
     language_code: language };
 }
 
 /** Multilingual v2 has no Vietnamese (https://elevenlabs.io/docs/overview/models): a Vietnamese dub needs another model. */
-export function vietnameseAdvice(settings: VibiSettings, use: "dubbing" | "documentary"): string | null {
-  return use === "dubbing" && settings.provider === "elevenlabs" && settings.model_id === "eleven_multilingual_v2"
+export function vietnameseAdvice(settings: VibiSettings, use: VibiUseName): string | null {
+  return use !== "documentary" && settings.provider === "elevenlabs" && settings.model_id === "eleven_multilingual_v2"
     ? "Multilingual v2 không có tiếng Việt; lồng tiếng Việt nên chọn Turbo v2.5, Flash v2.5 hoặc v3." : null;
 }
 
@@ -232,10 +239,10 @@ export function loadChoice(storage: Pick<Storage, "getItem"> | null = safeStorag
     const value = JSON.parse(storage?.getItem(STORAGE) ?? "{}") as Record<string, unknown>;
     const use = (value.use ?? {}) as Record<string, unknown>;
     const settings = normalizeSettings(value.settings);
-    return { settings, use: { dubbing: Boolean(settings) && use.dubbing === true, documentary: Boolean(settings) && use.documentary === true },
-      key_choice: isKeyChoice(value.key_choice) ? value.key_choice : "auto" };
+    const on = Object.fromEntries(VIBI_USES.map((name) => [name, Boolean(settings) && use[name] === true])) as VibiUse;
+    return { settings, use: on, key_choice: isKeyChoice(value.key_choice) ? value.key_choice : "auto" };
   } catch {
-    return { settings: null, use: { dubbing: false, documentary: false }, key_choice: "auto" };
+    return { settings: null, use: { ...NO_USE }, key_choice: "auto" };
   }
 }
 
@@ -254,10 +261,26 @@ export type JobVoice = { service?: VibiService | "built_in"; key?: number };
 /** The `cloudVoice` argument of `start_job`: the voice when "Lồng tiếng" should use it, else null. A job that names a
  * service uses the profile's cloud voice even when the dubbing switch is off; "built_in" never does. */
 export function dubbingVoice(choice: VibiChoice, dubbing: boolean, job: JobVoice = {}): Record<string, unknown> | null {
-  if (!dubbing || !choice.settings || job.service === "built_in") return null;
-  if (!choice.use.dubbing && !job.service) return null;
+  return dubbing ? useVoice(choice, "dubbing", job) : null;
+}
+
+/** The cloud voice one use reads with (`vibi` of the tool's command), else null: the use's switch is on, or the job
+ * names a service ("profile" follows the switch); "built_in" never; MiniMax never through ElevenLabs. */
+export function useVoice(choice: VibiChoice, use: VibiUseName, job: { service?: VibiService | "built_in" | "profile" } = {}): Record<string, unknown> | null {
+  if (!choice.settings || job.service === "built_in") return null;
+  const named = job.service === "vibi" || job.service === "elevenlabs";
+  if (!choice.use[use] && !named) return null;
   if (job.service === "elevenlabs" && choice.settings.provider !== "elevenlabs") return null;
-  return settingsFor(choice.settings, "dubbing");
+  return settingsFor(choice.settings, use);
+}
+
+/** What a tool's command gets for its narration (Issue #1147): the cloud voice and key plan, or nothing (VieNeu). */
+export function toolVoice(choice: VibiChoice, use: ToolUse, job: { service?: VibiService | "built_in" | "profile"; key?: number } = {}):
+  { vibi: Record<string, unknown>; vibiPlan: Record<string, unknown> | null } | Record<string, never> {
+  const vibi = useVoice(choice, use, job);
+  if (!vibi) return {};
+  const service = job.service === "vibi" || job.service === "elevenlabs" ? job.service : undefined;
+  return { vibi, vibiPlan: keyPlan(choice, { ...(service ? { service } : {}), ...(job.key ? { key: job.key } : {}) }) };
 }
 
 /** The key plan sent with a cloud voice job (`cloudVoicePlan`, `vibiPlan`): the profile's key choice and the job's own

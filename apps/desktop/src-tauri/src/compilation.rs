@@ -36,6 +36,11 @@ pub struct CompilationRequest {
     items: Vec<CompilationItem>,
     output_root: Option<String>,
     cpu_only: bool,
+    /// The profile's cloud voice for the narration (Issue #1147) and its key plan; absent: VieNeu (`voice_id`) as before.
+    #[serde(default)]
+    vibi: Option<Value>,
+    #[serde(default)]
+    vibi_plan: Option<Value>,
 }
 
 pub(crate) fn text(value: &str, limit: usize, required: bool, spoken: bool) -> bool {
@@ -142,6 +147,10 @@ pub fn compilation_render(request: CompilationRequest) -> Result<String, String>
     let spec_path = work.join("spec.json");
     fs::write(&spec_path, serde_json::to_vec(&spec).map_err(|_| fail("Yêu cầu tổng hợp không hợp lệ"))?)
         .map_err(|_| fail("Không ghi được yêu cầu tổng hợp"))?;
+    let voice = match request.vibi.as_ref().filter(|value| !value.is_null()) {
+        Some(settings) => Some(crate::vibi::tool_narration(&work, settings, request.vibi_plan.as_ref())?),
+        None => None,
+    };
     write_status(&work, "RUNNING", "Đang khởi động tổng hợp…", total)?;
     let media = root.join("runtime/media");
     let mut command = Command::new(root.join("runtime/python.exe"));
@@ -151,6 +160,10 @@ pub fn compilation_render(request: CompilationRequest) -> Result<String, String>
         .arg("--ffprobe").arg(media.join("ffprobe.exe"))
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if request.cpu_only { command.arg("--cpu-only"); }
+    if let Some((args, secrets)) = voice {
+        command.args(args);
+        for (name, secret) in secrets { command.env(name, secret); }
+    }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     crate::engine_run::track(&work);

@@ -81,6 +81,33 @@ and settings. A MiniMax voice exists only on Vibi.pro.
      `built_in` turns it off.
    - Inbox options `voice_service`, `voice_key` (inbox.rs `OPTION_KEYS`); the queue job keeps them (`voiceService`,
      `voiceKey`).
+10. Every tool that narrates (Issue #1147) takes the profile's cloud voice with the same plan:
+    - The profile's `cloud_voice.use` gains `product` (Bán hàng), `compilation` (Tổng hợp) and `package` (Gói đăng
+      bài), off by default (VieNeu as before), beside `dubbing` and `documentary`. These tools read Vietnamese.
+    - The host writes the voice and its plan to `vibi_voice.json` in the run's work folder (`vibi.rs::tool_narration`)
+      and starts the engine with `--vibi <file>` and the keys of decision 6. A voice with no saved key still starts the
+      run (`tool_secrets`); the engine then reads with VieNeu.
+    - The engine (`tts/cloud_narration.py`) plans every sentence the run will read before the first is paid for:
+      Bán hàng the variants it makes, Tổng hợp its intro, leads and outro (raw compilations through `before_speech`,
+      once the parts are known), Gói đăng bài its intro and outro. A plan that fails (`KEY_MISSING`, `NO_CREDITS`,
+      settings a service refuses) leaves the run on VieNeu with the reason in its status, before any credit is spent.
+    - The voice's identity (`"vibi:" + VoiceSettings.identity()`) is decided before the run and names its narration:
+      Bán hàng keeps and reuses narration only in the same voice (`reuse.find`; a run with narration sidecars no longer
+      falls back to its captions), Tổng hợp and Gói đăng bài key their recipes with it, so VieNeu and cloud lines never
+      mix in one video.
+    - Made again (Bán hàng's re-render, a raw compilation's re-render), a run keeps the voice and plan it was made with
+      (`vibi.rs::narration_again` reads them back, without the old plan's choice of key), with the keys saved today.
+    - Agents: `create_product_video`, `create_compilation`, `package_video` and `narrate` gain `voice_service`
+      (`profile`, `vibi`, `elevenlabs`, `built_in`) and `voice_key`. `profile` follows the tool's switch; `vibi` or
+      `elevenlabs` turns the voice on for that run; `built_in` (or a switch that is off) leaves the run to the MCP
+      server with VieNeu, as before. A run with the cloud voice is started by the open app, which holds the keys:
+      the MCP server leaves an inbox request (`product_render` with `voice_service`, `voice_key`; new kinds
+      `compilation`, `package`, `docu_narrate` with only the keys the page's own command takes: inbox.rs
+      `COMPILATION_KEYS`, `PACKAGE_KEYS`, `NARRATE_KEYS`), the app checks it again (`agent_runs.ts`), starts the
+      page's command with the voice and its plan, and answers `STARTED` with the run, video or project. The agent
+      follows with `request` on `get_product_video` (as for a mastered render),
+      `get_compilation`, `get_video_job` and `narrate`, then as before. No key reaches the
+      MCP server or a project file.
 
 ## Consequences
 
@@ -90,5 +117,6 @@ and settings. A MiniMax voice exists only on Vibi.pro.
 - The estimate is the input text the job reads. Dubbing counts the translated subtitle lines (the phrases DubFlow joins
   them into have about the same characters); documentary narration counts the exact lines it reads and skips cached ones.
 - A rate the service changes is read at the time of the job; DubFlow keeps no price table.
-- Other tools that read a cloud voice (MCP narration, Bán hàng, Tổng hợp, Gói đăng bài) take the same plan through the
-  app in Issue #1147.
+- Bán hàng, Tổng hợp, Gói đăng bài and MCP narration take the same plan (decision 10). An agent's run with the cloud
+  voice needs the DubFlow app open; without it the request waits (`WAITING_FOR_APP`) and nothing is read.
+- A run's narration is kept per voice: turning a tool's cloud voice on or off makes its narration again, once.

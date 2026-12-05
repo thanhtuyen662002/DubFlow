@@ -14,6 +14,7 @@ import { isLevel, LEVEL_NAMES, LEVELS, levelText, parseFinalQc, qcMessage } from
 import { openReviewPanel } from "../mastering/review_panel.ts";
 import { PROVIDERS, type AiSession } from "../ai/provider.ts";
 import { parseVoiceCatalog, voiceOptionGroups } from "../voices/model.ts";
+import { loadChoice as loadVibiChoice, toolVoice } from "../vibi/model.ts";
 import { confirmDialog } from "../../shell/confirm.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -354,7 +355,8 @@ export function mountRawCompilation(invoke: Invoke, session: AiSession, host: Ra
         state.textContent = "";
         host.rerendered(dir);
       } else {
-        const dir = await invoke<string>("compilation_raw_render", { request });
+        // Issue #1147: the cloud voice when Tổng hợp's switch is on; every later Dựng lại keeps the voice the run began with
+        const dir = await invoke<string>("compilation_raw_render", { request: { ...request, ...toolVoice(loadVibiChoice(), "compilation") } });
         state.textContent = "";
         host.started(dir, request.title, request.items.length);
       }

@@ -26,6 +26,12 @@ pub struct PackageRequest {
     music_volume: f64,
     background: String,
     cpu_only: bool,
+    /// The profile's cloud voice for the opening and closing lines (Issue #1147) and its key plan; absent: VieNeu
+    /// (`voice_id`) as before.
+    #[serde(default)]
+    vibi: Option<Value>,
+    #[serde(default)]
+    vibi_plan: Option<Value>,
 }
 
 fn package_dir(output_path: &str) -> Result<PathBuf, String> {
@@ -128,6 +134,11 @@ pub fn package_video(request: PackageRequest) -> Result<(), String> {
     let spec_path = work.join("spec.json");
     fs::write(&spec_path, serde_json::to_vec(&spec).map_err(|_| fail("Yêu cầu đóng gói không hợp lệ"))?)
         .map_err(|_| fail("Không ghi được yêu cầu đóng gói"))?;
+    // Issue #1147: the cloud voice and its keys; nothing new when it is off, and the spec stays the one before.
+    let voice = match request.vibi.as_ref().filter(|value| !value.is_null()) {
+        Some(settings) => Some(crate::vibi::tool_narration(&work, settings, request.vibi_plan.as_ref())?),
+        None => None,
+    };
     write_status(&work, "RUNNING", "Đang khởi động đóng gói…")?;
     let media = root.join("runtime/media");
     let mut command = Command::new(root.join("runtime/python.exe"));
@@ -140,6 +151,10 @@ pub fn package_video(request: PackageRequest) -> Result<(), String> {
         .arg("--ffprobe").arg(media.join("ffprobe.exe"))
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     if request.cpu_only { command.arg("--cpu-only"); }
+    if let Some((args, secrets)) = voice {
+        command.args(args);
+        for (name, secret) in secrets { command.env(name, secret); }
+    }
     #[cfg(windows)]
     command.creation_flags(CREATE_NO_WINDOW);
     let mut child = command.spawn().map_err(|_| {

@@ -237,7 +237,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                         speech = []
                         for sentence in script.sentences(narration):
                             check()
-                            speech.append((sentence, voice.speak(sentence)))
+                            speech.append((sentence, voice.speak(sentence)))  # a cloud voice's CompilationError passes as is
                         check()
                         captions, planned_ms = script.captions([(s, len(samples) * 1000 // voice.sample_rate) for s, samples in speech])
                         wav = work / f"{name}.wav"

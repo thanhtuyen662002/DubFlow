@@ -465,7 +465,7 @@ class ReuseTests(unittest.TestCase):
     def ffmpeg(argv, cwd, cancelled):
         Path(argv[-1]).write_bytes(b"mp4")
 
-    def again(self, root: Path, previous: Path, **changes):
+    def again(self, root: Path, previous: Path, voice_identity: str | None = None, **changes):
         changes.setdefault("variants", ["Xin chào. Mua ngay hôm nay."])
         spec = job.load_spec(JobTests.write_spec(self, root, reuse_audio_from=str(previous), **changes))
         output = root / "DubFlow Output" / "Ban hang - x" / f"run-{len(list(previous.parent.iterdir())) + 1}"
@@ -475,7 +475,8 @@ class ReuseTests(unittest.TestCase):
             voice = FakeSpeaker()
             spoken.append(voice)
             return voice
-        result = job.run(spec, output, speaker=speaker, probe=lambda path: 1000, ffmpeg=Path("ffmpeg"), ffmpeg_runner=self.ffmpeg)
+        result = job.run(spec, output, speaker=speaker, probe=lambda path: 1000, ffmpeg=Path("ffmpeg"), ffmpeg_runner=self.ffmpeg,
+                         voice_identity=voice_identity)
         self.assertEqual(result["state"], "COMPLETED", result)
         return output, result, spoken
 
@@ -503,6 +504,28 @@ class ReuseTests(unittest.TestCase):
                     _, result, spoken = self.again(root, previous, **changes)
                     self.assertEqual(len(spoken), 1)
                     self.assertFalse(result["videos"][0]["reused_voice"])
+
+    def test_a_cloud_voices_narration_is_reused_only_in_that_voice(self):
+        """Issue #1147: a run read with the profile's cloud voice keeps VieNeu's voice_id in its request, so only its
+        records say which voice spoke; VieNeu never takes that narration for its own, nor the cloud voice VieNeu's."""
+        cloud = "vibi:" + "a" * 64
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            spec_path = JobTests.write_spec(self, root)
+            previous = root / "DubFlow Output" / "Ban hang - x" / "run-1"
+            result = job.run(job.load_spec(spec_path), previous, speaker=lambda status: FakeSpeaker(), probe=lambda path: 1000,
+                             ffmpeg=Path("ffmpeg"), ffmpeg_runner=self.ffmpeg, voice_identity=cloud)
+            self.assertEqual(result["state"], "COMPLETED", result)
+            shutil.copyfile(spec_path, previous / ".dubflow-work" / "spec.json")
+            self.assertEqual(json.loads((previous / ".dubflow-work" / "narration-2.json").read_text(encoding="utf-8"))["voice_id"], cloud)
+            _, result, spoken = self.again(root, previous)
+            self.assertEqual((len(spoken), result["videos"][0]["reused_voice"]), (1, False))
+            _, result, spoken = self.again(root, previous, voice_identity=cloud)
+            self.assertEqual((spoken, result["videos"][0]["reused_voice"]), ([], True))
+            (root / "other").mkdir()
+            vieneu = self.first_run(root / "other")
+            _, result, spoken = self.again(root / "other", vieneu, voice_identity=cloud)
+            self.assertEqual((len(spoken), result["videos"][0]["reused_voice"]), (1, False))
 
     def test_a_run_without_the_record_is_matched_by_its_request_and_captions(self):
         with TemporaryDirectory() as directory:

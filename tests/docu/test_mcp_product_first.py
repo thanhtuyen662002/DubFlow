@@ -118,6 +118,27 @@ class CreateOptionsTests(Base):
         written = json.loads((self.data / "control" / "inbox" / f"{strong['request']}.json").read_text(encoding="utf-8"))
         self.assertEqual(written["request"]["mastering"], "dynamic")
 
+    def test_the_cloud_voice_goes_through_the_app_inbox_without_mastering(self):
+        """Issue #1147: the profile's cloud voice for Bán hàng (its switch, or a service the agent names) is read by the
+        app, which holds the keys; without it the render is the MCP server's own, as before."""
+        self.assertIn("run", self.make())
+        with self.assertRaises(DocuError):  # no cloud voice chosen
+            self.make(voice_service="vibi")
+        from engine.dubflow.mcp import profiles
+        profiles.create_profile(self.data, {"name": "Kênh", "activate": True, "set": {"cloud_voice": {
+            "settings": {"provider": "minimax", "voice_id": "Vietnamese_Female", "model_id": "speech-2.8-hd"},
+            "use": {"dubbing": False, "documentary": False, "product": True}, "key_choice": "auto"}}})
+        before = len(self.spawned)
+        made = self.make(voice_key=2)
+        self.assertEqual((made["state"], len(self.spawned)), ("WAITING_FOR_APP", before), "the app starts it")
+        request = json.loads((self.data / "control" / "inbox" / f"{made['request']}.json").read_text(encoding="utf-8"))
+        self.assertEqual((request["kind"], request["voice_service"], request["voice_key"]), ("product_render", "profile", 2))
+        self.assertNotIn("mastering", request["request"])
+        self.assertIn("cloud voice", made["next"])
+        self.assertIn("run", self.make(voice_service="built_in"))
+        with self.assertRaises(DocuError):  # MiniMax is Vibi.pro's only
+            self.make(voice_service="elevenlabs")
+
     def test_the_request_is_followed_to_its_run(self):
         made = self.make(mastering_level="light")
         inbox = self.data / "control" / "inbox"

@@ -153,10 +153,14 @@ SETTINGS: tuple[Setting, ...] = (
             "studio; ElevenLabs settings are fractions (stability ~0.45, similarity_boost ~0.78, style ~0.15). key_choice "
             "(Issue #1146): auto (default) starts each job with the first saved key whose credits cover it, reading an "
             "ElevenLabs voice through the other service when its own keys are short; same_service never changes service; "
-            "in_order uses the saved order (the next key only when one runs dry). get_voice_credits shows every key's credits.",
-            {"settings": None, "use": {"dubbing": False, "documentary": False}, "key_choice": "auto"},
+            "in_order uses the saved order (the next key only when one runs dry). get_voice_credits shows every key's credits. "
+            "use.product, use.compilation, use.package (Issue #1147): Bán hàng, Tổng hợp and Gói đăng bài read with it too "
+            "(off: VieNeu on this computer, as before).",
+            {"settings": None, "use": {"dubbing": False, "documentary": False, "product": False, "compilation": False, "package": False},
+             "key_choice": "auto"},
             _object({"settings": {"anyOf": [{"type": "null"}, _VOICE_SETTINGS]},
-                     "use": _object({"dubbing": {"type": "boolean"}, "documentary": {"type": "boolean"}}, ["dubbing", "documentary"]),
+                     "use": _object({"dubbing": {"type": "boolean"}, "documentary": {"type": "boolean"}, "product": {"type": "boolean"},
+                                     "compilation": {"type": "boolean"}, "package": {"type": "boolean"}}, ["dubbing", "documentary"]),
                      "key_choice": {"enum": ["auto", "same_service", "in_order"]}},
                     ["settings", "use"])),
     Setting("export_loudness", "dubflow.edit.loudness", "flag",

@@ -735,13 +735,15 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
         ffmpeg: Path, ffmpeg_runner: Callable[[list[str], Path, Callable[[], bool]], None] = run_ffmpeg,
         encoder: str = render.ENCODER, inspect: Callable[[Path], Any] | None = None,
         vision: Callable[..., Any] | None = None, scanner: Callable[[], Any] | None = None,
-        ocr_identity: dict[str, Any] | None = None, after: Callable[[], Any] | None = None) -> dict[str, Any]:
+        ocr_identity: dict[str, Any] | None = None, after: Callable[[], Any] | None = None,
+        voice_identity: str | None = None) -> dict[str, Any]:
     """Render every variant; one variant's failure does not stop the next.
 
     A cancel request stops at the next sentence or video and ends a running
     render; finished videos are kept. ``scanner`` makes the text detector "Làm sạch hình" uses (``clean.py``) and
     ``ocr_identity`` names it in the scan cache; without them a clean option renders as it is, with a warning.
     ``has_sound`` says whether a clip has a sound track; a clip given a sound level (#1113) without one stays silent.
+    ``voice_identity`` names a cloud voice (Issue #1147) where narration is reused, in place of the VieNeu ``voice_id``.
     """
     work = output_dir / ".dubflow-work"
     work.mkdir(parents=True, exist_ok=True)
@@ -800,7 +802,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
             # What VieNeu reads: the script without the ``**`` of its marked words (#1141).
             plain = subtitles.unmarked(text)
             # The same script, voice and speed as in the earlier run: its narration, not the voice model.
-            reused = reuse.find(spec.reuse_from, plain, spec.voice_id, spec.speed) if spec.reuse_from is not None else None
+            reused = reuse.find(spec.reuse_from, plain, voice_identity or spec.voice_id, spec.speed) if spec.reuse_from is not None else None
             if reused is not None:
                 try:
                     reuse.copy(reused, narration)
@@ -822,6 +824,8 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                         if sentence not in cache:
                             try:
                                 cache[sentence] = voice.speak(sentence)
+                            except ProductError:  # a cloud voice's own reason (no credits left, …)
+                                raise
                             except Exception as error:
                                 raise ProductError(f"Không đọc được câu “{sentence[:80]}”. Hãy sửa câu này rồi thử lại.") from error
                         speech.append((sentence, cache[sentence]))
@@ -830,7 +834,8 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                     render.write_narration(narration, [samples for _, samples in speech], rate,
                                            lead_ms=script.LEAD_MS, gap_ms=script.GAP_MS, tail_ms=script.TAIL_MS)
                 # What this narration says, so a later Mẫu change can reuse it too.
-                reuse.write_sidecar(work, number, voice_id=spec.voice_id, speed=spec.speed, text=plain, sample_rate=rate, spoken=spoken)
+                reuse.write_sidecar(work, number, voice_id=voice_identity or spec.voice_id, speed=spec.speed, text=plain, sample_rate=rate,
+                                    spoken=spoken)
                 captions, total_ms = script.captions(spoken)
                 kinetic = None
                 if spec.subtitles is not None or subtitles.has_marks(text):

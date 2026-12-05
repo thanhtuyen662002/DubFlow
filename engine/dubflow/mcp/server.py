@@ -147,7 +147,12 @@ TOOLS = [
     _tool("narrate", "Speak the saved script into narration.wav (-16 LUFS), captions_en.srt and the timeline. The first run downloads "
           "the voice (about 370 MB). Unchanged lines are not spoken again.",
           {"project": _PROJECT, "voice": {"type": "string", "description": "voice_id from list_voices, e.g. am_michael"},
-           "speed": {"type": "number", "minimum": 0.8, "maximum": 1.2}}, ["project", "voice"]),
+           "speed": {"type": "number", "minimum": 0.8, "maximum": 1.2},
+           # Issue #1147: the profile's cloud voice (documentary switch, or a service named here) is read by the open app
+           "voice_service": cloud_voices.RUN_VOICE_SERVICE_ARG, "voice_key": cloud_voices.VOICE_KEY_ARG,
+           "request": {"type": "string", "description": "The request id a narration with the cloud voice returned: its state "
+                                                        "(WAITING_FOR_APP, IN_APP, STARTED with the narration's state, REJECTED)"}},
+          ["project", "voice"]),
     _tool("plan_visuals", "Cut the sources into B-roll slices for every scene (shots, burned-in captions, logos), like the page's "
           "Lập kế hoạch hình ảnh: each slice inside one camera shot (1.8-6.5 s), logos cropped away where possible, heavily "
           "watermarked sources last, plus a satellite fly-in at the script's coordinates and up to 4 data slides. Smooth and "
@@ -433,18 +438,20 @@ class Server:
         if name == "make_landscape_16x9":
             return outputs.make_landscape(args, install, probe=probe)
         if name == "package_video":
-            return outputs.package(args, install)
+            return outputs.package(args, install, data_root=install.model_root.parent)
         if name == "get_video_job":
-            return outputs.video_job(args.get("video"), str(args.get("kind") or ""))
+            return outputs.video_job(args.get("video"), str(args.get("kind") or ""), request=args.get("request"),
+                                     data_root=install.model_root.parent)
         if name == "cancel_video_job":
             return outputs.cancel_video_job(args.get("video"), str(args.get("kind") or ""))
         if name == "suggest_post":
             return outputs.suggest(args)
         if name == "create_compilation":
             return outputs.create_compilation(self._with_results_base(args), install,
-                                              record_run=studio.record_run(install.model_root.parent))
+                                              record_run=studio.record_run(install.model_root.parent),
+                                              data_root=install.model_root.parent)
         if name == "get_compilation":
-            return outputs.compilation(args.get("run"))
+            return outputs.compilation(args.get("run"), request=args.get("request"), data_root=install.model_root.parent)
         return outputs.list_compilations(roots())
 
     def allowed_roots(self) -> list[Path]:
@@ -613,6 +620,21 @@ class Server:
         if name == "save_script":
             return _text(intake.save_script(run, args.get("script")))
         if name == "narrate":
+            data_root = install.model_root.parent
+            if args.get("request") is not None:  # Issue #1147: a narration the app reads with the cloud voice
+                found = cloud_voices.run_state(data_root, args["request"])
+                if found["request_state"] == "STARTED":
+                    status = cloud_voices.narration_status(run)
+                    found.update(state=status.get("state"), message=status.get("message") or found["message"])
+                    if status.get("state") == "COMPLETED":
+                        found["next"] = "plan_visuals"
+                return _text(found)
+            voice = cloud_voices.tool_voice(args, data_root=data_root, use="documentary")
+            if voice is not None:
+                request = {"dir": str(run), "voice": str(args.get("voice") or ""), "speed": float(args.get("speed") or 1.0)}
+                return _text(cloud_voices.app_run("docu_narrate", request, voice, data_root=data_root,
+                                                  next_step="narrate with this project and request: this id until state is "
+                                                            "COMPLETED, then plan_visuals"))
             status = intake.narrate(run, app_root=install.app_root, model_root=install.model_root, ffmpeg=install.ffmpeg,
                                     voice=str(args.get("voice") or ""), speed=float(args.get("speed") or 1.0))
             if status.get("state") != "COMPLETED":

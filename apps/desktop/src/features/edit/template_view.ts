@@ -21,6 +21,7 @@ import {
 import { showSubtitleControls, subtitleControlsHtml, wireSubtitleControls } from "../product/subtitles.ts";
 import { isLevel } from "../mastering/model.ts";
 import { parseVoiceCatalog, voiceOptionGroups } from "../voices/model.ts";
+import { loadChoice as loadVibiChoice, toolVoice } from "../vibi/model.ts";
 import { formatClock, outputDuration, retargetEdit, serializeProject, type Edit, type Media } from "./model.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -498,7 +499,8 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
     await context.flush();
     field("state").textContent = "Đang bắt đầu dựng lại…";
     try {
-      const run = await invoke<string>("product_render", { request: { ...request, reuseAudioFrom: info.run } });
+      // Issue #1147: Bán hàng's cloud voice as the profile has it now (its narration is reused when it is the same voice)
+      const run = await invoke<string>("product_render", { request: { ...request, reuseAudioFrom: info.run, ...toolVoice(loadVibiChoice(), "product") } });
       running = run;
       const ticket = token;
       stopPolling();
