@@ -137,12 +137,17 @@ class RenderTests(unittest.TestCase):
 
     def test_command_maps_video_and_mixed_audio(self):
         segments = render.plan([render.Visual(Path("C:/a.jpg")), render.Visual(Path("C:/b.mp4"), 9000)], 8000)
-        argv = render.ffmpeg_argv(Path("ffmpeg.exe"), segments, Path("n.wav"), Path("m.mp3"), 0.2, 8000, Path("out.mp4"))
+        sound = render.sound_argv(Path("ffmpeg.exe"), segments, Path("n.wav"), Path("m.mp3"), 0.2, 8000, Path("s.wav"))
+        mix = sound[sound.index("-filter_complex") + 1]
+        self.assertIn("volume=0.20", mix)
+        self.assertIn("amix=inputs=2:duration=first", mix)
+        self.assertEqual(sound[sound.index("-t", sound.index("-filter_complex")) + 1], "8.000")
+        self.assertEqual(sound[-5:], ["-c:a", "pcm_f32le", "-f", "wav", "s.wav"])
+        argv = render.picture_argv(Path("ffmpeg.exe"), segments, Path("s.wav"), 8000, Path("out.mp4"))
         graph = argv[argv.index("-filter_complex") + 1]
         self.assertIn("concat=n=2:v=1:a=0[media]", graph)
         self.assertIn("subtitles=captions.ass[video]", graph)
-        self.assertIn("volume=0.20", graph)
-        self.assertIn("amix=inputs=2:duration=first", graph)
+        self.assertEqual(argv[argv.index("-map") + 1:argv.index("-map") + 4], ["[video]", "-map", "2:a"])
         self.assertEqual(argv[argv.index("-t", argv.index("-filter_complex")) + 1], "8.000")
         self.assertEqual(argv[-1], "out.mp4")
 
@@ -158,40 +163,43 @@ class RenderTests(unittest.TestCase):
         for backdrop, scale, place in ((render.Background(Path("C:/bg.png"), False), "scale=1080:720:", "overlay=0:1200[base]"),
                                        (render.Background(Path("C:/bg.png"), True), "scale=1080:1920:", "overlay=0:0[base]")):
             with self.subTest(full=backdrop.full_frame):
-                argv = render.ffmpeg_argv(Path("ffmpeg.exe"), segments, Path("n.wav"), Path("m.mp3"), 0.2, 4000, Path("out.mp4"), backdrop=backdrop)
+                argv = render.picture_argv(Path("ffmpeg.exe"), segments, Path("s.wav"), 4000, Path("out.mp4"), backdrop=backdrop)
                 graph = argv[argv.index("-filter_complex") + 1]
                 inputs = [argv[index + 1] for index, value in enumerate(argv) if value == "-i"]
-                self.assertEqual(inputs, [str(Path("C:/a.jpg")), "n.wav", "m.mp3", str(Path("C:/bg.png"))])
-                self.assertIn(f"[3:v]{scale}", graph)
+                self.assertEqual(inputs, [str(Path("C:/a.jpg")), "s.wav", str(Path("C:/bg.png"))])
+                self.assertIn(f"[2:v]{scale}", graph)
                 self.assertIn(place, graph)
                 self.assertIn("[base][media]overlay=0:0", graph)
-        plain = render.ffmpeg_argv(Path("ffmpeg.exe"), segments, Path("n.wav"), None, 0.2, 4000, Path("out.mp4"))
+        plain = render.picture_argv(Path("ffmpeg.exe"), segments, Path("s.wav"), 4000, Path("out.mp4"))
         self.assertIn("[panel]null[base]", plain[plain.index("-filter_complex") + 1])
 
     def test_the_focus_picks_the_part_of_the_background_kept(self):
         segments = render.plan([render.Visual(Path("C:/a.jpg"))], 4000)
         backdrop = render.background(Path("C:/bg.png"), 1080, 720, (0.25, 1.0))
-        graph = render.ffmpeg_argv(Path("ffmpeg.exe"), segments, Path("n.wav"), None, 0.2, 4000, Path("out.mp4"), backdrop=backdrop)
+        graph = render.picture_argv(Path("ffmpeg.exe"), segments, Path("s.wav"), 4000, Path("out.mp4"), backdrop=backdrop)
         graph = graph[graph.index("-filter_complex") + 1]
         self.assertIn("crop=1080:720:x='(iw-1080)*0.2500':y='(ih-720)*1.0000'", graph)
 
     def test_text_only_has_no_media_inputs_and_draws_a_gradient(self):
-        argv = render.ffmpeg_argv(Path("ffmpeg.exe"), [], Path("n.wav"), Path("m.mp3"), 0.2, 4000, Path("out.mp4"), media_height=0)
+        argv = render.picture_argv(Path("ffmpeg.exe"), [], Path("s.wav"), 4000, Path("out.mp4"), media_height=0)
         graph = argv[argv.index("-filter_complex") + 1]
-        self.assertEqual([argv[index + 1] for index, value in enumerate(argv) if value == "-i"], ["n.wav", "m.mp3"])
+        self.assertEqual([argv[index + 1] for index, value in enumerate(argv) if value == "-i"], ["s.wav"])
         self.assertIn("geq=r='20+(-6)*Y/(H-1)'", graph)
         self.assertIn("[base]subtitles=captions.ass[video]", graph)
-        self.assertIn("[0:a]aformat", graph)
+        self.assertIn("0:a", argv)
         self.assertNotIn("[media]", graph)
-        framed = render.ffmpeg_argv(Path("ffmpeg.exe"), [], Path("n.wav"), None, 0.2, 4000, Path("out.mp4"), media_height=0,
-                                    backdrop=render.Background(Path("C:/bg.png"), True, (0.5, 0.0)))
+        sound = render.sound_argv(Path("ffmpeg.exe"), [], Path("n.wav"), Path("m.mp3"), 0.2, 4000, Path("s.wav"))
+        self.assertEqual([sound[index + 1] for index, value in enumerate(sound) if value == "-i"], ["n.wav", "m.mp3"])
+        self.assertIn("[0:a]aformat", sound[sound.index("-filter_complex") + 1])
+        framed = render.picture_argv(Path("ffmpeg.exe"), [], Path("s.wav"), 4000, Path("out.mp4"), media_height=0,
+                                     backdrop=render.Background(Path("C:/bg.png"), True, (0.5, 0.0)))
         graph = framed[framed.index("-filter_complex") + 1]
         self.assertIn("[1:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920:x='(iw-1080)*0.5000':y='(ih-1920)*0.0000'", graph)
         self.assertIn("[panel][backdrop]overlay=0:0[base]", graph)
 
     def test_full_screen_media_fills_the_frame(self):
         segments = render.plan([render.Visual(Path("C:/a.jpg")), render.Visual(Path("C:/b.mp4"), 9000)], 8000)
-        graph = render.ffmpeg_argv(Path("ffmpeg.exe"), segments, Path("n.wav"), None, 0.2, 8000, Path("out.mp4"), media_height=1920)
+        graph = render.picture_argv(Path("ffmpeg.exe"), segments, Path("s.wav"), 8000, Path("out.mp4"), media_height=1920)
         graph = graph[graph.index("-filter_complex") + 1]
         self.assertIn("crop=1080:1920:x=", graph)
         self.assertIn("scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920", graph)
@@ -264,6 +272,15 @@ class JobTests(unittest.TestCase):
                 self.assertTrue((output / f"script-{number}.txt").is_file())
                 self.assertIn("Xin chào.", (output / f"captions-{number}.srt").read_text(encoding="utf-8"))
             self.assertEqual(commands[0][1], output / ".dubflow-work")
+            # #1164: each video is its sound, mixed on its own, then the picture encoding that sound as it is
+            self.assertEqual(len(commands), 4)
+            for number, ((sound, _), (picture, _)) in enumerate(zip(commands[::2], commands[1::2]), start=1):
+                wav = output / ".dubflow-work" / f"sound-{number}.wav"
+                self.assertEqual(sound[-1], str(wav))
+                self.assertNotIn("[video]", sound[sound.index("-filter_complex") + 1])
+                self.assertEqual(picture[picture.index(str(wav)) - 1], "-i")
+                self.assertEqual(picture[-1], str(output / ".dubflow-work" / f"video-{number}.partial.mp4"))
+                self.assertFalse(wav.exists(), "the mixed sound is not kept")
             status = json.loads((output / ".dubflow-work" / "status.json").read_text(encoding="utf-8"))
             self.assertEqual((status["state"], status["done"], status["total"]), ("COMPLETED", 2, 2))
 
@@ -282,7 +299,9 @@ class JobTests(unittest.TestCase):
                              measure=lambda path: measured.append(path) or (1080, 720), ffmpeg=Path("ffmpeg"), ffmpeg_runner=ffmpeg)
             self.assertEqual(result["state"], "COMPLETED")
             self.assertEqual(measured, [background])
-            self.assertTrue(all(str(background) in argv for argv in commands))
+            pictures = [argv for argv in commands if argv[-1].endswith(".mp4")]
+            self.assertEqual(len(pictures), 2)
+            self.assertTrue(all(str(background) in argv for argv in pictures))
             self.assertIn(",1,4,2,5,", (root / "out" / ".dubflow-work" / "captions.ass").read_text(encoding="utf-8"))
             with self.assertRaises(job.ProductError):
                 job.load_spec(self.write_spec(root, background=str(root / "spec.json")))
@@ -311,7 +330,7 @@ class JobTests(unittest.TestCase):
                              ffmpeg=Path("ffmpeg"), ffmpeg_runner=ffmpeg)
             self.assertEqual(result["state"], "COMPLETED")
             self.assertFalse(any(str(background) in argv for argv in commands))
-            self.assertIn("crop=1080:1920", commands[0][commands[0].index("-filter_complex") + 1])
+            self.assertIn("crop=1080:1920", commands[1][commands[1].index("-filter_complex") + 1])
 
     def test_text_only_needs_no_media_and_fills_the_frame_with_the_background(self):
         with TemporaryDirectory() as directory:
@@ -336,7 +355,7 @@ class JobTests(unittest.TestCase):
             result = job.run(spec, root / "out", speaker=lambda status: FakeSpeaker(), probe=probe, measure=measure,
                              ffmpeg=Path("ffmpeg"), ffmpeg_runner=ffmpeg)
             self.assertEqual(result["state"], "COMPLETED", result)
-            graph = commands[0][commands[0].index("-filter_complex") + 1]
+            graph = commands[1][commands[1].index("-filter_complex") + 1]
             self.assertIn("crop=1080:1920:x='(iw-1080)*0.2000':y='(ih-1920)*0.8000'", graph)
             ass = (root / "out" / ".dubflow-work" / "captions.ass").read_text(encoding="utf-8")
             self.assertIn("}Chiên không dầu", ass, "a 1.5 s video has room for one card")

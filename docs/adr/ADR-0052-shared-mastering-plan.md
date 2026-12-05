@@ -17,7 +17,7 @@ edited and rendered again without analysing the media again, and no place where
 
 1. **Planner, not renderer.** A new package `engine/dubflow/mastering/` decides;
    each workflow converts the plan into the input of the renderer it already uses
-   (`product/render.ffmpeg_argv`, `compilation/render`, `docu/roughcut` via
+   (`product/render.picture_argv`, `compilation/render`, `docu/roughcut` via
    `visual_plan.json`, `media/adapter`, or the Chỉnh sửa `ExportRequest`). No new
    FFmpeg render engine is added.
 2. **Contract `contracts/mastering/schema-v1.json`** defines two documents:

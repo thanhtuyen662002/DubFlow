@@ -134,18 +134,68 @@ def frame_counts(lengths_ms: Sequence[int]) -> list[int]:
     return out
 
 
-def ffmpeg_argv(ffmpeg: Path, segments: Sequence[Segment], narration: Path, music: Path | None,
-                music_volume: float, total_ms: int, output: Path, *, subtitles: str = "captions.ass",
-                encoder: str = ENCODER, backdrop: Background | None = None, media_height: int = MEDIA_HEIGHT,
-                ducking: bool = False, panel_color: str = PANEL_COLOR) -> list[str]:
-    """The FFmpeg command, run with the folder holding ``subtitles`` as its working directory.
+def sound_argv(ffmpeg: Path, segments: Sequence[Segment], narration: Path, music: Path | None, music_volume: float,
+               total_ms: int, output: Path, *, ducking: bool = False) -> list[str]:
+    """The FFmpeg command that mixes one video's sound on its own, into a float WAV ``total_ms`` long.
+
+    The narration, with the music under it (``ducking`` lowers it under the voice and fades it out over the last
+    second, #1113) and each heard clip's own sound (``Visual.sound`` above 0) cut to its segment's frames.
+
+    Mixed apart from the picture (``picture_argv`` maps this file as it is): a graph feeding both the picture and the
+    sound could stall for good near the end. FFmpeg 9 keeps waiting on a graph input that a filter closed while it
+    still wanted data (the music once the voice-keyed ducking ended, the voice once the sound reached ``-t``), so the
+    clip the picture still needed was never read (#1164). Here the graph has one output, and nothing is closed before
+    it ends: the music is read for exactly ``total_ms`` and the ducking's key is padded past the voice.
+    """
+    argv = [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(narration)]
+    total = _seconds(total_ms)
+    stereo = "aformat=sample_rates=48000:channel_layouts=stereo"
+    heard = [segment.visual.duration_ms is not None and segment.visual.sound > 0 for segment in segments]
+    duck = ducking and music is not None
+    filters = [f"[0:a]{stereo}" + (",asplit=2[voice][voiced];[voiced]apad[key]" if duck else "[voice]")]
+    layers = ["[voice]"]
+    if music is not None:
+        argv += ["-stream_loop", "-1", "-t", total, "-i", str(music)]
+        bed = f"[1:a]{stereo},volume={music_volume:.2f}"
+        if duck:
+            fade = f"{max(0, total_ms - FADE_OUT_MS) / 1000:.3f}"
+            filters.append(f"{bed}[music];[music][key]{DUCKING},afade=t=out:st={fade}:d={FADE_OUT_MS / 1000:.3f}[bed]")
+        else:
+            filters.append(f"{bed}[bed]")
+        layers.append("[bed]")
+    if any(heard):
+        # each segment's own sound (or silence), exactly as long as its frames, joined in order
+        frames = frame_counts([segment.duration_ms for segment in segments])
+        for index, segment in enumerate(segments):
+            samples = frames[index] * FRAME_SAMPLES
+            if heard[index]:
+                clip = argv.count("-i")
+                argv += ["-stream_loop", "-1", "-ss", _seconds(segment.offset_ms), "-t", _seconds(segment.duration_ms + READ_PAST_MS),
+                         "-i", str(segment.visual.path)]
+                level = min(MAX_CLIP_SOUND, segment.visual.sound)
+                filters.append(f"[{clip}:a:0]{stereo},volume={level:.3f},asetpts=N/SR/TB,apad=whole_len={samples},"
+                               f"atrim=end_sample={samples},asetpts=PTS-STARTPTS[snd{index}]")
+            else:
+                filters.append(f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=end_sample={samples},asetpts=PTS-STARTPTS[snd{index}]")
+        filters.append("".join(f"[snd{index}]" for index in range(len(segments))) + f"concat=n={len(segments)}:v=0:a=1[clips]")
+        layers.append("[clips]")
+    if len(layers) == 1:
+        filters[0] = f"[0:a]{stereo}[audio]"
+    else:
+        filters.append(f"{''.join(layers)}amix=inputs={len(layers)}:duration=first:dropout_transition=0:normalize=0[audio]")
+    argv += ["-filter_complex", ";".join(filters), "-map", "[audio]", "-t", total, "-c:a", "pcm_f32le", "-f", "wav", str(output)]
+    return argv
+
+
+def picture_argv(ffmpeg: Path, segments: Sequence[Segment], sound: Path, total_ms: int, output: Path, *,
+                 subtitles: str = "captions.ass", encoder: str = ENCODER, backdrop: Background | None = None,
+                 media_height: int = MEDIA_HEIGHT, panel_color: str = PANEL_COLOR) -> list[str]:
+    """The FFmpeg command that renders the video, run with the folder holding ``subtitles`` as its working directory.
 
     The photos and clips fill the top ``media_height`` rows: 1200 for "Bản tin", the whole frame for "Toàn màn hình".
-    "Chỉ chữ" has no segments: its text sits on the background, or on a gradient without one.
-
-    #1113, each off by default, which keeps the command exactly as before: ``ducking`` lowers the music under the
-    voice and fades it out over the last second; a clip whose ``Visual.sound`` is above 0 is heard at that level,
-    cut to its segment's frames; ``panel_color`` ("0xRRGGBB") is Bản tin's panel.
+    "Chỉ chữ" has no segments: its text sits on the background, or on a gradient without one. ``panel_color``
+    ("0xRRGGBB") is Bản tin's panel (#1113). ``sound`` (``sound_argv``'s WAV) is encoded as it is: the filter graph
+    makes the picture only (#1164).
     """
     argv = [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y"]
     filters = []
@@ -176,8 +226,8 @@ def ffmpeg_argv(ffmpeg: Path, segments: Sequence[Segment], narration: Path, musi
         cover = f"{segment.cover}," if segment.cover else ""
         filters.append(f"[{index}:v]{cover}{fit},setsar=1,fps={FPS},format=yuv420p,tpad=stop_mode=clone:stop=2,"
                        f"trim=end_frame={frames[index]},setpts=PTS-STARTPTS[v{index}]")
-    voice = len(segments)
-    argv += ["-i", str(narration)]
+    audio = len(segments)
+    argv += ["-i", str(sound)]
     total = _seconds(total_ms)
     if segments:
         filters.append("".join(f"[v{index}]" for index in range(len(segments))) + f"concat=n={len(segments)}:v=1:a=0[media]")
@@ -187,55 +237,15 @@ def ffmpeg_argv(ffmpeg: Path, segments: Sequence[Segment], narration: Path, musi
     if backdrop is None:
         filters.append("[panel]null[base]")
     else:
-        # After the narration and the music, so their input numbers stay put.
-        image = voice + (2 if music is not None else 1)
         height = HEIGHT if backdrop.full_frame else HEIGHT - MEDIA_HEIGHT
-        filters.append(f"[{image}:v]{_cover(WIDTH, height, backdrop.focus)},setsar=1,fps={FPS},format=yuv420p[backdrop]")
+        filters.append(f"[{audio + 1}:v]{_cover(WIDTH, height, backdrop.focus)},setsar=1,fps={FPS},format=yuv420p[backdrop]")
         filters.append(f"[panel][backdrop]overlay=0:{0 if backdrop.full_frame else MEDIA_HEIGHT}[base]")
+        argv += ["-loop", "1", "-framerate", str(FPS), "-t", total, "-i", str(backdrop.path)]
     if segments:
         filters.append(f"[base][media]overlay=0:0:eof_action=repeat,subtitles={subtitles}[video]")
     else:
         filters.append(f"[base]subtitles={subtitles}[video]")
-    stereo = "aformat=sample_rates=48000:channel_layouts=stereo"
-    heard = [segment.visual.duration_ms is not None and segment.visual.sound > 0 for segment in segments]
-    if not any(heard) and not (ducking and music is not None):
-        # the mix before #1113, unchanged
-        if music is None:
-            filters.append(f"[{voice}:a]{stereo}[audio]")
-        else:
-            argv += ["-stream_loop", "-1", "-i", str(music)]
-            filters.append(f"[{voice}:a]{stereo}[voice]")
-            filters.append(f"[{voice + 1}:a]{stereo},volume={music_volume:.2f}[bed]")
-            filters.append("[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[audio]")
-    else:
-        duck = ducking and music is not None
-        filters.append(f"[{voice}:a]{stereo}" + (",asplit=2[voice][key]" if duck else "[voice]"))
-        layers = ["[voice]"]
-        if music is not None:
-            argv += ["-stream_loop", "-1", "-i", str(music)]
-            bed = f"[{voice + 1}:a]{stereo},volume={music_volume:.2f}"
-            if duck:
-                fade = f"{max(0, total_ms - FADE_OUT_MS) / 1000:.3f}"
-                filters.append(f"{bed}[music];[music][key]{DUCKING},afade=t=out:st={fade}:d={FADE_OUT_MS / 1000:.3f}[bed]")
-            else:
-                filters.append(f"{bed}[bed]")
-            layers.append("[bed]")
-        if any(heard):
-            # each segment's own sound (or silence), exactly as long as its frames, joined in order
-            for index, segment in enumerate(segments):
-                samples = frames[index] * FRAME_SAMPLES
-                if heard[index]:
-                    level = min(MAX_CLIP_SOUND, segment.visual.sound)
-                    filters.append(f"[{index}:a:0]{stereo},volume={level:.3f},asetpts=N/SR/TB,apad=whole_len={samples},"
-                                   f"atrim=end_sample={samples},asetpts=PTS-STARTPTS[snd{index}]")
-                else:
-                    filters.append(f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=end_sample={samples},asetpts=PTS-STARTPTS[snd{index}]")
-            filters.append("".join(f"[snd{index}]" for index in range(len(segments))) + f"concat=n={len(segments)}:v=0:a=1[clips]")
-            layers.append("[clips]")
-        filters.append(f"{''.join(layers)}amix=inputs={len(layers)}:duration=first:dropout_transition=0:normalize=0[audio]")
-    if backdrop is not None:
-        argv += ["-loop", "1", "-framerate", str(FPS), "-t", total, "-i", str(backdrop.path)]
-    argv += ["-filter_complex", ";".join(filters), "-map", "[video]", "-map", "[audio]", "-t", total,
+    argv += ["-filter_complex", ";".join(filters), "-map", "[video]", "-map", f"{audio}:a", "-t", total,
              "-c:v", encoder, "-b:v", VIDEO_BITRATE, "-pix_fmt", "yuv420p", "-r", str(FPS),
              "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "-f", "mp4", str(output)]
     return argv
