@@ -1,5 +1,6 @@
 import type { QueueJob } from "../queue/model.ts";
 import type { TextLook } from "../edit/model.ts";
+import { ENGLISH, fitsLanguage } from "./language.ts";
 
 export const CHAPTER_ORDER = ["HOOK", "PROBLEM", "ENGINEERING_SOLUTION", "CRITICAL_EVALUATION"] as const;
 export type ChapterType = typeof CHAPTER_ORDER[number];
@@ -300,11 +301,10 @@ export function applyFlags(chapters: readonly DocuChapter[], checked: readonly D
   }
 }
 
-/** Mostly plain Latin letters: English, not Vietnamese or Chinese (engine/dubflow/docu/script.py has the same rule). */
+/** Mostly plain Latin letters: English, not Vietnamese or Chinese (engine/dubflow/docu/script.py has the same rule; a voice
+ * in another Latin-script language takes its own, ./language.ts, #1175). */
 export function isEnglish(text: string): boolean {
-  const letters = text.match(/\p{L}/gu)?.length ?? 0;
-  const plain = text.match(/[A-Za-z]/g)?.length ?? 0;
-  return letters === 0 || plain / letters >= 0.95;
+  return fitsLanguage(text, ENGLISH);
 }
 
 export function hasNarration(chapters: readonly DocuChapter[]): boolean {

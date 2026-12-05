@@ -36,6 +36,19 @@ assert.equal(settingsFor(fresh, "documentary").language_code, "en");
 assert.equal(settingsFor(fresh, "dubbing").language_code, "vi");
 assert.equal(settingsFor(minimax, "dubbing").language_code, "Vietnamese");
 assert.equal("preview_url" in settingsFor(fresh, "dubbing"), false);
+// #1175: documentary narration reads the voice's own Latin-script language_code (ISO code for ElevenLabs, English name for
+// MiniMax), else English; every other use still reads Vietnamese.
+const german = normalizeSettings({ ...fresh, language_code: "de" });
+assert.equal(german.language_code, "de");
+assert.equal(settingsFor(german, "documentary").language_code, "de");
+assert.equal(settingsFor(german, "dubbing").language_code, "vi");
+assert.equal(settingsFor({ ...german, language_code: "German" }, "documentary").language_code, "de");
+assert.equal(settingsFor({ ...minimax, language_code: "de" }, "documentary").language_code, "German");
+assert.equal(settingsFor({ ...minimax, language_code: "German" }, "product").language_code, "Vietnamese");
+for (const code of ["vi", "Vietnamese", "zh", "ja", "en"]) {
+  assert.equal(settingsFor({ ...fresh, language_code: code }, "documentary").language_code, "en", code);
+  assert.equal(settingsFor({ ...minimax, language_code: code }, "documentary").language_code, "English", code);
+}
 
 assert.equal(settingsSummary(fresh), "Arnold · ElevenLabs Turbo v2.5 · ổn định 45 % · rõ 78 % · kịch tính 15 %");
 assert.ok(settingsSummary(minimax).includes("MiniMax Speech 2.8 HD"));

@@ -155,7 +155,10 @@ SETTINGS: tuple[Setting, ...] = (
             "ElevenLabs voice through the other service when its own keys are short; same_service never changes service; "
             "in_order uses the saved order (the next key only when one runs dry). get_voice_credits shows every key's credits. "
             "use.product, use.compilation, use.package (Issue #1147): Bán hàng, Tổng hợp and Gói đăng bài read with it too "
-            "(off: VieNeu on this computer, as before).",
+            "(off: VieNeu on this computer, as before). settings.language_code (#1175): documentary narration reads in it "
+            "when it names a Latin-script language (de, fr, es, it, pt, nl, pl…; MiniMax: German, French…), else in English "
+            "(Multilingual v2 reads the script's own language); every other use reads Vietnamese. The script must be in "
+            "that language.",
             {"settings": None, "use": {"dubbing": False, "documentary": False, "product": False, "compilation": False, "package": False},
              "key_choice": "auto"},
             _object({"settings": {"anyOf": [{"type": "null"}, _VOICE_SETTINGS]},

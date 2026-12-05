@@ -4,6 +4,7 @@ import {
   isEnglish, narrationStale, normalizeScript, parseCapcut, parseLabels, parseMcp, parseRender, parseVisual, planStale, parseNarration, parseOpen, parseRuns, parseVoices, quantityLines, renumberScenes, sourceLines,
 } from "../src/features/docu/model.ts";
 import { writeChapter, writeScript } from "../src/features/docu/ai.ts";
+import { ANY_LATIN, ENGLISH, fitsLanguage, latinLanguage, narrationLanguage } from "../src/features/docu/language.ts";
 import { addText, createEdit } from "../src/features/edit/model.ts";
 import { calloutTexts, parseMcpActivity, parseRenderOptions, renderOptionsChanged } from "../src/features/docu/model.ts";
 
@@ -154,6 +155,30 @@ assert.equal(parseOpen({ dir: "D:/run", spec: { schema_version: 1, sources: [] }
 assert.equal(isEnglish("Engineers poured 280 million cubic feet of concrete into the Baihetan canyon."), true);
 assert.equal(isEnglish("Những nỗ lực tự cứu lấy mình đều thất bại."), false);
 assert.equal(isEnglish("坝高289米"), false);
+// #1175: the same rule as engine/dubflow/docu/script.py; a German (or other Latin-script) voice takes its own language.
+const GERMAN = "Über einer Schlucht im Südwesten Chinas hängt die höchste Brücke der Welt, 625 Meter über dem Fluss. "
+  + "Ein Stein vom Rand fällt über elf Sekunden lang. Das One World Trade Center fände darunter Platz.";
+const VIETNAMESE = "Những nỗ lực tự cứu lấy mình đều thất bại.";
+assert.equal(isEnglish(GERMAN), false, "an English voice keeps today's rule");
+assert.equal(isEnglish("The Baihetan dam, near Zürich-style café towns, cost $4.8 billion."), true);
+const germanVoice = narrationLanguage("de", "eleven_turbo_v2_5");
+assert.deepEqual([germanVoice.code, germanVoice.name], ["de", "tiếng Đức"]);
+assert.equal(narrationLanguage("German", "speech-2.8-hd"), germanVoice);
+assert.equal(narrationLanguage("de-DE"), germanVoice);
+assert.equal(narrationLanguage("en", "eleven_multilingual_v2"), ANY_LATIN);
+for (const [code, model] of [["en", "eleven_turbo_v2_5"], ["English", "speech-2.8-hd"], ["vi", "eleven_v3"], ["ja", ""], ["", ""], [undefined, undefined]]) {
+  assert.equal(narrationLanguage(code, model), ENGLISH, `${code} ${model}`);
+}
+assert.equal(latinLanguage("Vietnamese"), null);
+for (const language of [germanVoice, ANY_LATIN, narrationLanguage("fr")]) {
+  assert.equal(fitsLanguage(GERMAN, language), true, language.code);
+  assert.equal(fitsLanguage("Ça coûte cher : 4,8 milliards, à Zürich et Łódź.", language), true);
+  assert.equal(fitsLanguage(VIETNAMESE, language), false);
+  assert.equal(fitsLanguage(VIETNAMESE.normalize("NFD"), language), false, "decomposed too");
+  assert.equal(fitsLanguage("Cây cầu cao nhất thế giới nằm ở Quý Châu.", language), false);
+  assert.equal(fitsLanguage("坝高289米", language), false);
+  assert.equal(fitsLanguage("2021 — 289", language), true);
+}
 assert.equal(calls.every(call => call.request.language === "en"), true);
 const vietnamese = { recommended_bgm_mood: "epic_build", scenes: [{ narration_text: "Những nỗ lực tự cứu lấy mình đều thất bại.",
   matched_source_refs: [], visual_search_tags: [], on_screen_graphic: null, ambient_sfx_tag: null }] };

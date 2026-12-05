@@ -7,16 +7,21 @@ from pathlib import Path
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+import unicodedata
 import unittest
 import wave
 
 from engine.dubflow.docu import narration, script as docu_script, units
 from engine.dubflow.docu.project import DocuError
-from engine.dubflow.tts import kokoro
+from engine.dubflow.tts import elevenlabs, kokoro
 
 FFMPEG = os.environ.get("DUBFLOW_TEST_FFMPEG") or shutil.which("ffmpeg")
 ROOT = Path(__file__).resolve().parents[2]
 RATE = 24_000
+# #1175: an ordinary German scene; 94.3 % of its letters are plain a–z.
+GERMAN = ("Über einer Schlucht im Südwesten Chinas hängt die höchste Brücke der Welt, 625 Meter über dem Fluss. "
+          "Ein Stein vom Rand fällt über elf Sekunden lang. Das One World Trade Center fände darunter Platz.")
+VIETNAMESE = "Những nỗ lực tự cứu lấy mình đều thất bại."
 
 
 class FakeVoice:
@@ -70,6 +75,45 @@ class SentenceTests(unittest.TestCase):
         self.assertTrue(docu_script.is_english("The Baihetan dam, near Zürich-style café towns, cost $4.8 billion."))
         self.assertFalse(docu_script.is_english("坝高289米"))
         self.assertTrue(docu_script.is_english("2021 — 289"))
+
+    def test_the_guard_follows_the_voice_language(self):
+        """#1175: a German scene is refused only by an English voice; Vietnamese and Chinese are refused by every voice."""
+        german = docu_script.narration_language("de", "eleven_turbo_v2_5")
+        self.assertEqual((german.code, german.name), ("de", "tiếng Đức"))
+        self.assertEqual(docu_script.narration_language("German", "speech-2.8-hd"), german, "MiniMax names the language")
+        self.assertEqual(docu_script.narration_language("de-DE"), german)
+        self.assertIs(docu_script.narration_language("en", "eleven_multilingual_v2"), docu_script.ANY_LATIN)
+        for code, model in (("en", "eleven_turbo_v2_5"), ("English", "speech-2.8-hd"), ("vi", "eleven_v3"), ("ja", ""), ("", "")):
+            self.assertIs(docu_script.narration_language(code, model), docu_script.ENGLISH, (code, model))
+        self.assertIsNone(docu_script.latin_language("Vietnamese"))
+        self.assertLessEqual(docu_script.AUTO_LANGUAGE_MODELS, elevenlabs.NO_LANGUAGE_CODE)
+
+        self.assertFalse(docu_script.is_english(GERMAN), "an English voice keeps today's rule")
+        for language in (german, docu_script.ANY_LATIN, docu_script.narration_language("fr")):
+            self.assertTrue(docu_script.fits_language(GERMAN, language), language)
+            self.assertTrue(docu_script.fits_language("Ça coûte cher : 4,8 milliards, à Zürich et Łódź.", language), language)
+            self.assertFalse(docu_script.fits_language(VIETNAMESE, language), language)
+            self.assertFalse(docu_script.fits_language(unicodedata.normalize("NFD", VIETNAMESE), language), "decomposed too")
+            self.assertFalse(docu_script.fits_language("Cây cầu cao nhất thế giới nằm ở Quý Châu.", language), language)
+            self.assertFalse(docu_script.fits_language("坝高289米", language), language)
+            self.assertTrue(docu_script.fits_language("2021 — 289", language))
+
+        value = script()
+        value["chapters"][0]["scenes"][0]["narration_text"] = GERMAN
+        with self.assertRaises(DocuError) as caught:
+            narration.plan(value)
+        self.assertEqual(caught.exception.message, "Các cảnh sc_001 chưa viết bằng tiếng Anh; hãy sửa rồi tạo lời đọc")
+        spoken = [piece.text for piece in narration.plan(value, german)]
+        self.assertEqual(spoken[:3], ["Über einer Schlucht im Südwesten Chinas hängt die höchste Brücke der Welt, 625 Meter über dem Fluss.",
+                                      "Ein Stein vom Rand fällt über elf Sekunden lang.", "Das One World Trade Center fände darunter Platz."])
+        self.assertEqual(spoken, [piece.text for piece in narration.plan(value, docu_script.ANY_LATIN)])
+        value["chapters"][1]["scenes"][0]["narration_text"] = VIETNAMESE
+        with self.assertRaises(DocuError) as caught:
+            narration.plan(value, german)
+        self.assertEqual(caught.exception.message, "Các cảnh sc_004 chưa viết bằng tiếng Đức; hãy sửa rồi tạo lời đọc")
+        with self.assertRaises(DocuError) as caught:
+            narration.plan(value, docu_script.ANY_LATIN)
+        self.assertIn("sc_004 chưa viết bằng tiếng Anh hoặc một tiếng viết bằng chữ Latinh", caught.exception.message)
 
     def test_plan_pauses(self):
         pieces = narration.plan(script())
