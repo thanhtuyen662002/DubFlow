@@ -9,6 +9,14 @@
 * ``pop_chunk`` (Bật nảy từng cụm): each 3–5 word chunk bounces in; keywords in the highlight colour.
 * ``slide_fade`` (Trượt mượt): each 4–6 word chunk slides up and fades in; keywords in the highlight colour.
 
+#1168, each off unless asked, so the tracks of before stay byte for byte:
+
+* ``backdrop`` (Nền tối mờ sau chữ): a rounded box of translucent black (BACKDROP_ALPHA) behind each dynamic chunk, so
+  white words and the gold highlight read even on a white product or a checked bed.
+* ``strong`` (Toàn màn hình's 9:16 safe area): a thicker outline and a darker, longer shadow for the dynamic styles.
+* ``tight`` (with either of those): the dynamic chunks fade out in at most TIGHT_FADE_MS, and a sentence's last chunk
+  ends at the next cut of the picture instead of lingering into the next shot.
+
 Word timing: VieNeu gives one length per sentence (``narration-<n>.json``), so each sentence's speech is first trimmed
 of its silent ends, measured on ``narration-<n>.wav``, then shared between its words by their spoken syllables (a
 number is read as several) plus a pause after ``,`` ``;`` ``:`` ``—`` ``…``.
@@ -100,6 +108,16 @@ SLIDE = (22, 200, 90, 40)         # slide_fade: up 22 px over 200 ms, fade in 90
 BOX_MOVE_MS = 90
 BOX_HEIGHT = 1.15                 # word_box: the box's height in font sizes
 SHADOW_ALPHA = 0x50
+#: "Nền tối mờ sau chữ" (#1168): black at this ASS alpha (0x70: 56 % opaque) behind a chunk, BACKDROP_HEIGHT font sizes
+#: tall with BACKDROP_PAD font sizes each side and corners of BACKDROP_RADIUS of its height.
+BACKDROP_ALPHA = 0x70
+BACKDROP_HEIGHT = 1.5
+BACKDROP_PAD = 0.4
+BACKDROP_RADIUS = 0.3
+#: Toàn màn hình's safe area (#1168): the dynamic styles' outline and shadow this much thicker, the shadow this dark.
+STRONG_OUTLINE, STRONG_SHADOW, STRONG_SHADOW_ALPHA = 2, 2, 0x30
+#: ``tight``: a dynamic chunk fades out in at most this long.
+TIGHT_FADE_MS = 30
 #: A pause after a word ending with these, in syllables.
 PAUSES = {",": 0.55, ";": 0.7, ":": 0.6, "—": 0.6, "–": 0.6, "…": 0.9, ".": 0.8, "!": 0.8, "?": 0.8}
 #: Words that stay with the number before them ("150 nghìn", "3 giây", "100 phần trăm").
@@ -127,6 +145,8 @@ class Options:
     position: str = "auto"
     font_scale: float = 1.0
     emphasize_keywords: bool = True
+    # "Nền tối mờ sau chữ" (#1168): only the dynamic styles draw it
+    backdrop: bool = False
 
     @property
     def dynamic(self) -> bool:
@@ -134,7 +154,8 @@ class Options:
 
     def to_dict(self) -> dict[str, Any]:
         return {"style": self.style, "text_color": _hex(self.text_color), "highlight_color": _hex(self.highlight_color),
-                "position": self.position, "font_scale": self.font_scale, "emphasize_keywords": self.emphasize_keywords}
+                "position": self.position, "font_scale": self.font_scale, "emphasize_keywords": self.emphasize_keywords,
+                "backdrop": self.backdrop}
 
 
 def _hex(rgb: int) -> str:
@@ -170,6 +191,7 @@ def normalize(value: Any) -> dict[str, Any]:
     falls back to the default; a scale is clamped to 0.85–1.3 and rounded to 2 decimals."""
     value = value if isinstance(value, dict) else {}
     style, position, keywords = value.get("style"), value.get("position"), value.get("emphasize_keywords")
+    backdrop = value.get("backdrop")
     scale = _scale(value.get("font_scale"))
     return {
         "style": style if isinstance(style, str) and style in STYLES else "classic",
@@ -178,6 +200,8 @@ def normalize(value: Any) -> dict[str, Any]:
         "position": position if isinstance(position, str) and position in POSITIONS else "auto",
         "font_scale": 1.0 if scale is None else scale,
         "emphasize_keywords": keywords if isinstance(keywords, bool) else True,
+        # absent in a project from before #1168: off, as it rendered then
+        "backdrop": backdrop if isinstance(backdrop, bool) else False,
     }
 
 
@@ -185,7 +209,8 @@ def from_spec(value: Any) -> Options | None:
     """A render spec's ``subtitles``; None when absent. Strict: anything malformed raises ValueError."""
     if value is None:
         return None
-    if type(value) is not dict or set(value) - {"style", "text_color", "highlight_color", "position", "font_scale", "emphasize_keywords"}:
+    if type(value) is not dict or set(value) - {"style", "text_color", "highlight_color", "position", "font_scale", "emphasize_keywords",
+                                                 "backdrop"}:
         raise ValueError("subtitles")
     style = value.get("style", "classic")
     position = value.get("position", "auto")
@@ -193,10 +218,11 @@ def from_spec(value: Any) -> Options | None:
     raw_scale = value.get("font_scale", 1.0)
     scale = _scale(raw_scale)
     keywords = value.get("emphasize_keywords", True)
+    backdrop = value.get("backdrop", False)
     if style not in STYLES or position not in POSITIONS or text is None or highlight is None or scale is None \
-            or not MIN_SCALE <= raw_scale <= MAX_SCALE or type(keywords) is not bool:
+            or not MIN_SCALE <= raw_scale <= MAX_SCALE or type(keywords) is not bool or type(backdrop) is not bool:
         raise ValueError("subtitles")
-    return Options(style, int(text[1:], 16), int(highlight[1:], 16), position, scale, keywords)
+    return Options(style, int(text[1:], 16), int(highlight[1:], 16), position, scale, keywords, backdrop)
 
 
 # ---- **từ khóa** marks -------------------------------------------------------------------------------------------------
@@ -635,7 +661,11 @@ def _floor10(ms: int) -> int:
     return max(0, ms) // 10 * 10
 
 
-def kinetic_y(template: str, position: str) -> int:
+def kinetic_y(template: str, position: str, safe: Any = None, size: int = 0) -> int:
+    """The middle of the caption line; with Toàn màn hình's safe area (``layout.Safe``, #1168) the lower third is
+    KINETIC_RISE font sizes above the bottom of its band."""
+    if safe is not None and template == "toan-man-hinh" and position in ("auto", "lower"):
+        return safe.kinetic_bottom - _half_up(layout.KINETIC_RISE * size)
     ys = KINETIC_Y.get(template, KINETIC_Y["ban-tin"])
     return ys.get(position, ys["auto"])
 
@@ -656,9 +686,10 @@ def _inline(words: Sequence[str], coloured: set[int], indexes: Sequence[int], te
     return " ".join(parts)
 
 
-def _classic_track(options: Options, captions: Sequence[script.Caption], text: str, template: str, look: Any, outlined: bool) -> Track:
+def _classic_track(options: Options, captions: Sequence[script.Caption], text: str, template: str, look: Any, outlined: bool,
+                   safe: Any = None) -> Track:
     if template == "toan-man-hinh":
-        place = layout.TOAN_MAN_HINH["caption"]
+        place = layout.TOAN_MAN_HINH["caption"] if safe is None else safe.caption
         if options.position in CLASSIC_Y:
             place = replace(place, y=CLASSIC_Y[options.position], style=replace(place.style, alignment=5))
     elif template == layout.TEXT_ONLY:
@@ -683,21 +714,25 @@ def _classic_track(options: Options, captions: Sequence[script.Caption], text: s
     return Track(style.line(), (), tuple(events))
 
 
-def _style(name: str, size: int, colour: int, outline: int, shadow: int, *, box: bool = False) -> str:
+def _style(name: str, size: int, colour: int, outline: int, shadow: int, *, box: bool = False, shadow_alpha: int = SHADOW_ALPHA) -> str:
     """The outline is black, or white around a dark text colour."""
-    return layout.Style(name, size, colour, outline_colour=layout.ink(colour) if not box else layout._BLACK, back_alpha=SHADOW_ALPHA,
+    return layout.Style(name, size, colour, outline_colour=layout.ink(colour) if not box else layout._BLACK, back_alpha=shadow_alpha,
                         outline=outline, shadow=shadow, alignment=7 if box else 5, margin=0 if box else SIDE, bold=not box).line()
 
 
-def _chunk_times(sentences: Sequence[Sequence[Word]], parts: Sequence[Sequence[list[int]]], total_ms: int) -> list[list[tuple[int, int]]]:
+def _chunk_times(sentences: Sequence[Sequence[Word]], parts: Sequence[Sequence[list[int]]], total_ms: int,
+                 cuts: Sequence[int] = ()) -> list[list[tuple[int, int]]]:
     """Each chunk's (start, end): from its first word to its last word plus HOLD_MS, or to the next chunk when that
-    starts sooner."""
+    starts sooner. ``cuts`` (#1168, the picture's cuts in ms): a sentence's last chunk ends at the first cut after its
+    last word, never held into the next shot."""
     starts = [(s, c, sentences[s][chunk[0]].start_ms) for s, chunked in enumerate(parts) for c, chunk in enumerate(chunked)]
     out: list[list[tuple[int, int]]] = [[] for _ in parts]
     for position, (s, c, start) in enumerate(starts):
         last = sentences[s][parts[s][c][-1]].end_ms
         following = starts[position + 1][2] if position + 1 < len(starts) else total_ms
         end = following if following - last < HOLD_MS else last + HOLD_MS
+        if cuts and c == len(parts[s]) - 1:
+            end = min([end, *(cut for cut in cuts if last <= cut < end)])
         out[s].append((start, max(start + 10, min(end, total_ms))))
     return out
 
@@ -714,18 +749,35 @@ def layout_chunk(words: Sequence[str], style: str, size: int) -> list[float]:
     return out
 
 
-def _dynamic_track(options: Options, sentences: Sequence[Sequence[Word]], template: str, total_ms: int) -> Track:
+def backdrop_box(words: Sequence[str], style: str, size: int, x: float, y: int) -> tuple[int, int, int, int, int]:
+    """"Nền tối mờ sau chữ" (#1168) behind one chunk centred on (x, y): (left, top, width, height, corner radius)."""
+    width = _half_up(px(chunk_width(words, style), size) * LOOKS[style].grow + 2 * BACKDROP_PAD * size)
+    height = _half_up(BACKDROP_HEIGHT * size)
+    return _half_up(x - width / 2), y - height // 2, width, height, _half_up(height * BACKDROP_RADIUS)
+
+
+def _dynamic_track(options: Options, sentences: Sequence[Sequence[Word]], template: str, total_ms: int, *, safe: Any = None,
+                   cuts: Sequence[int] = ()) -> Track:
     style = options.style
     look = LOOKS[style]
     size = font_size(style, options.font_scale)
-    y = kinetic_y(template, options.position)
+    y = kinetic_y(template, options.position, safe, size)
+    # #1168: Toàn màn hình's safe area centres the captions in its column and draws them stronger; with it or the backdrop
+    # the chunks end tight
+    centre = WIDTH // 2 if safe is None or template != "toan-man-hinh" else safe.x
+    shift = centre - WIDTH // 2
+    strong = safe is not None and template == "toan-man-hinh"
+    tight = strong or options.backdrop
+    outline, shadow = (look.outline + STRONG_OUTLINE, look.shadow + STRONG_SHADOW) if strong else (look.outline, look.shadow)
     text_c, high_c = options.text_color, options.highlight_color
-    styles = [_style("Kinetic", size, text_c, look.outline, look.shadow)]
+    styles = [_style("Kinetic", size, text_c, outline, shadow, shadow_alpha=STRONG_SHADOW_ALPHA if strong else SHADOW_ALPHA)]
     if style == "word_box":
         styles.append(_style("KineticBox", 10, high_c, 0, 0, box=True))
+    if options.backdrop:
+        styles.append(_style("Backdrop", 10, 0x000000, 0, 0, box=True))
     texts = [[word.text for word in sentence] for sentence in sentences]
     parts = [chunks(words, style, options.font_scale, [word.marked for word in sentence]) for words, sentence in zip(texts, sentences)]
-    times = _chunk_times(sentences, parts, total_ms)
+    times = _chunk_times(sentences, parts, total_ms, cuts if tight else ())
     events: list[str] = []
     t = layout._time
     for s, sentence in enumerate(sentences):
@@ -736,18 +788,24 @@ def _dynamic_track(options: Options, sentences: Sequence[Sequence[Word]], templa
             span = f"{t(start, ass=True)},{t(end, ass=True)}"
             auto = keywords(words, chunk) if options.emphasize_keywords else set()
             coloured = auto | {index for index in chunk if sentence[index].marked}
+            if options.backdrop:
+                left, top, width, height, radius = backdrop_box([words[i] for i in chunk], style, size, centre, y)
+                fade = f"\\fad({SLIDE[2]},{min(SLIDE[3], TIGHT_FADE_MS)})" if style == "slide_fade" else ""
+                events.append(f"Dialogue: 0,{span},Backdrop,,0,0,0,,{{\\an7\\pos({left},{top}){fade}\\1c&H000000&\\1a&H{BACKDROP_ALPHA:02X}&"
+                              f"\\bord0\\shad0\\p1}}{layout._rounded(width, height, radius)}{{\\p0}}")
             if style in ("pop_chunk", "slide_fade"):
                 line = _inline(words, coloured, chunk, text_c, high_c)
                 if style == "pop_chunk":
                     low, high, rest, up, settle = BOUNCE
-                    tags = (f"\\an5\\pos({WIDTH // 2},{y})\\fscx{low}\\fscy{low}\\t(0,{up},\\fscx{high}\\fscy{high})"
+                    tags = (f"\\an5\\pos({centre},{y})\\fscx{low}\\fscy{low}\\t(0,{up},\\fscx{high}\\fscy{high})"
                             f"\\t({up},{settle},\\fscx{rest}\\fscy{rest})")
                 else:
                     rise, move, fade_in, fade_out = SLIDE
-                    tags = f"\\an5\\move({WIDTH // 2},{y + rise},{WIDTH // 2},{y},0,{move})\\fad({fade_in},{fade_out})"
+                    fade_out = min(fade_out, TIGHT_FADE_MS) if tight else fade_out
+                    tags = f"\\an5\\move({centre},{y + rise},{centre},{y},0,{move})\\fad({fade_in},{fade_out})"
                 events.append(f"Dialogue: 2,{span},Kinetic,,0,0,0,,{{{tags}}}{line}")
                 continue
-            xs = layout_chunk([words[i] for i in chunk], style, size)
+            xs = [x + shift for x in layout_chunk([words[i] for i in chunk], style, size)]
             # each word is on while it is spoken: from its start to the next word's (the chunk's end for the last)
             ons = [sentence[i].start_ms for i in chunk]
             offs = ons[1:] + [end]
@@ -787,21 +845,23 @@ def _dynamic_track(options: Options, sentences: Sequence[Sequence[Word]], templa
                 previous_box = (left, float(w_px))
                 tags = (f"\\an5\\pos({x:.0f},{y})\\1c&H{_ass_bgr(own)}&"
                         f"\\t({on},{on + BOX_MOVE_MS},\\1c&H{_ass_bgr(ink)}&\\bord0\\shad0)"
-                        f"\\t({off},{off + COLOUR_MS},\\1c&H{_ass_bgr(own)}&\\bord{look.outline}\\shad{look.shadow})")
+                        f"\\t({off},{off + COLOUR_MS},\\1c&H{_ass_bgr(own)}&\\bord{outline}\\shad{shadow})")
                 events.append(f"Dialogue: 2,{span},Kinetic,,0,0,0,,{{{tags}}}{word}")
     return Track(None, tuple(styles), tuple(events))
 
 
 def track(options: Options, text: str, spoken: Sequence[tuple[str, int]], captions: Sequence[script.Caption], total_ms: int, *,
           template: str = "ban-tin", look: Any = None, outlined: bool = False,
-          voiced: Sequence[tuple[int, int]] | None = None, lines: Sequence[speech.Line] | None = None) -> Track:
+          voiced: Sequence[tuple[int, int]] | None = None, lines: Sequence[speech.Line] | None = None,
+          safe: Any = None, cuts: Sequence[int] = ()) -> Track:
     """The caption events of one video: ``text`` is the script as shown (with its marks: ``speech.shown``), ``spoken``
     its sentences as read (without them) with their lengths, ``captions`` the classic captions of those, ``voiced`` the
     sentences' spans without their silent ends (``voiced_spans``), ``lines`` the sentences when some piece shows other
-    than it reads (``speech.lines``)."""
+    than it reads (``speech.lines``). ``safe`` is Toàn màn hình's safe area (``layout.Safe``) and ``cuts`` the
+    picture's cuts in ms (#1168); without them, and without ``options.backdrop``, the track is the one before."""
     if not options.dynamic:
-        return _classic_track(options, captions, text, template, look, outlined)
-    return _dynamic_track(options, spoken_words(text, spoken, voiced, lines), template, total_ms)
+        return _classic_track(options, captions, text, template, look, outlined, safe if template == "toan-man-hinh" else None)
+    return _dynamic_track(options, spoken_words(text, spoken, voiced, lines), template, total_ms, safe=safe, cuts=cuts)
 
 
 def preview_data() -> dict[str, Any]:
@@ -815,6 +875,8 @@ def preview_data() -> dict[str, Any]:
                   for name, item in LOOKS.items()},
         "y": KINETIC_Y, "classicY": CLASSIC_Y, "holdMs": HOLD_MS, "popMs": list(POP_MS), "colourMs": COLOUR_MS,
         "bounce": list(BOUNCE), "slide": list(SLIDE), "boxMoveMs": BOX_MOVE_MS, "boxHeight": BOX_HEIGHT, "shadowAlpha": SHADOW_ALPHA,
+        "backdrop": {"alpha": BACKDROP_ALPHA, "height": BACKDROP_HEIGHT, "pad": BACKDROP_PAD, "radius": BACKDROP_RADIUS},
+        "strong": {"outline": STRONG_OUTLINE, "shadow": STRONG_SHADOW, "shadowAlpha": STRONG_SHADOW_ALPHA}, "tightFadeMs": TIGHT_FADE_MS,
         "pauses": PAUSES, "units": sorted(UNITS), "maxKeywordShare": MAX_KEYWORD_SHARE, "maxMarkedRun": MAX_MARKED_RUN,
         "chunkCost": {"chunk": CHUNK_COST, "missing": MISSING_COST, "lone": LONE_COST, "insideClause": INSIDE_CLAUSE_COST},
         "clauseEnd": _CLAUSE_END, "strip": _STRIP, "lead": script.LEAD_MS, "gap": script.GAP_MS, "tail": script.TAIL_MS,

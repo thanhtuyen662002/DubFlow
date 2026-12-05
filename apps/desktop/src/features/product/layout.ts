@@ -34,7 +34,29 @@ export type Layout = {
   };
   /** Nhãn CTA (#1113): at the bottom all along, or in the middle over the last `endMs`. */
   cta: { endMs: number; fadeMs: number; maxChars: number; bottom: Record<Template, TextPlace>; end: Record<Template, TextPlace> };
+  /** "Hiển thị giá" (#1168): from the start, over the last `endMs` (a quarter of a video under four times that), or never. */
+  price: { displays: PriceDisplay[]; endMs: number; endShare: number; fadeMs: number };
+  /** Toàn màn hình's 9:16 safe area (#1168): every text stacked inside it, keyed "<price shown><CTA at the bottom>" as 0/1. */
+  safe: {
+    bottom: number; right: number; left: number; gap: number; x: number; rise: number; covered: Box[];
+    stacks: Record<"11" | "10" | "01" | "00", SafeStack>;
+  };
 };
+export type PriceDisplay = "always" | "ending" | "hidden";
+export type SafeStack = { caption: TextPlace; price: TextPlace | null; cta: TextPlace | null; ctaEnd: TextPlace; kineticBottom: number };
+
+/** When the price comes on (ms), or null when it never shows (`layout.price_start`). */
+export function priceStart(display: PriceDisplay, durationMs: number): number | null {
+  if (display === "hidden") return null;
+  if (display === "always") return 0;
+  const window = durationMs < LAYOUT.price.endShare * LAYOUT.price.endMs ? Math.floor(durationMs / LAYOUT.price.endShare) : LAYOUT.price.endMs;
+  return Math.max(0, durationMs - window);
+}
+
+/** The safe area's stack for a video with or without a price and a bottom CTA. */
+export function safeStack(price: boolean, ctaBottom: boolean): SafeStack {
+  return LAYOUT.safe.stacks[`${price ? 1 : 0}${ctaBottom ? 1 : 0}` as "11"];
+}
 
 export const LAYOUT = data as unknown as Layout;
 

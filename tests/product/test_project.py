@@ -106,12 +106,28 @@ class DiskTests(unittest.TestCase):
         self.assertEqual((back["name"], back["price"]), ("Bình", "99k"))
         self.assertEqual(back["background_focus"], {"x": 0.2, "y": 0.9})
         self.assertFalse(project.update_in(folder, {"price": "1"}, 1)["saved"])
-        for bad in ({"renders": []}, {"revision": 9}, {"api_key": "x"}, {"look_options": {}}, {"reference_images": []}, {}):
+        for bad in ({"renders": []}, {"revision": 9}, {"api_key": "x"}, {"cta_options": {}}, {"reference_images": []}, {}):
             with self.assertRaises(DocuError):
                 project.update_in(folder, bad, 2)
         with self.assertRaises(DocuError):
             project.update_in(folder, {"affiliate_link": "https://evil.com/x"}, 2)
         self.assertEqual(project.read_project(folder)["revision"], 2)
+
+    def test_new_projects_start_safe_and_look_options_merge_by_key(self) -> None:
+        # #1168: a new project has the 9:16 safe area and the caption backdrop; a client's look_options merge by key
+        folder, made = project.create_in(self.base, {"name": "Máy hút bụi"})
+        self.assertEqual(made["look_options"], {"panel_color": "#0E7A3B", "accent_color": "#FFD400", "price_display": "always",
+                                                "safe_area": True})
+        self.assertTrue(made["subtitle_options"]["backdrop"])
+        self.assertEqual(project.update_in(folder, {"look_options": {"price_display": "ending"}}, 1), {"saved": True, "revision": 2})
+        self.assertEqual(project.read_project(folder)["look_options"]["price_display"], "ending")
+        self.assertTrue(project.read_project(folder)["look_options"]["safe_area"], "the other keys are kept")
+        _, off = project.create_in(self.base, {"name": "Cũ", "look_options": {"safe_area": False}, "subtitle_options": {"backdrop": False}})
+        self.assertFalse(off["look_options"]["safe_area"])
+        self.assertFalse(off["subtitle_options"]["backdrop"])
+        # a project saved before #1168 reads as it rendered then
+        self.assertEqual(project.normalize({"look_options": {"panel_color": "#0E7A3B"}})["look_options"]["safe_area"], False)
+        self.assertEqual(project.normalize({})["subtitle_options"]["backdrop"], False)
 
     def test_a_client_never_changes_a_match_check(self) -> None:
         clip = "C:\\a\\clip.mp4"

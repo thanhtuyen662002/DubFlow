@@ -36,6 +36,10 @@ export type ProductRequest = {
   cta?: import("./sound_look.ts").CtaRequest;
   /** "Hiệu ứng phụ đề" (#1141, `subtitles.ts`): absent is the classic captions. */
   subtitles?: import("./subtitles.ts").SubtitleRequest;
+  /** "Hiển thị giá" (#1168): absent is from the start, as before. */
+  priceDisplay?: import("./layout.ts").PriceDisplay;
+  /** Toàn màn hình's "Vùng an toàn 9:16" (#1168): absent is off, the places of before. */
+  safeArea?: boolean;
 };
 
 /** `.dubflow-work/status.json`, written by `engine.dubflow.product`. */
@@ -301,6 +305,8 @@ export type ProductSpec = {
   clean: { mode: "cover" | "crop"; coverStyle: Record<string, unknown> | null; photos: string[] } | null;
   /** "Hiệu ứng phụ đề" (#1141): the classic default when the spec has none. */
   subtitles: SubtitleOptions;
+  /** #1168: "Hiển thị giá" and Toàn màn hình's "Vùng an toàn 9:16" (from the start and off when the spec has none). */
+  priceDisplay: import("./layout.ts").PriceDisplay; safeArea: boolean;
 };
 export type SpecInfo = { spec: ProductSpec; variant: number; run: string; durationMs: number | null; narration: boolean };
 
@@ -351,6 +357,8 @@ export function parseProductSpec(value: unknown): SpecInfo | null {
         photos: photos.filter((index): index is number => Number.isInteger(index) && index >= 0 && index < visuals.length).map((index) => visuals[index]),
       } : null,
       subtitles: specSubtitles(raw.subtitles),
+      priceDisplay: raw.price_display === "ending" || raw.price_display === "hidden" ? raw.price_display : "always",
+      safeArea: raw.safe_area === true,
     },
     variant, run: object.run,
     durationMs: typeof object.duration_ms === "number" && object.duration_ms > 0 ? object.duration_ms : null,

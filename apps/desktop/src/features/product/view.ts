@@ -1,5 +1,5 @@
 import { readProduct, WORDS_PER_SECOND, writeScripts, type Photo } from "./ai.ts";
-import { LAYOUT } from "./layout.ts";
+import { LAYOUT, type PriceDisplay } from "./layout.ts";
 import {
   addMedia, buildRequest, CENTER, fileName, focusKey, formatFeatures, isImage, isTemplate, MAX_VARIANTS, MAX_VISUALS, moveItem,
   parseBackgroundMemory, parseBackgrounds, parseFeatures, parseRecentRuns, parseRuns, parseStatus, photosToRead, readForm, RECENT_RUNS_KEY,
@@ -163,9 +163,18 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   /** Bản tin's colours as the render uses them (null: its own). */
   const look = (): Look | null => lookOf(panelInput.value, accentInput.value);
   const ctaChoice = (): CtaChoice => ({ enabled: ctaBox.checked, text: ctaInput.value, position: isCtaPosition(ctaSelect.value) ? ctaSelect.value : "bottom" });
+  // #1168: "Hiển thị giá", Toàn màn hình's "Vùng an toàn 9:16" (on for a new page) and the preview's covered-area guide
+  const priceSelect = $<HTMLSelectElement>("#product-price-display");
+  const safeBox = $<HTMLInputElement>("#product-safe-area");
+  const guideBox = $<HTMLInputElement>("#product-preview-guide");
+  const priceDisplay = (): PriceDisplay => (priceSelect.value === "ending" || priceSelect.value === "hidden" ? priceSelect.value : "always");
+  function showSafe(): void {
+    $("#product-safe-block").hidden = template !== "toan-man-hinh";
+  }
   // Hiệu ứng phụ đề (#1141): the classic captions by default, which render exactly as before
   $("#product-subtitles").innerHTML = subtitleControlsHtml("product-subtitle");
-  let subtitles: SubtitleOptions = { ...DEFAULT_SUBTITLES };
+  // a new page's animated captions get "Nền tối mờ sau chữ" (#1168); the classic ones ignore it
+  let subtitles: SubtitleOptions = { ...DEFAULT_SUBTITLES, backdrop: true };
   function showSubtitles(): void {
     showSubtitleControls("product-subtitle", subtitles, template, look()?.panel ?? DEFAULT_PANEL);
   }
@@ -772,6 +781,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       : "Lấy clip từ nút “Chọn từ Hàng đợi” dưới danh sách bên trái, hoặc thêm ảnh/clip từ máy. Không bắt buộc. AI đọc tối đa 8 ảnh đầu. Kéo (hoặc bấm ‹ ›) để đổi thứ tự trong video; bỏ chọn “Video” để ảnh chỉ dùng cho AI đọc.";
     renderBackgrounds();
     showLook();
+    showSafe();
   }
 
   function setTemplate(next: Template): void {
@@ -878,6 +888,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       look: template === "ban-tin" ? look() : null,
       cta: ctaRequest(ctaChoice()) ?? null,
       subtitles, script: selectedScript(),
+      priceDisplay: priceDisplay(), safeArea: safeBox.checked, guide: guideBox.checked,
     };
   }
 
@@ -1320,6 +1331,9 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       const full = {
         ...request, ...(cleanFootage ? { cleanFootage } : {}), ...(audio ? { audio } : {}), ...(chosenLook ? { look: chosenLook } : {}),
         ...(cta ? { cta } : {}), ...(subtitleChoice ? { subtitles: subtitleChoice } : {}),
+        // #1168: each sent only away from its old default
+        ...(priceDisplay() !== "always" ? { priceDisplay: priceDisplay() } : {}),
+        ...(request.template === "toan-man-hinh" && safeBox.checked ? { safeArea: true } : {}),
         // Issue #1147: the profile's cloud voice when Bán hàng's switch is on; VieNeu (voiceId) otherwise and as its fallback
         ...toolVoice(loadVibiChoice(), "product"),
       };
@@ -1366,6 +1380,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       panelColor: panelInput.value.toUpperCase(), accentColor: accentInput.value.toUpperCase(),
       cta: ctaChoice(),
       subtitles: { ...subtitles },
+      priceDisplay: priceDisplay(), safeArea: safeBox.checked,
     };
   }
 
@@ -1426,6 +1441,9 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       if (ctaInput.value !== page.cta.text) ctaInput.value = page.cta.text;
       ctaSelect.value = page.cta.position;
       subtitles = { ...page.subtitles };
+      priceSelect.value = page.priceDisplay;
+      safeBox.checked = page.safeArea;
+      showSafe();
       showSound();
       showLook();
       showCta();
@@ -1581,6 +1599,13 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
     updatePreview();
     touched();
   });
+  for (const node of [priceSelect, safeBox]) {
+    node.addEventListener("change", () => {
+      updatePreview();
+      touched();
+    });
+  }
+  guideBox.addEventListener("change", updatePreview);
   ctaBox.addEventListener("change", () => {
     // the label starts from the usual words, which the user can change
     if (ctaBox.checked && !ctaInput.value.trim()) ctaInput.value = ctaInput.placeholder;
@@ -1604,6 +1629,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   showSound();
   showLook();
   showCta();
+  showSafe();
   for (const id of ["#product-url", "#product-affiliate"]) field(id).addEventListener("input", checkLinks);
   projectSelect.addEventListener("change", () => {
     const chosen = projectSelect.value;

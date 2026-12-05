@@ -74,6 +74,10 @@ class Spec:
     cta: Any = None
     # "Hiệu ứng phụ đề" (#1141): a ``subtitles.Options``; None (absent) keeps the classic captions of before.
     subtitles: Any = None
+    # #1168, each absent by default (the render as before): when the price box shows ("always", "ending": the last 6 s or
+    # last quarter, "hidden") and Toàn màn hình's 9:16 safe area (captions, price and bottom CTA above the platforms' bar).
+    price_display: str = "always"
+    safe_area: bool = False
 
 
 class Speaker(Protocol):
@@ -311,6 +315,12 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
         subtitle_options = subtitles.from_spec(value.get("subtitles"))
     except ValueError:
         raise ProductError("Tùy chọn phụ đề không hợp lệ") from None
+    price_display = value.get("price_display", "always")
+    if price_display not in layout.PRICE_DISPLAYS:
+        raise ProductError("Cách hiện giá không hợp lệ")
+    safe_area = value.get("safe_area", False)
+    if type(safe_area) is not bool:
+        raise ProductError("Vùng an toàn không hợp lệ")
     return Spec(
         name=_string(value.get("name"), "Tên sản phẩm", 120),
         price=_string(value.get("price"), "Giá", 60),
@@ -334,6 +344,8 @@ def load_spec(path: Path, library: Path | None = None) -> Spec:
         look=look,
         cta=cta,
         subtitles=subtitle_options,
+        price_display=price_display,
+        safe_area=safe_area and template == "toan-man-hinh",
     )
 
 
@@ -901,16 +913,7 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                                     spoken=spoken)
                 # Captions show each sentence as written (169K, Baseus), timed by what is read.
                 captions, total_ms = script.captions(spoken, [line.caption_chunks() for line in said] if shows_other else None)
-                kinetic = None
                 shown = speech.shown(text)
-                if spec.subtitles is not None or subtitles.has_marks(shown):
-                    options = spec.subtitles or subtitles.Options()
-                    voiced = subtitles.voiced_spans(narration, spoken) if options.dynamic else None
-                    kinetic = subtitles.track(options, shown, spoken, captions, total_ms, template=spec.template, look=spec.look,
-                                              outlined=backdrop is not None, voiced=voiced, lines=said if shows_other else None)
-                _atomic_text(work / "captions.ass", layout.ass_document(spec.name, spec.price, captions, total_ms, outlined=backdrop is not None,
-                                                                             template=spec.template, features=spec.features,
-                                                                             look=spec.look, cta=spec.cta, kinetic=kinetic))
                 status.write(message=f"Đang render video {number}/{len(spec.variants)}…")
                 final = output_dir / f"video-{number}.mp4"
                 partial = work / f"video-{number}.partial.mp4"
@@ -926,11 +929,29 @@ def run(spec: Spec, output_dir: Path, *, speaker: Callable[[Status], Speaker], p
                     segments = [] if spec.template == layout.TEXT_ONLY else render.plan(visuals, total_ms)
                     if mastered is not None:
                         mastered.pop("segments")
+                # #1168: no slice shorter than 0.8 s, no clip looped into a flash
+                segments = render.tidy(segments)
                 cleaned = None
                 if cleaner is not None and segments:
                     segments, cleaned = cleaner.apply(segments, render.WIDTH / layout.media_height(spec.template))
                     check()
                     status.write(message=f"Đang render video {number}/{len(spec.variants)}…")
+                # the captions once the cuts are known (#1168: a dynamic chunk never lingers into the next shot)
+                safe = None
+                if spec.safe_area and spec.template == "toan-man-hinh":
+                    safe = layout.safe_places(bool(spec.price.strip()) and spec.price_display != "hidden",
+                                              spec.cta is not None and spec.cta.position == "bottom")
+                kinetic = None
+                if spec.subtitles is not None or subtitles.has_marks(shown):
+                    options = spec.subtitles or subtitles.Options()
+                    voiced = subtitles.voiced_spans(narration, spoken) if options.dynamic else None
+                    kinetic = subtitles.track(options, shown, spoken, captions, total_ms, template=spec.template, look=spec.look,
+                                              outlined=backdrop is not None, voiced=voiced, lines=said if shows_other else None,
+                                              safe=safe, cuts=render.cuts(segments))
+                _atomic_text(work / "captions.ass", layout.ass_document(spec.name, spec.price, captions, total_ms, outlined=backdrop is not None,
+                                                                             template=spec.template, features=spec.features,
+                                                                             look=spec.look, cta=spec.cta, kinetic=kinetic,
+                                                                             price_display=spec.price_display, safe=safe))
                 # the sound first, on its own, then the picture over it (#1164: one graph for both could stall)
                 sound = work / f"sound-{number}.wav"
                 ffmpeg_runner(render.sound_argv(ffmpeg, segments, narration, spec.music, spec.music_volume, total_ms, sound,

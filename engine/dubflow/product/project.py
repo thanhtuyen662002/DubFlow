@@ -54,6 +54,7 @@ ORIGINS = ("local", "discover", "1688", "taobao", "queue", "shopee")
 MATCH_STATES = ("UNCHECKED", "MATCH", "WARNING", "MISMATCH", "ERROR", "SKIPPED")
 RENDER_STATES = ("RUNNING", "COMPLETED", "FAILED", "CANCELLED", "UNKNOWN")
 CTA_POSITIONS = ("bottom", "end")
+PRICE_DISPLAYS = ("always", "ending", "hidden")
 IMAGE_EXTENSIONS = ("jpg", "jpeg", "png", "webp", "bmp")
 CLIP_EXTENSIONS = ("mp4", "mov", "mkv", "webm", "avi", "m4v")
 MUSIC_EXTENSIONS = ("mp3", "m4a", "aac", "wav", "ogg", "flac")
@@ -322,7 +323,10 @@ def normalize(value: Any) -> dict[str, Any]:
         "clean_footage_mode": _choice(value.get("clean_footage_mode"), CLEAN_MODES, "off"),
         "audio_options": {"auto_ducking": _bool(_get(audio, "auto_ducking"), False),
                           "clip_sfx_volume": _number(_get(audio, "clip_sfx_volume"), 0.0, 0.3, 0.0)},
-        "look_options": {"panel_color": _colour(_get(look, "panel_color"), "#0E7A3B"), "accent_color": _colour(_get(look, "accent_color"), "#FFD400")},
+        # price_display and safe_area (#1168): absent in a project from before, which keeps its render (always, off)
+        "look_options": {"panel_color": _colour(_get(look, "panel_color"), "#0E7A3B"), "accent_color": _colour(_get(look, "accent_color"), "#FFD400"),
+                         "price_display": _choice(_get(look, "price_display"), PRICE_DISPLAYS, "always"),
+                         "safe_area": _bool(_get(look, "safe_area"), False)},
         "cta_options": {"enabled": _bool(_get(cta, "enabled"), False), "text": clean_text(_get(cta, "text"), 80),
                         "position": _choice(_get(cta, "position"), CTA_POSITIONS, "bottom")},
         "subtitle_options": subtitles.normalize(_get(value, "subtitle_options")),
@@ -458,6 +462,11 @@ def create_in(base: Path, value: Any, by: str = "mcp") -> tuple[Path, dict[str, 
         if unknown:
             raise DocuError("Không đặt được trường: " + ", ".join(unknown) + ". Các trường đặt được: " + ", ".join(EDITABLE))
         value = {**value, "footage_items": client_footage(value.get("footage_items"), [])}
+    # a new project starts with the 9:16 safe area and the caption backdrop (#1168), as the page's new projects do
+    value = value if isinstance(value, dict) else {}
+    look, captions = _get(value, "look_options"), _get(value, "subtitle_options")
+    value = {**value, "look_options": {"safe_area": True, **(look if isinstance(look, dict) else {})},
+             "subtitle_options": {"backdrop": True, **(captions if isinstance(captions, dict) else {})}}
     project = normalize(value)
     project["renders"] = []
     now = _now_ms()
@@ -580,7 +589,7 @@ def record_matches(folder: Path, results: dict[str, dict[str, Any]]) -> dict[str
 
 def update_in(folder: Path, changes: Any, base_revision: Any, by: str = "mcp") -> dict[str, Any]:
     """``changes`` (top-level fields of :data:`EDITABLE`) applied over the project at ``base_revision``; an option group
-    (``background_focus``, ``subtitle_options``) merges by key. A client's footage keeps the checks the app made for the same file."""
+    (``background_focus``, ``subtitle_options``, ``look_options``) merges by key. A client's footage keeps the checks the app made for the same file."""
     if not isinstance(changes, dict) or not changes:
         raise DocuError("changes phải là một object các trường cần đổi")
     unknown = sorted(set(changes) - set(EDITABLE))
@@ -595,7 +604,7 @@ def update_in(folder: Path, changes: Any, base_revision: Any, by: str = "mcp") -
                     "note": "Dự án vừa được thay đổi (trong app hoặc bởi client khác). Đọc lại revision rồi gửi lại thay đổi."}
         merged = dict(current)
         for key, item in changes.items():
-            if key in ("background_focus", "subtitle_options") and isinstance(item, dict):
+            if key in ("background_focus", "subtitle_options", "look_options") and isinstance(item, dict):
                 merged[key] = {**current[key], **item}
             elif key == "footage_items":
                 merged[key] = client_footage(item, current["footage_items"])
@@ -610,7 +619,7 @@ def update_in(folder: Path, changes: Any, base_revision: Any, by: str = "mcp") -
 # the app's own steps; each later Product-First change adds its field here when the render uses it.
 EDITABLE = ("sku_id", "source_platform", "product_url", "affiliate_link", "shop_name", "commission_rate", "price", "name", "features",
             "target_audience", "extra_notes", "source_text", "source_keywords_zh", "footage_items", "scripts", "voice_id", "speed",
-            "template", "background", "background_focus", "music", "music_volume", "mastering_level", "subtitle_options")
+            "template", "background", "background_focus", "music", "music_volume", "mastering_level", "subtitle_options", "look_options")
 CLIENT_FOOTAGE_FIELDS = ("path", "origin", "page_url", "use")
 
 

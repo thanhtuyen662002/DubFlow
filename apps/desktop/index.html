@@ -340,6 +340,14 @@
                         <select id="product-cta-position" aria-label="Vị trí nhãn CTA" hidden><option value="bottom" selected>Góc dưới khung hình, suốt video</option><option value="end">Giữa khung hình, 3 giây cuối</option></select>
                         <p id="product-cta-hint" class="hint"></p>
                       </div>
+                      <div class="product-cta product-price-show">
+                        <label>Hiển thị giá <select id="product-price-display"><option value="always" selected>Suốt video</option><option value="ending">Chỉ cuối video (6 giây cuối)</option><option value="hidden">Không hiện giá</option></select></label>
+                        <p id="product-price-display-hint" class="hint">Nên chọn “Chỉ cuối video” cho sản phẩm từ 500K trở lên để tránh sốc giá ở 3 giây đầu.</p>
+                      </div>
+                      <div id="product-safe-block" class="product-cta" hidden>
+                        <label class="product-check"><input id="product-safe-area" type="checkbox" checked /> Vùng an toàn 9:16</label>
+                        <p id="product-safe-hint" class="hint">Phụ đề, giá và nhãn CTA xếp chồng cao hơn đáy 400 px và tránh cột nút bên phải, để tên kênh, mô tả, giỏ hàng và nút tim của TikTok, Reels, Shorts không che.</p>
+                      </div>
                       <div id="product-subtitles" class="product-subtitles"></div>
                     </div>
                   </div>
@@ -396,6 +404,7 @@
                         <span class="product-progress-track"><span id="product-progress-fill"></span></span>
                         <span id="product-progress-time">0:00 / 0:30</span>
                       </div>
+                      <label class="product-check product-guide"><input id="product-preview-guide" type="checkbox" /> Vùng che TikTok/Reels/Shorts</label>
                       <figcaption class="hint">Xem trước bố cục, không phải video thật. Có ảnh nền thì kéo ảnh trong khung để chọn phần giữ lại.</figcaption>
                     </figure>
                   <figure id="product-player-wrap" class="product-preview-wrap product-player-wrap" hidden>

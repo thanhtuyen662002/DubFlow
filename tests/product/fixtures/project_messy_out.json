@@ -129,7 +129,9 @@
  },
  "look_options": {
   "panel_color": "#0E7A3B",
-  "accent_color": "#FFD400"
+  "accent_color": "#FFD400",
+  "price_display": "always",
+  "safe_area": false
  },
  "cta_options": {
   "enabled": false,
@@ -142,7 +144,8 @@
   "highlight_color": "#FFD400",
   "position": "auto",
   "font_scale": 1.3,
-  "emphasize_keywords": true
+  "emphasize_keywords": true,
+  "backdrop": false
  },
  "renders": [
   {

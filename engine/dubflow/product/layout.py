@@ -11,6 +11,11 @@ a ``Look`` (Bản tin's panel and accent colours; a low-contrast choice gets the
 outlined name or captions) and a ``Cta`` label (in a bottom corner for the whole
 video, or centred over its last seconds).
 
+#1168, again each absent by default: ``price_display`` (the red price box all
+along, only over the video's end, or never) and Toàn màn hình's 9:16 safe area
+(``Safe``): the captions, the price and the bottom CTA label stacked above the
+part TikTok, Reels and Shorts cover with their own bar, clear of their buttons.
+
 The desktop's live preview draws the same layout: ``preview_layout()`` is the
 source of ``apps/desktop/src/features/product/layout.json`` (print it with
 ``python -m engine.dubflow.product.layout``), and a test keeps the two equal.
@@ -250,15 +255,18 @@ CTA_PLACES = {
 }
 
 
-def cta_place(cta: Cta, template: str, look: "Look | None" = None) -> Place:
-    """Where ``cta`` sits in ``template``, filled with the accent and inked in black or white."""
+def cta_place(cta: Cta, template: str, look: "Look | None" = None, safe: "Safe | None" = None) -> Place:
+    """Where ``cta`` sits in ``template`` (``safe``: Toàn màn hình's safe area, #1168), filled with the accent and inked
+    in black or white."""
     place = CTA_PLACES[cta.position][template if template in TEMPLATES else "ban-tin"]
+    if safe is not None:
+        place = safe.cta if cta.position == "bottom" else safe.cta_end
     fill = look.accent if look is not None and template == "ban-tin" else _GOLD
     return replace(place, style=replace(place.style, colour=ink(fill), outline_colour=fill))
 
 
-def _cta_event(cta: Cta, template: str, look: "Look | None", duration_ms: int) -> str:
-    place = cta_place(cta, template, look)
+def _cta_event(cta: Cta, template: str, look: "Look | None", duration_ms: int, safe: "Safe | None" = None) -> str:
+    place = cta_place(cta, template, look, safe)
     if cta.position == "end":
         start = max(0, duration_ms - CTA_END_MS)
         pop = f"\\fad({CTA_FADE_MS},0)\\fscx80\\fscy80\\t(0,{CTA_FADE_MS},\\fscx100\\fscy100)"
@@ -267,6 +275,79 @@ def _cta_event(cta: Cta, template: str, look: "Look | None", duration_ms: int) -
         pop = f"\\fad({CTA_FADE_MS},0)"
     return (f"Dialogue: 4,{_time(start, ass=True)},{_time(duration_ms, ass=True)},{place.style.name},,0,0,0,,"
             f"{{{place.tag()}{pop}}}{_text(cta.text)}")
+
+
+# ---- Giá cuối video và vùng an toàn 9:16 (#1168) -------------------------------------------------------------------
+
+PRICE_DISPLAYS = ("always", "ending", "hidden")
+#: "ending": the price shows over the video's last PRICE_END_MS, or its last quarter when it is shorter than 24 s.
+PRICE_END_MS = 6000
+PRICE_END_SHARE = 4
+PRICE_FADE_MS = 150
+
+
+def price_start(display: str, duration_ms: int) -> int | None:
+    """When the price box appears (ms): 0 for ``always``, the last 6 s (or last quarter) for ``ending``, None for
+    ``hidden``."""
+    if display == "hidden":
+        return None
+    if display == "ending":
+        window = PRICE_END_MS if duration_ms >= PRICE_END_MS * PRICE_END_SHARE else duration_ms // PRICE_END_SHARE
+        return max(0, duration_ms - window)
+    return 0
+
+
+#: The bottom of the lowest text is at least SAFE_BOTTOM above the frame's bottom (the platforms' name, description and
+#: cart bar), at least SAFE_RIGHT is kept clear on the right (their like, comment and share buttons) and SAFE_GAP apart.
+SAFE_BOTTOM = 400
+SAFE_RIGHT = 120
+SAFE_LEFT = 80
+SAFE_GAP = 16
+#: Centre of the safe text column, and the margins that keep a wrapped line (with its box) inside it.
+SAFE_X = (SAFE_LEFT + WIDTH - SAFE_RIGHT) // 2
+SAFE_MARGIN = 115
+#: Dynamic captions: the chunk's centre sits this many font sizes above the bottom of their band (room for the
+#: backdrop, the outline and a pop).
+KINETIC_RISE = 0.75
+#: The parts of a 9:16 frame TikTok, Reels and Shorts draw over (left, top, width, height), for the preview's guide.
+COVERED = (
+    {"x": 0, "y": HEIGHT - SAFE_BOTTOM, "width": WIDTH, "height": SAFE_BOTTOM, "label": "Tên kênh, mô tả, giỏ hàng"},
+    {"x": WIDTH - SAFE_RIGHT, "y": 560, "width": SAFE_RIGHT, "height": HEIGHT - SAFE_BOTTOM - 560, "label": "Tim, bình luận, chia sẻ"},
+    {"x": 0, "y": 0, "width": WIDTH, "height": 130, "label": "Thanh trên"},
+)
+
+
+@dataclass(frozen=True)
+class Safe:
+    """Toàn màn hình's bottom group inside the 9:16 safe area: classic captions (``lower``) on top, the price under
+    them, the bottom CTA label lowest; ``kinetic_bottom`` is the bottom of the dynamic captions' band."""
+
+    caption: Place
+    price: Place
+    cta: Place
+    cta_end: Place
+    kinetic_bottom: int
+    x: int = SAFE_X
+
+
+def _safe_place(place: Place, y: int) -> Place:
+    return Place(replace(place.style, margin=SAFE_MARGIN), SAFE_X, y)
+
+
+def safe_places(price: bool, cta_bottom: bool) -> Safe:
+    """The stack from the safe bottom up, leaving out what the video does not show (no price, no bottom label), so
+    nothing ever overlaps and the captions sit as low as they can."""
+    edge = HEIGHT - SAFE_BOTTOM
+    cta = _safe_place(replace(CTA_PLACES["bottom"]["toan-man-hinh"], style=replace(_CTA, alignment=2)), edge - _CTA.outline)
+    if cta_bottom:
+        edge -= _CTA.size + 2 * _CTA.outline + SAFE_GAP
+    price_style = TOAN_MAN_HINH["price"].style
+    price_at = _safe_place(TOAN_MAN_HINH["price"], edge - price_style.outline)
+    if price:
+        edge -= price_style.size + 2 * price_style.outline + SAFE_GAP
+    caption = TOAN_MAN_HINH["caption"]
+    return Safe(_safe_place(caption, edge - caption.style.outline), price_at, cta,
+                _safe_place(CTA_PLACES["end"]["toan-man-hinh"], HEIGHT // 2), edge)
 
 
 def media_height(template: str) -> int:
@@ -302,7 +383,8 @@ def card_times(count: int, duration_ms: int) -> list[tuple[int, int]]:
     return [(duration_ms * index // shown, duration_ms * (index + 1) // shown) for index in range(shown)]
 
 
-def _text_only_events(name: str, price: str, features: Sequence[str], duration_ms: int, *, scrim: bool) -> list[str]:
+def _text_only_events(name: str, price: str, features: Sequence[str], duration_ms: int, *, scrim: bool,
+                      price_span: str | None = None) -> list[str]:
     whole = f"0:00:00.00,{_time(duration_ms, ass=True)}"
     events = []
     if scrim:
@@ -334,24 +416,30 @@ def _text_only_events(name: str, price: str, features: Sequence[str], duration_m
         events.append(f"Dialogue: 3,{span},Card,,0,0,0,,{{\\an5{move(text.x, text.y)}{fade}}}{cards[index]}")
     if price.strip():
         place = CHI_CHU["price"]
-        events.append(f"Dialogue: 2,{whole},Price,,0,0,0,,{{{place.tag()}\\fad(300,0)\\fscx70\\fscy70\\t(0,350,\\fscx100\\fscy100)}}{_text(price)}")
+        events.append(f"Dialogue: 2,{price_span or whole},Price,,0,0,0,,{{{place.tag()}\\fad(300,0)\\fscx70\\fscy70\\t(0,350,\\fscx100\\fscy100)}}{_text(price)}")
     return events
 
 
 def ass_document(name: str, price: str, captions: Sequence[Caption], duration_ms: int, *, outlined: bool = False,
                  template: str = "ban-tin", features: Sequence[str] = (), look: Look | None = None, cta: Cta | None = None,
-                 kinetic: Any = None) -> str:
+                 kinetic: Any = None, price_display: str = "always", safe: Safe | None = None) -> str:
     """The template's ASS subtitles; ``outlined`` means the user's background is behind the text. ``look`` (Bản tin
     only), ``cta`` (#1113) and ``kinetic`` (#1141, a ``subtitles.Track`` that takes the captions' place) are None by
-    default, which leaves the document exactly as before."""
+    default, which leaves the document exactly as before; so are ``price_display`` "always" and no ``safe`` (#1168,
+    Toàn màn hình's 9:16 safe area, ``safe_places``)."""
     whole = f"0:00:00.00,{_time(duration_ms, ass=True)}"
+    shown_from = price_start(price_display, duration_ms)
+    price_span = whole if shown_from == 0 else f"{_time(shown_from or 0, ass=True)},{_time(duration_ms, ass=True)}"
+    price_fade = f"\\fad({PRICE_FADE_MS},0)" if price_display == "ending" else ""
+    if shown_from is None:
+        price = ""
     if template == TEXT_ONLY:
         places = CHI_CHU
         styles = tuple(item.style.line() for item in CHI_CHU.values()) + (_SHAPE.line(),)
-        events = _text_only_events(name, price, features, duration_ms, scrim=outlined)
+        events = _text_only_events(name, price, features, duration_ms, scrim=outlined, price_span=price_span)
     else:
         if template == "toan-man-hinh":
-            places = TOAN_MAN_HINH
+            places = TOAN_MAN_HINH if safe is None else {**TOAN_MAN_HINH, "caption": safe.caption, "price": safe.price}
             events = []
             extra: tuple[Style, ...] = ()
         else:
@@ -362,7 +450,7 @@ def ass_document(name: str, price: str, captions: Sequence[Caption], duration_ms
         if name.strip():
             events.append(f"Dialogue: 0,{whole},Title,,0,0,0,,{{{places['title'].tag()}}}{_text(name)}")
         if price.strip():
-            events.append(f"Dialogue: 0,{whole},Price,,0,0,0,,{{{places['price'].tag()}}}{_text(price)}")
+            events.append(f"Dialogue: 0,{price_span},Price,,0,0,0,,{{{places['price'].tag()}{price_fade}}}{_text(price)}")
     if kinetic is None:
         caption_at = places["caption"].tag()
         events.extend(
@@ -374,8 +462,9 @@ def ass_document(name: str, price: str, captions: Sequence[Caption], duration_ms
         styles = styles + tuple(kinetic.styles)
         events.extend(kinetic.events)
     if cta is not None and _text(cta.text):
-        styles = styles + (cta_place(cta, template, look if template == "ban-tin" else None).style.line(),)
-        events.append(_cta_event(cta, template, look if template == "ban-tin" else None, duration_ms))
+        safe_cta = safe if template == "toan-man-hinh" else None
+        styles = styles + (cta_place(cta, template, look if template == "ban-tin" else None, safe_cta).style.line(),)
+        events.append(_cta_event(cta, template, look if template == "ban-tin" else None, duration_ms, safe_cta))
     return "\n".join((
         "[Script Info]", "ScriptType: v4.00+", f"PlayResX: {WIDTH}", f"PlayResY: {HEIGHT}", "WrapStyle: 0", "",
         "[V4+ Styles]",
@@ -390,6 +479,11 @@ def srt_document(captions: Sequence[Caption]) -> str:
     return "\n\n".join(
         f"{index}\n{_time(caption.start_ms, ass=False)} --> {_time(caption.end_ms, ass=False)}\n{caption.text}"
         for index, caption in enumerate(captions, start=1)) + "\n"
+
+
+def _safe_preview(safe: Safe) -> dict[str, Any]:
+    return {"caption": safe.caption.preview(), "price": safe.price.preview(), "cta": safe.cta.preview(), "ctaEnd": safe.cta_end.preview(),
+            "kineticBottom": safe.kinetic_bottom}
 
 
 def preview_layout() -> dict[str, Any]:
@@ -419,6 +513,13 @@ def preview_layout() -> dict[str, Any]:
         },
         "cta": {"endMs": CTA_END_MS, "fadeMs": CTA_FADE_MS, "maxChars": CTA_MAX_CHARS,
                 **{position: places(group) for position, group in CTA_PLACES.items()}},
+        # #1168: when the price shows, and Toàn màn hình's safe area for each mix of a price and a bottom CTA label
+        "price": {"displays": list(PRICE_DISPLAYS), "endMs": PRICE_END_MS, "endShare": PRICE_END_SHARE, "fadeMs": PRICE_FADE_MS},
+        "safe": {
+            "bottom": SAFE_BOTTOM, "right": SAFE_RIGHT, "left": SAFE_LEFT, "gap": SAFE_GAP, "x": SAFE_X, "rise": KINETIC_RISE,
+            "covered": [dict(item) for item in COVERED],
+            "stacks": {f"{int(price)}{int(cta)}": _safe_preview(safe_places(price, cta)) for price in (True, False) for cta in (True, False)},
+        },
         "subtitles": subtitles.preview_data(),
     }
 

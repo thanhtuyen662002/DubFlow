@@ -157,3 +157,4 @@ Với từng món trong Top:
 - Claude không mở, không cuộn, không quét trang Shopee/TikTok; chỉ đọc kho người dùng đã quét.
 - Không ghi khóa API, cookie hay token vào dự án, ghi chú hay `note_vi`.
 - Số liệu trang không hiện thì nói là thiếu, không đoán.
+- Dựng video (từ DubFlow 1.2.24, #1168): sản phẩm từ 500.000đ dùng `price_display: "ending"`; luôn có nhạc nền nhẹ với `auto_ducking: true`; sản phẩm có tiếng động cơ ồn đặt `clip_sfx_volume` tối đa 0,06–0,08.

@@ -50,9 +50,9 @@
  "mastering_level": "strong",
  "clean_footage_mode": "blur",
  "audio_options": "on",
- "look_options": {"panel_color": "red", "accent_color": "#12345G"},
+ "look_options": {"panel_color": "red", "accent_color": "#12345G", "price_display": "END", "safe_area": "yes"},
  "cta_options": {"enabled": "true", "text": "Mua ngay\nkẻo hết", "position": "top"},
- "subtitle_options": {"style": "neon", "text_color": "white", "highlight_color": "#12345G", "position": "bottom", "font_scale": 9, "emphasize_keywords": "yes", "api_key": "sk-must-never-be-stored"},
+ "subtitle_options": {"style": "neon", "text_color": "white", "highlight_color": "#12345G", "position": "bottom", "font_scale": 9, "emphasize_keywords": "yes", "api_key": "sk-must-never-be-stored", "backdrop": 1},
  "renders": [
   {"run": "run-xyz"},
   {"run": "run-0123456789AB", "variants": 9, "state": "DONE", "post_package": "../etc"},

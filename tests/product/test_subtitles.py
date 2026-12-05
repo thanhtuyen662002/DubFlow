@@ -47,6 +47,8 @@ def options_cases() -> list[dict]:
         {"style": "karaoke_pop", "font_scale": True, "emphasize_keywords": None},
         {"style": "KARAOKE_POP", "position": "Center", "text_color": " #FFFFFF"},
         {"font_scale": 0.85, "position": "auto"}, {"font_scale": 1.3}, {"font_scale": 1.0049},
+        # #1168: the backdrop, a boolean; anything else is off
+        {"style": "karaoke_pop", "backdrop": True}, {"style": "classic", "backdrop": True}, {"backdrop": "yes"}, {"backdrop": 1},
     ]
     return [{"in": value, "out": st.normalize(value)} for value in inputs]
 
@@ -103,7 +105,7 @@ class FixtureTests(unittest.TestCase):
 
 class OptionTests(unittest.TestCase):
     def test_normalize_falls_back_clamps_and_rounds(self) -> None:
-        self.assertEqual(st.normalize(None), {"style": "classic", "text_color": "#FFFFFF", "highlight_color": "#FFD400",
+        self.assertEqual(st.normalize(None), {"style": "classic", "text_color": "#FFFFFF", "highlight_color": "#FFD400", "backdrop": False,
                                               "position": "auto", "font_scale": 1.0, "emphasize_keywords": True})
         out = st.normalize({"style": "neon", "font_scale": 2, "text_color": "#abcdef", "highlight_color": "#FFF"})
         self.assertEqual((out["style"], out["font_scale"], out["text_color"], out["highlight_color"]), ("classic", 1.3, "#ABCDEF", "#FFD400"))

@@ -46,8 +46,11 @@ class ProductProjectToolTests(unittest.TestCase):
         changes = tools["update_product_project"]["inputSchema"]["properties"]["changes"]
         self.assertEqual(set(changes["properties"]), set(sku.EDITABLE))
         self.assertFalse(changes["additionalProperties"])
-        for hidden in ("renders", "revision", "reference_images", "look_options", "api_key"):
+        for hidden in ("renders", "revision", "reference_images", "cta_options", "api_key"):
             self.assertNotIn(hidden, project_schema()["properties"])
+        # #1168: of look_options, a client sets only when the price shows and the 9:16 safe area (Bản tin's colours are the app's)
+        self.assertEqual(set(project_schema()["properties"]["look_options"]["properties"]), {"price_display", "safe_area"})
+        self.assertIn("backdrop", project_schema()["properties"]["subtitle_options"]["properties"])
 
     def test_create_get_update_and_list(self):
         (made_ok, made), = self.rpc(("create_product_project", {"output_root": str(self.results), "project": {
@@ -84,7 +87,23 @@ class ProductProjectToolTests(unittest.TestCase):
             ("get_product_project", {"project_dir": str(folder)}))
         self.assertFalse(first_error or second_error)
         self.assertEqual(got["project"]["subtitle_options"], {"style": "pop_chunk", "text_color": "#FFFFFF", "highlight_color": "#00E5FF",
-                                                             "position": "auto", "font_scale": 1.23, "emphasize_keywords": True})
+                                                             "position": "auto", "font_scale": 1.23, "emphasize_keywords": True,
+                                                             "backdrop": True}, "a new project has the backdrop (#1168)")
+
+    def test_price_display_and_safe_area_change_key_by_key(self):
+        # #1168: update_product_project's look_options (price_display, safe_area) and subtitle_options.backdrop
+        (_, made), = self.rpc(("create_product_project", {"output_root": str(self.results), "project": {"name": "Máy hút bụi"}}))
+        folder = Path(made["project_dir"])
+        self.assertEqual((made["project"]["look_options"]["price_display"], made["project"]["look_options"]["safe_area"]), ("always", True))
+        (first_error, _), (second_error, _), (_, got) = self.rpc(
+            ("update_product_project", {"project_dir": str(folder), "base_revision": 1, "changes": {"look_options": {"price_display": "ending"}}}),
+            ("update_product_project", {"project_dir": str(folder), "base_revision": 2,
+                                        "changes": {"subtitle_options": {"backdrop": False}, "look_options": {"safe_area": False}}}),
+            ("get_product_project", {"project_dir": str(folder)}))
+        self.assertFalse(first_error or second_error)
+        self.assertEqual(got["project"]["look_options"], {"panel_color": "#0E7A3B", "accent_color": "#FFD400", "price_display": "ending",
+                                                          "safe_area": False})
+        self.assertFalse(got["project"]["subtitle_options"]["backdrop"])
 
     def test_a_project_outside_the_known_output_folders_is_refused(self):
         elsewhere = self.root / "Khac" / "DubFlow Output"
