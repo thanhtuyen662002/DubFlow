@@ -18,10 +18,10 @@ Expected-Paths:
 - apps/desktop/src/features/product/*
 - apps/desktop/src/features/edit/template_view.ts
 - apps/desktop/src/styles.css
-- apps/desktop/tests/product*
+- apps/desktop/index.html
+- apps/desktop/test/product*.test.mjs
 - tests/product/*
-- tests/test_mcp*.py
+- tests/docu/test_mcp_product_*.py
 - docs/adr/ADR-0065-product-first-sku-projects.md
 - docs/playbooks/tieu-chi-san-pham-affiliate.md
-- docs/**/mo-ta-chuc-nang-kham-pha-mcp-ban-hang.md
 Required-CI: PR Fast + PR Integration + PR Desktop Editor Windows
