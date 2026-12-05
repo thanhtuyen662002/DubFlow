@@ -137,8 +137,8 @@ class JobTests(unittest.TestCase):
         self.assertIsNone(self.spec().mastering)
         self.assertIsNone(self.spec(mastering={"schema_version": 1, "level": "off"}).mastering)
         normalise = lambda argv: [part.replace(str(self.root / "b"), str(self.root / "a")) for part in argv]
-        self.assertEqual(len(plain_commands), 1)
-        self.assertEqual(plain_commands[0], normalise(off_commands[0]))
+        self.assertEqual(len(plain_commands), 2, "the sound, then the picture (#1164)")
+        self.assertEqual(plain_commands, [normalise(argv) for argv in off_commands])
         self.assertNotIn("mastering", plain["videos"][0])
         self.assertFalse(list((self.root / "a" / ".dubflow-work").glob("mastering*")))
 

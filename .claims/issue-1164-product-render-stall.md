@@ -13,5 +13,6 @@ Expected-Paths:
 - tests/product/test_sound_look.py
 - tests/mastering/test_av_boundaries.py
 - tests/mastering/test_product_editorial.py
+- tests/mastering/test_product_planner.py
 - docs/adr/ADR-0052-shared-mastering-plan.md
 Required-CI: PR Fast + PR Integration
