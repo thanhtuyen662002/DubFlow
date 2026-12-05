@@ -10,6 +10,15 @@ Media CDNs commonly cap a single connection's throughput, so a large object
 with a strong validator is fetched as bounded byte-range segments written at
 their offsets into a pre-sized ``.part``.  Servers without ranges, small
 objects and objects without a strong ETag keep the single-connection path.
+
+Some CDNs refuse a whole-object GET and an open range but serve a bounded one
+(Bilibili's overseas Akamai mirror answers 403 to ``bytes=0-`` and to any span
+of 64 MiB or more, #1166).  A refused opening request is retried once as a
+bounded ``bytes=0-0`` probe; when that is a checked 206 the object is fetched
+by bounded ranges only.  No range request spans more than 16 MiB.  That mirror
+also reports different ETags for the same bytes depending on the node that
+serves a range, so bounded ranges are checked against the probed size (each
+``Content-Range`` start, end and total) instead of an ETag or ``If-Range``.
 """
 
 from __future__ import annotations
@@ -46,6 +55,9 @@ DEFAULT_SEGMENTS = 8
 MAX_SEGMENTS = 16
 MIN_SEGMENT_BYTES = 2 * 1024 * 1024
 SEGMENT_THRESHOLD_BYTES = 8 * 1024 * 1024
+# Largest span one range request asks for. Bilibili's Akamai mirror refuses a
+# span of 64 MiB or more (#1166); 16 MiB keeps a wide margin and few requests.
+MAX_RANGE_REQUEST_BYTES = 16 * 1024 * 1024
 _SEGMENT_STALLS = 3  # Consecutive failed attempts that delivered no byte.
 _SEGMENT_FAILURES = 8  # Failed attempts per segment within one round.
 _SEGMENT_BACKOFF_SECONDS = 0.25
@@ -482,7 +494,8 @@ class MediaMaterializer:
 
     def __init__(self, transport: HttpTransport | None = None, *, max_bytes: int = MAX_DOWNLOAD_BYTES, chunk_bytes: int = 1024 * 1024,
                  segments: int = DEFAULT_SEGMENTS, min_segment_bytes: int = MIN_SEGMENT_BYTES,
-                 segment_threshold_bytes: int = SEGMENT_THRESHOLD_BYTES) -> None:
+                 segment_threshold_bytes: int = SEGMENT_THRESHOLD_BYTES,
+                 range_request_bytes: int = MAX_RANGE_REQUEST_BYTES) -> None:
         if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_DOWNLOAD_BYTES:
             raise ValueError(f"max_bytes must be between 1 and {MAX_DOWNLOAD_BYTES}")
         if type(chunk_bytes) is not int or not 1 <= chunk_bytes <= MAX_CHUNK_BYTES:
@@ -493,12 +506,15 @@ class MediaMaterializer:
             raise ValueError("min_segment_bytes must be a positive bounded integer")
         if type(segment_threshold_bytes) is not int or not 1 <= segment_threshold_bytes <= MAX_DOWNLOAD_BYTES:
             raise ValueError("segment_threshold_bytes must be a positive bounded integer")
+        if type(range_request_bytes) is not int or not 1 <= range_request_bytes <= MAX_RANGE_REQUEST_BYTES:
+            raise ValueError(f"range_request_bytes must be between 1 and {MAX_RANGE_REQUEST_BYTES}")
         self.transport = transport or UrllibHttpTransport()
         self.max_bytes = max_bytes
         self.chunk_bytes = chunk_bytes
         self.segments = segments
         self.min_segment_bytes = min_segment_bytes
         self.segment_threshold_bytes = segment_threshold_bytes
+        self.range_request_bytes = range_request_bytes
 
     def probe_access(self, video: MediaCandidate, audio: MediaCandidate | None = None) -> int:
         """Check restored access without modifying retained download state.
@@ -669,13 +685,23 @@ class MediaMaterializer:
         locator_hash = hashlib.sha256(url.encode("utf-8")).hexdigest()
         plan, segmented_receipt = self._load_segment_plan(part, receipt, locator_hash, expected_size) if resume else (None, False)
         allow_segments = self.segments > 1
+        # A refused opening request may become a bounded probe (#1166). It is
+        # bounded like segmentation: never after a server ignored a range.
+        allow_bounded = True
         restarts = 0
         while True:
             if plan is None:
                 # An unusable segmented receipt describes a pre-sized file
                 # with holes; it is never a contiguous prefix to resume.
-                outcome = self._download_single(url, destination, part, expected_sha256, expected_size,
-                    resume and not segmented_receipt, cancel, progress, allow_segments)
+                try:
+                    outcome = self._download_single(url, destination, part, expected_sha256, expected_size,
+                        resume and not segmented_receipt, cancel, progress, allow_segments)
+                except DownloadError as refusal:
+                    if refusal.code is not DownloadErrorCode.AUTH_REQUIRED or not allow_bounded:
+                        raise
+                    # The changed condition: a bounded range instead of the
+                    # whole object or an open range.
+                    outcome = self._probe_bounded(url, expected_size, allow_segments, refusal)
                 if isinstance(outcome, DownloadResult):
                     return outcome
                 plan = outcome
@@ -690,6 +716,7 @@ class MediaMaterializer:
                 plan, segmented_receipt = None, False
                 restarts += 1
                 allow_segments = allow_segments and restart.segments_allowed and restarts < 2
+                allow_bounded = allow_bounded and restart.segments_allowed and restarts < 2
 
     def _download_single(self, url: str, destination: Path, part: Path, expected_sha256: str | None, expected_size: int | None, resume: bool, cancel: Callable[[], bool] | None, progress: Callable[[int, int | None], None] | None, allow_segments: bool) -> "DownloadResult | _SegmentPlan":
         start = part.stat().st_size if resume and part.exists() else 0
@@ -877,6 +904,55 @@ class MediaMaterializer:
             except Exception:
                 pass
 
+    def _probe_bounded(self, url: str, expected_size: int | None, allow_segments: bool,
+                       refusal: DownloadError) -> "_SegmentPlan":
+        """Plan bounded ranges for a server that refused the opening request.
+
+        Some CDNs answer 403 to a whole-object GET and to an open range but
+        serve a bounded range (#1166). One ``bytes=0-0`` probe learns the size
+        and validator; every byte is then fetched by a checked bounded range.
+        Any probe that is not such a 206 keeps the original refusal.
+        """
+        response: HttpResponse | None = None
+        try:
+            response = self.transport.open(url, headers={"Accept-Encoding": "identity", "Range": "bytes=0-0"})
+            if int(response.status) != 206:
+                raise refusal
+            encoding = _header(response.headers, "content-encoding")
+            raw = _header(response.headers, "content-range") or ""
+            match = _CONTENT_RANGE.fullmatch(raw) if len(raw) <= 128 else None
+            if (encoding is not None and encoding.lower() != "identity") or match is None or match.group(3) == "*":
+                raise refusal
+            first, last, total = int(match.group(1)), int(match.group(2)), int(match.group(3))
+            if first != 0 or not first <= last < total:
+                raise refusal
+            length = _header(response.headers, "content-length")
+            if length is not None and length.strip() != str(last - first + 1):
+                raise refusal
+            if total > self.max_bytes:
+                raise DownloadError(DownloadErrorCode.SIZE_LIMIT, "download exceeds the configured size limit")
+            if expected_size is not None and total != expected_size:
+                raise DownloadError(DownloadErrorCode.SIZE_LIMIT, "download size does not match the expected size")
+            etag = _strong_etag(_header(response.headers, "etag"))
+        except DownloadError as error:
+            if error is refusal or error.code is DownloadErrorCode.SIZE_LIMIT:
+                raise
+            raise refusal from error
+        except Exception as error:
+            raise refusal from error
+        finally:
+            if response is not None:
+                try:
+                    response.close()
+                except Exception:
+                    pass
+        # The probed ETag is recorded but never enforced: this CDN reports
+        # different ETags for the same bytes from different nodes. Every
+        # range is checked against the probed size instead.
+        count = max(1, min(self.segments, total // self.min_segment_bytes)) if allow_segments else 1
+        edges = [total * index // count for index in range(count + 1)]
+        return _SegmentPlan(total, etag, [_Segment(edges[index], edges[index + 1]) for index in range(count)], bounded=True)
+
     def _plan_segments(self, headers: Mapping[str, str], total: int | None) -> "_SegmentPlan | None":
         """Layout for a checked full response, or None for the single path."""
         if total is None or total < max(self.segment_threshold_bytes, 2 * self.min_segment_bytes):
@@ -906,10 +982,11 @@ class MediaMaterializer:
         if not isinstance(record, dict) or record.get("schema_version") != 2:
             return None, False  # Schema 1 receipts remain the single path's.
         etag = _strong_etag(record.get("etag"))
+        bounded = record.get("bounded") is True  # Validated by size, not ETag (#1166).
         total = record.get("total_bytes")
         rows = record.get("segments")
         try:
-            if (record.get("locator_sha256") != locator_hash or etag is None or type(total) is not int
+            if (record.get("locator_sha256") != locator_hash or (etag is None and not bounded) or type(total) is not int
                     or not 0 < total <= self.max_bytes or (expected_size is not None and total != expected_size)
                     or not isinstance(rows, list) or not 1 <= len(rows) <= MAX_SEGMENTS
                     or not part.is_file() or part.stat().st_size != total):
@@ -940,7 +1017,7 @@ class MediaMaterializer:
                 return None, True
         except (OSError, DownloadError):
             return None, True
-        return _SegmentPlan(total, etag, segments, resumed=any(segment.done for segment in segments)), True
+        return _SegmentPlan(total, etag, segments, resumed=any(segment.done for segment in segments), bounded=bounded), True
 
     @staticmethod
     def _discard_partial(part: Path, receipt: Path) -> None:
@@ -956,8 +1033,11 @@ class MediaMaterializer:
         # Bytes counted in the snapshot were written before it was taken.
         with part.open("r+b") as handle:
             os.fsync(handle.fileno())
-        _write_receipt(receipt, {"schema_version": 2, "locator_sha256": locator_hash, "etag": plan.etag,
-            "total_bytes": plan.total, "segments": rows})
+        record: dict[str, object] = {"schema_version": 2, "locator_sha256": locator_hash, "etag": plan.etag,
+            "total_bytes": plan.total, "segments": rows}
+        if plan.bounded:
+            record["bounded"] = True
+        _write_receipt(receipt, record)
         return sum(row[2] for row in rows)
 
     def _download_segmented(self, url: str, destination: Path, part: Path, receipt: Path, locator_hash: str, plan: "_SegmentPlan",
@@ -1110,17 +1190,22 @@ class MediaMaterializer:
         with part.open("r+b", buffering=0) as out:
             while segment.done < segment.length and not stop.is_set():
                 begin = segment.start + segment.done
+                # Never ask for more than one bounded span; the rest of the
+                # segment is requested next from its new offset (#1166).
+                stop_at = min(segment.end, begin + self.range_request_bytes)
                 before = segment.done
                 failure: DownloadError | None = None
                 response: HttpResponse | None = None
                 try:
-                    response = self.transport.open(url, headers={"Accept-Encoding": "identity",
-                        "Range": f"bytes={begin}-{segment.end - 1}", "If-Range": plan.etag})
+                    request = {"Accept-Encoding": "identity", "Range": f"bytes={begin}-{stop_at - 1}"}
+                    if not plan.bounded:
+                        request["If-Range"] = plan.etag
+                    response = self.transport.open(url, headers=request)
                     with plan.lock:
                         active[id(response)] = response
                     if stop.is_set():
                         return None
-                    served_end = _check_segment_response(response, plan, begin, segment.end)
+                    served_end = _check_segment_response(response, plan, begin, stop_at)
                     read = getattr(response.body, "read1", None) or response.body.read
                     out.seek(begin)
                     while segment.start + segment.done < served_end:
@@ -1223,9 +1308,12 @@ class _Segment:
 @dataclass
 class _SegmentPlan:
     total: int
-    etag: str
+    etag: str | None  # None only in a bounded plan.
     segments: list[_Segment]
     resumed: bool = False
+    # Bounded-only server (#1166): no If-Range, and each range is validated by
+    # the probed size because its ETag differs between serving nodes.
+    bounded: bool = False
     reported: int = -1
     lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
 
@@ -1263,8 +1351,9 @@ def _check_segment_response(response: HttpResponse, plan: _SegmentPlan, begin: i
     etag = _strong_etag(_header(response.headers, "etag"))
     if status == 200:
         # If-Range answers a changed object with the full new body; the same
-        # validator with a full body means the server ignores ranges.
-        if etag == plan.etag:
+        # validator with a full body means the server ignores ranges. A
+        # bounded plan sends no If-Range, so a full body always means that.
+        if plan.bounded or etag == plan.etag:
             raise _RangesUnsupported("server ignored the byte range")
         raise _ValidatorChanged("range validator changed")
     if status == 416:
@@ -1277,7 +1366,7 @@ def _check_segment_response(response: HttpResponse, plan: _SegmentPlan, begin: i
         raise DownloadError(DownloadErrorCode.NETWORK, "media endpoint returned a server error", retryable=True, action="retry")
     if status != 206:
         raise DownloadError(DownloadErrorCode.SOURCE_CHANGED, f"media endpoint returned status {status}")
-    if etag != plan.etag:
+    if not plan.bounded and etag != plan.etag:
         raise _ValidatorChanged("range validator changed or is missing")
     encoding = _header(response.headers, "content-encoding")
     if encoding is not None and encoding.lower() != "identity":
