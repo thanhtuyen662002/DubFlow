@@ -13,10 +13,13 @@ export type SubtitlePosition = "auto" | "lower" | "center" | "upper";
 /** `subtitle_options` as stored. */
 export type SubtitleOptions = {
   style: SubtitleStyle; text_color: string; highlight_color: string; position: SubtitlePosition; font_scale: number; emphasize_keywords: boolean;
+  /** "Nền tối mờ sau chữ" (#1168): a translucent black box behind each animated chunk (the classic captions ignore it). */
+  backdrop: boolean;
 };
 /** The render request's `subtitles` (`product.rs::SubtitleOptions`). */
 export type SubtitleRequest = {
   style: SubtitleStyle; textColor: string; highlightColor: string; position: SubtitlePosition; fontScale: number; emphasizeKeywords: boolean;
+  backdrop?: boolean;
 };
 
 type Look = { size: number; minWords: number; maxWords: number; outline: number; shadow: number; grow: number; pop: number; gap: number; pad: number };
@@ -26,6 +29,8 @@ type SubtitleData = {
   looks: Record<Exclude<SubtitleStyle, "classic">, Look>;
   y: Record<string, Record<string, number>>; classicY: Record<string, number>; holdMs: number; popMs: [number, number]; colourMs: number;
   bounce: number[]; slide: number[]; boxMoveMs: number; boxHeight: number; shadowAlpha: number; pauses: Record<string, number>;
+  backdrop: { alpha: number; height: number; pad: number; radius: number };
+  strong: { outline: number; shadow: number; shadowAlpha: number }; tightFadeMs: number;
   units: string[]; maxKeywordShare: number; maxMarkedRun: number;
   chunkCost: { chunk: number; missing: number; lone: number; insideClause: number };
   clauseEnd: string; strip: string; lead: number; gap: number; tail: number;
@@ -54,6 +59,7 @@ export const SUBTITLE_SCALES: ReadonlyArray<{ value: number; label: string }> = 
 ];
 export const DEFAULT_SUBTITLES: SubtitleOptions = {
   style: "classic", text_color: D.defaultText, highlight_color: D.defaultHighlight, position: "auto", font_scale: 1, emphasize_keywords: true,
+  backdrop: false,
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -90,11 +96,16 @@ export function normalizeSubtitleOptions(value: unknown): SubtitleOptions {
     position: isSubtitlePosition(item.position) ? item.position : "auto",
     font_scale: scale,
     emphasize_keywords: typeof item.emphasize_keywords === "boolean" ? item.emphasize_keywords : true,
+    // absent in a project from before #1168: off, as it rendered then
+    backdrop: typeof item.backdrop === "boolean" ? item.backdrop : false,
   };
 }
 
+/** Whether the captions are the classic ones of before: every value at its default (the backdrop counts only for an
+ * animated style, the only ones that draw it). */
 export function isDefaultSubtitles(options: SubtitleOptions): boolean {
   const value = normalizeSubtitleOptions(options);
+  if (value.style === "classic") value.backdrop = false;
   return (Object.keys(DEFAULT_SUBTITLES) as Array<keyof SubtitleOptions>).every((key) => value[key] === DEFAULT_SUBTITLES[key]);
 }
 
@@ -105,6 +116,8 @@ export function subtitleRequest(options: SubtitleOptions): SubtitleRequest | und
   return {
     style: value.style, textColor: value.text_color, highlightColor: value.highlight_color, position: value.position,
     fontScale: value.font_scale, emphasizeKeywords: value.emphasize_keywords,
+    // #1168: sent only when it is on (the classic captions never draw it), so a request of before is unchanged
+    ...(value.style !== "classic" && value.backdrop ? { backdrop: true } : {}),
   };
 }
 
@@ -500,9 +513,23 @@ export function layoutChunk(words: readonly string[], style: Dynamic, size: numb
   return out;
 }
 
-export function kineticY(template: string, position: SubtitlePosition): number {
+/** Toàn màn hình's 9:16 safe area (#1168) the preview draws: the bottom of the dynamic captions' band and the centre of
+ * the safe column (`layout.Safe`). */
+export type SafeBand = { kineticBottom: number; x: number };
+
+export function kineticY(template: string, position: SubtitlePosition, safe: SafeBand | null = null, size = 0): number {
+  if (safe && template === "toan-man-hinh" && (position === "auto" || position === "lower")) {
+    return safe.kineticBottom - halfUp((LAYOUT as unknown as { safe: { rise: number } }).safe.rise * size);
+  }
   const ys = D.y[template] ?? D.y["ban-tin"];
   return ys[position] ?? ys.auto;
+}
+
+/** "Nền tối mờ sau chữ" behind a chunk centred on (x, y), like `subtitles.backdrop_box`. */
+export function backdropBox(words: readonly string[], style: Dynamic, size: number, x: number, y: number): { left: number; top: number; width: number; height: number; radius: number } {
+  const width = halfUp(px(chunkWidth(words, style), size) * D.looks[style].grow + 2 * D.backdrop.pad * size);
+  const height = halfUp(D.backdrop.height * size);
+  return { left: halfUp(x - width / 2), top: y - Math.floor(height / 2), width, height, radius: halfUp(height * D.backdrop.radius) };
 }
 
 // ---- the preview ----------------------------------------------------------------------------------------------------------
@@ -566,6 +593,12 @@ export function previewWords(script: string, totalMs: number): TimedWord[][] {
 export type KineticWord = { text: string; x: number; colour: string; on: boolean };
 export type KineticFrame = {
   style: Dynamic; y: number; size: number; outline: number; outlineColour: string; shadow: number; pop: number;
+  /** The x the chunk is centred on: the frame's middle, or the safe area's column (#1168). */
+  centre: number;
+  /** The shadow's opacity (#1168: darker in Toàn màn hình's safe area). */
+  shadowOpacity: number;
+  /** "Nền tối mờ sau chữ" (#1168) behind the chunk, or null. */
+  backdrop: { left: number; top: number; width: number; height: number; radius: number; opacity: number } | null;
   /** Which chunk is on screen: a new key starts its entrance again. */
   key: string;
   words: KineticWord[];
@@ -574,11 +607,17 @@ export type KineticFrame = {
 };
 
 /** What a dynamic style shows at `timeMs` of a preview `totalMs` long (null between chunks). */
-export function kineticFrame(script: string, options: SubtitleOptions, template: string, timeMs: number, totalMs: number): KineticFrame | null {
+export function kineticFrame(script: string, options: SubtitleOptions, template: string, timeMs: number, totalMs: number,
+  safe: SafeBand | null = null): KineticFrame | null {
   if (options.style === "classic") return null;
   const style = options.style;
   const look = D.looks[style];
   const size = fontSize(style, options.font_scale);
+  // #1168: Toàn màn hình's safe area centres the captions in its column and draws them stronger
+  const inSafe = safe !== null && template === "toan-man-hinh";
+  const centre = inSafe ? safe.x : LAYOUT.width / 2;
+  const shift = centre - LAYOUT.width / 2;
+  const y = kineticY(template, options.position, inSafe ? safe : null, size);
   const sentences = previewWords(script, totalMs);
   const starts: Array<{ s: number; chunk: number[]; start: number }> = [];
   sentences.forEach((sentence, s) => {
@@ -594,13 +633,18 @@ export function kineticFrame(script: string, options: SubtitleOptions, template:
     if (timeMs < start || timeMs >= end) continue;
     const words = sentence.map((word) => word.text);
     const coloured = new Set([...(options.emphasize_keywords ? keywords(words, chunk) : []), ...chunk.filter((index) => sentence[index].marked)]);
-    const xs = layoutChunk(chunk.map((index) => words[index]), style, size);
+    const xs = layoutChunk(chunk.map((index) => words[index]), style, size).map((x) => x + shift);
     const ons = chunk.map((index) => sentence[index].start);
     const offs = [...ons.slice(1), end];
     const active = ons.findIndex((on, k) => timeMs >= on && timeMs < offs[k]);
     const perWord = style === "karaoke_pop" || style === "word_box";
     const frame: KineticFrame = {
-      style, y: kineticY(template, options.position), size, outline: look.outline, outlineColour: ink(options.text_color), shadow: look.shadow,
+      style, y, centre, size, outline: look.outline + (inSafe ? D.strong.outline : 0), outlineColour: ink(options.text_color),
+      shadow: look.shadow + (inSafe ? D.strong.shadow : 0),
+      shadowOpacity: Number((1 - (inSafe ? D.strong.shadowAlpha : D.shadowAlpha) / 255).toFixed(3)),
+      backdrop: options.backdrop
+        ? { ...backdropBox(chunk.map((index) => words[index]), style, size, centre, y), opacity: Number((1 - D.backdrop.alpha / 255).toFixed(3)) }
+        : null,
       pop: look.pop, key: `${s}-${chunk[0]}${perWord ? `-${active}` : ""}`,
       words: chunk.map((index, k) => ({
         text: words[index], x: xs[k], on: perWord && k === active,
@@ -627,6 +671,7 @@ export function kineticFrame(script: string, options: SubtitleOptions, template:
 export function classicPlace(base: TextPlace, options: SubtitleOptions, template: string, outlinedCaption: TextPlace | null, panel: string | null): TextPlace {
   let place = base;
   if (template === "toan-man-hinh" && options.position in D.classicY) place = { ...place, y: D.classicY[options.position], align: 5 };
+  // (`base` is the safe area's caption when it is on, #1168: its x and margins carry over to center and upper)
   if (template === "ban-tin" && outlinedCaption && panel && !place.outline
     && contrast(options.text_color, panel) < LAYOUT.templates["ban-tin"].minContrast) {
     place = { ...outlinedCaption, outlineColour: ink(options.text_color) };
@@ -670,6 +715,7 @@ export function subtitleControlsHtml(prefix: string): string {
     + `<label>Cỡ chữ <select id="${prefix}-scale" aria-label="Cỡ chữ phụ đề"></select></label>`
     + `<button id="${prefix}-reset" class="link" type="button">Mặc định</button></div>`
     + `<label class="product-check"><input id="${prefix}-keywords" type="checkbox" checked /> Tự động tô màu con số &amp; từ khóa</label>`
+    + `<label class="product-check"><input id="${prefix}-backdrop" type="checkbox" /> Nền tối mờ sau chữ</label>`
     + `<p class="hint">Muốn tô sáng một cụm từ, viết nó giữa hai dấu sao trong kịch bản, ví dụ <code>**giảm 50%**</code>. `
     + `Giọng đọc và file phụ đề .srt bỏ dấu sao. Muốn phụ đề hiện một kiểu mà giọng đọc một kiểu, viết `
     + `<code>[chữ hiện|cách đọc]</code>, ví dụ <code>[Baseus|Bây sớt]</code>. Giá, số và đơn vị viết bằng số (169K, 15%, 65W) `
@@ -692,6 +738,7 @@ export function readSubtitleControls(prefix: string, root: ParentNode = document
     position: control<HTMLSelectElement>(root, `${prefix}-position`).value,
     font_scale: Number(control<HTMLSelectElement>(root, `${prefix}-scale`).value),
     emphasize_keywords: control<HTMLInputElement>(root, `${prefix}-keywords`).checked,
+    backdrop: control<HTMLInputElement>(root, `${prefix}-backdrop`).checked,
   });
 }
 
@@ -716,6 +763,13 @@ export function showSubtitleControls(prefix: string, value: SubtitleOptions, tem
   set(position, options.position);
   position.disabled = template !== "toan-man-hinh";
   control<HTMLInputElement>(root, `${prefix}-keywords`).checked = options.emphasize_keywords;
+  const backdrop = control<HTMLInputElement>(root, `${prefix}-backdrop`);
+  backdrop.checked = options.backdrop;
+  backdrop.disabled = options.style === "classic";
+  backdrop.closest("label")?.setAttribute("title", options.style === "classic"
+    ? "Chỉ các kiểu phụ đề động có nền tối mờ (phụ đề Cổ điển của mẫu Toàn màn hình đã có hộp nền riêng)."
+    : "Hộp đen mờ sau mỗi cụm chữ để chữ trắng và từ tô sáng nổi rõ trên nền trắng hoặc rối mắt.");
+  control<HTMLElement>(root, `${prefix}-styles`).dataset.template = template;
   control<HTMLElement>(root, `${prefix}-reset`).hidden = isDefaultSubtitles(options);
   const where = template === "ban-tin" ? "Mẫu Bản tin: phụ đề nằm trong khung dưới, giữa tên và giá."
     : template === "chi-chu" ? "Mẫu Chỉ chữ: phụ đề nằm dưới ô giá." : "";
@@ -728,10 +782,16 @@ export function wireSubtitleControls(prefix: string, changed: (options: Subtitle
   control<HTMLElement>(root, `${prefix}-styles`).addEventListener("click", (event) => {
     const button = (event.target as HTMLElement).closest<HTMLElement>("[data-style]");
     if (!button) return;
+    const before = readSubtitleControls(prefix, root);
     for (const item of root.querySelectorAll<HTMLElement>(`#${prefix}-styles [data-style]`)) item.setAttribute("aria-checked", String(item === button));
-    changed(readSubtitleControls(prefix, root));
+    const next = readSubtitleControls(prefix, root);
+    // #1168: picking an animated style over Toàn màn hình's footage turns the backdrop on (it can be turned off again)
+    const template = control<HTMLElement>(root, `${prefix}-styles`).dataset.template;
+    if (before.style === "classic" && next.style !== "classic" && template === "toan-man-hinh") next.backdrop = true;
+    changed(next);
   });
   for (const name of ["text", "highlight"]) control<HTMLInputElement>(root, `${prefix}-${name}`).addEventListener("input", () => changed(readSubtitleControls(prefix, root)));
-  for (const name of ["position", "scale", "keywords"]) control<HTMLElement>(root, `${prefix}-${name}`).addEventListener("change", () => changed(readSubtitleControls(prefix, root)));
-  control<HTMLElement>(root, `${prefix}-reset`).addEventListener("click", () => changed({ ...DEFAULT_SUBTITLES }));
+  for (const name of ["position", "scale", "keywords", "backdrop"]) control<HTMLElement>(root, `${prefix}-${name}`).addEventListener("change", () => changed(readSubtitleControls(prefix, root)));
+  // the backdrop is a choice of its own: "Mặc định" keeps it
+  control<HTMLElement>(root, `${prefix}-reset`).addEventListener("click", () => changed({ ...DEFAULT_SUBTITLES, backdrop: readSubtitleControls(prefix, root).backdrop }));
 }

@@ -25,8 +25,9 @@ const QUALITIES: [&str; 3] = ["source", "1080p", "720p"];
 const REPORT_STATES: [&str; 6] = ["SAVED", "EXPORTING", "REJECTED", "FAILED", "STARTED", "ANSWERED"];
 /// What a product render request may ask (`product.rs::ProductRequest`, camelCase). Never `cpuOnly`, `visionAi`
 /// (the app's own choices), `matchConfirmed` (only the user confirms), `reuseAudioFrom` or `look`.
-const RENDER_KEYS: [&str; 19] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background", "template",
-    "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta", "subtitles"];
+const RENDER_KEYS: [&str; 21] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background", "template",
+    "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta", "subtitles", "priceDisplay",
+    "safeArea"];
 /// What an agent's Tổng hợp run may ask (`compilation.rs::CompilationRequest`, camelCase, Issue #1147). Never `cpuOnly`
 /// or the cloud voice's settings, which are the app's own.
 const COMPILATION_KEYS: [&str; 10] = ["title", "layout", "voiceId", "speed", "music", "musicVolume", "intro", "outro", "items", "outputRoot"];

@@ -37,7 +37,18 @@ CTA_MAX_CHARS = 80
 CLIP_EXTENSIONS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
 # Hiệu ứng phụ đề (#1141): create_product_video's arguments and the subtitle_options key each one sets (product/subtitles.py)
 SUBTITLE_ARGS = {"subtitle_style": "style", "subtitle_text_color": "text_color", "subtitle_highlight_color": "highlight_color",
-                 "subtitle_position": "position", "subtitle_font_scale": "font_scale", "emphasize_keywords": "emphasize_keywords"}
+                 "subtitle_position": "position", "subtitle_font_scale": "font_scale", "emphasize_keywords": "emphasize_keywords",
+                 "subtitle_backdrop": "backdrop"}
+# #1168: when the red price box shows, and Toàn màn hình's 9:16 safe area (product.json's look_options)
+PRICE_DISPLAYS = ("always", "ending", "hidden")
+_PRICE_TEXT = ("When the red price box shows: always (the whole video), ending (only the last 6 s, or the last quarter of a video "
+               "under 24 s, fading in; choose it for products from 500K up so the price does not scare viewers off in the first "
+               "seconds), hidden (never: the price is said in the narration or captions)")
+_SAFE_TEXT = ("Toàn màn hình only: keep the captions, the price and the bottom CTA label inside the 9:16 safe area (their bottom at "
+              "least 400 px above the frame's bottom, 120 px clear on the right) so TikTok, Reels and Shorts do not cover them; "
+              "recommended for every toan-man-hinh video")
+_BACKDROP_TEXT = ("Nền tối mờ sau chữ: a translucent black box behind each animated caption chunk so white and highlighted words "
+                  "read on white or busy footage (animated styles only)")
 _COLOUR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 _STYLE_TEXT = ("classic: the captions of before (up to 2 lines, no animation); karaoke_pop: 3-5 words a line, the spoken word "
                "turns the highlight colour and pops a little; word_box: a box in the highlight colour moves under the spoken word; "
@@ -95,6 +106,7 @@ def project_schema() -> dict[str, Any]:
         "mastering_level": {"type": "string", "enum": [*sku.LEVELS, "strong"],
                             "description": "Tối ưu hậu kỳ tự động for the page's next render; strong is dynamic (Mạnh)"},
         "subtitle_options": subtitle_schema(),
+        "look_options": look_schema(),
     }
     assert set(properties) == set(sku.EDITABLE), "the schema lists exactly the editable fields"
     return {"type": "object", "additionalProperties": False, "properties": properties}
@@ -114,7 +126,16 @@ def subtitle_schema() -> dict[str, Any]:
                 "position": {"type": "string", "enum": list(subtitles.POSITIONS), "description": _POSITION_TEXT},
                 "font_scale": {"type": "number", "minimum": subtitles.MIN_SCALE, "maximum": subtitles.MAX_SCALE,
                                "description": "Caption size, 0.85-1.3 (2 decimals); default 1"},
-                "emphasize_keywords": {"type": "boolean", "description": _KEYWORD_TEXT + "; default true"}}}
+                "emphasize_keywords": {"type": "boolean", "description": _KEYWORD_TEXT + "; default true"},
+                "backdrop": {"type": "boolean", "description": _BACKDROP_TEXT + "; default true for a new project"}}}
+
+
+def look_schema() -> dict[str, Any]:
+    """product.json's ``look_options`` a client may set (#1168): when the price shows and the 9:16 safe area."""
+    return {"type": "object", "additionalProperties": False,
+            "description": "For the page's next render (and create_product_video with product_project); only the keys given change",
+            "properties": {"price_display": {"type": "string", "enum": list(PRICE_DISPLAYS), "description": _PRICE_TEXT},
+                           "safe_area": {"type": "boolean", "description": _SAFE_TEXT + "; default true for a new project"}}}
 
 
 def _subtitle_properties() -> dict[str, Any]:
@@ -130,6 +151,7 @@ def _subtitle_properties() -> dict[str, Any]:
         "subtitle_font_scale": {"type": "number", "minimum": subtitles.MIN_SCALE, "maximum": subtitles.MAX_SCALE,
                                 "description": "Caption size, 0.85-1.3; default 1"},
         "emphasize_keywords": {"type": "boolean", "description": _KEYWORD_TEXT + "; default true"},
+        "subtitle_backdrop": {"type": "boolean", "description": _BACKDROP_TEXT + "; default the product_project's, else false"},
     }
 
 
@@ -140,7 +162,8 @@ TOOLS = [
           "them in Vietnamese: hook, benefits, price, call to action), spoken by a Vietnamese voice over the product's photos and clips "
           "with captions and the price (chi-chu also shows up to 8 highlight cards). Captions are the classic ones unless "
           "subtitle_style picks an animated style (karaoke_pop, word_box, pop_chunk, slide_fade); **words** in a script are "
-          "highlighted on screen and never read aloud. Write prices, numbers and units in digits (169K, 299.000đ, 1,5 triệu, 15%, "
+          "highlighted on screen and never read aloud. For TikTok/Reels/Shorts use toan-man-hinh with safe_area true; "
+          "price_display ending for products from 500K up; subtitle_backdrop keeps animated captions readable on white footage. Write prices, numbers and units in digits (169K, 299.000đ, 1,5 triệu, 15%, "
           "3s, 65W, 2000mAh, 4K): captions show the digits and the VieNeu voice reads them in Vietnamese words. "
           "[display|spoken] shows display and reads spoken (e.g. [Baseus|Bây sớt], also inside **…**). "
           "Starts in the background (a minute or more per video); poll "
@@ -190,6 +213,10 @@ TOOLS = [
                                               "down); default the centre"},
            # Hiệu ứng phụ đề (#1141): each one left out takes the product_project's subtitle_options, else the classic default
            **_subtitle_properties(),
+           # #1168: each one left out takes the product_project's look_options, else the render of before
+           "price_display": {"type": "string", "enum": list(PRICE_DISPLAYS), "description": _PRICE_TEXT
+                             + "; default the product_project's, else always"},
+           "safe_area": {"type": "boolean", "description": _SAFE_TEXT + "; default the product_project's, else false"},
            # Issue #1147: the profile's cloud voice (VieNeu voice_id stays the voice read when no key can read it)
            "voice_service": cloud_voices.RUN_VOICE_SERVICE_ARG, "voice_key": cloud_voices.VOICE_KEY_ARG},
           ["name", "scripts", "voice_id"]),
@@ -449,9 +476,35 @@ def _subtitles(args: dict[str, Any], project: dict[str, Any] | None) -> dict[str
             raise DocuError(f"subtitle_font_scale phải trong {subtitles.MIN_SCALE}–{subtitles.MAX_SCALE}")
         if key == "emphasize_keywords" and not isinstance(value, bool):
             raise DocuError("emphasize_keywords phải là true hoặc false")
+        if key == "backdrop" and not isinstance(value, bool):
+            raise DocuError("subtitle_backdrop phải là true hoặc false")
         chosen[key] = value
     chosen = subtitles.normalize(chosen)
-    return None if chosen == subtitles.Options().to_dict() else chosen
+    if chosen["style"] == "classic":
+        chosen["backdrop"] = False  # only the animated styles draw it (product.rs::subtitle_options)
+    if chosen == subtitles.Options().to_dict():
+        return None
+    if not chosen["backdrop"]:
+        del chosen["backdrop"]  # a spec without it is the one of before #1168
+    return chosen
+
+
+def _look(args: dict[str, Any], project: dict[str, Any] | None, template: str) -> dict[str, Any]:
+    """#1168 as spec keys (product.rs::product_render): ``price_display`` when not "always", ``safe_area`` when on for
+    Toàn màn hình; each argument left out takes the SKU project's ``look_options``, else the render of before."""
+    look = (project or {}).get("look_options") or {}
+    display = args.get("price_display", look.get("price_display", "always"))
+    if display not in PRICE_DISPLAYS:
+        raise DocuError("price_display phải là " + ", ".join(PRICE_DISPLAYS))
+    safe = args.get("safe_area", look.get("safe_area", False))
+    if not isinstance(safe, bool):
+        raise DocuError("safe_area phải là true hoặc false")
+    found: dict[str, Any] = {}
+    if display != "always":
+        found["price_display"] = display
+    if safe and template == "toan-man-hinh":
+        found["safe_area"] = True
+    return found
 
 
 def _app_request(request: dict[str, Any], data_root: Path, now: Any, token: Any, voice: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -511,6 +564,7 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
     subtitle_options = _subtitles(args, project)
     if subtitle_options is not None:
         options["subtitles"] = subtitle_options
+    options.update(_look(args, project, template))
     price = " ".join(str(args.get("price") or "").split())[:60]
     features = [" ".join(str(item).split()) for item in (args.get("features") or [])]
     # Issue #1147: a run with the profile's cloud voice goes to the app, which holds the keys
@@ -539,7 +593,11 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
             chosen = options["subtitles"]
             request["subtitles"] = {"style": chosen["style"], "textColor": chosen["text_color"], "highlightColor": chosen["highlight_color"],
                                     "position": chosen["position"], "fontScale": chosen["font_scale"],
-                                    "emphasizeKeywords": chosen["emphasize_keywords"]}
+                                    "emphasizeKeywords": chosen["emphasize_keywords"], "backdrop": bool(chosen.get("backdrop"))}
+        if "price_display" in options:
+            request["priceDisplay"] = options["price_display"]
+        if "safe_area" in options:
+            request["safeArea"] = True
         return _app_request(request, data_root, now, token, voice)
     if args.get("output_root") and project_dir is None:
         base = Path(str(args["output_root"]))
@@ -556,7 +614,7 @@ def create_product_video(args: dict[str, Any], install: Any, *, record_run: Any,
             "variants": [text.strip() for text in scripts], "visuals": visuals, "music": music,
             "music_volume": float(args.get("music_volume", 0.15)), "background": background, "template": template,
             "speed": float(args.get("speed") or 1.0), "features": features, "focus": options["focus"], "reuse_audio_from": None}
-    for key in ("clean_footage", "audio", "cta", "subtitles"):
+    for key in ("clean_footage", "audio", "cta", "subtitles", "price_display", "safe_area"):
         if key in options:
             spec[key] = options[key]
     work.mkdir(parents=True, exist_ok=False)

@@ -1,6 +1,7 @@
 import { formatFeatures, parseFeatures, SPEEDS, type Focus, type MediaItem } from "./model.ts";
 import { DEFAULT_ACCENT, DEFAULT_PANEL, hexColour, isCtaPosition, type CtaPosition } from "./sound_look.ts";
 import { normalizeSubtitleOptions, type SubtitleOptions } from "./subtitles.ts";
+import type { PriceDisplay } from "./layout.ts";
 
 /**
  * Bán hàng SKU projects (ADR-0065): what the page holds for one product, kept in `product.json` in the project's folder
@@ -74,6 +75,8 @@ export type PageState = {
   cta: { enabled: boolean; text: string; position: CtaPosition };
   /** "Hiệu ứng phụ đề" (#1141), `subtitle_options` as stored. */
   subtitles: SubtitleOptions;
+  /** #1168, in `look_options`: "Hiển thị giá" and Toàn màn hình's "Vùng an toàn 9:16". */
+  priceDisplay: PriceDisplay; safeArea: boolean;
 };
 
 const BOOKKEEPING = new Set(["schema_version", "id", "revision", "created_at", "updated_at", "updated_by", "renders"]);
@@ -147,7 +150,7 @@ export function pageToProject(base: ProjectDoc | null, page: PageState, origins:
       background_focus: { x: page.focus.x, y: page.focus.y }, music: page.music, music_volume: Math.round(page.volumePercent) / 100,
       mastering_level: page.mastering, clean_footage_mode: page.cleanMode,
       audio_options: { auto_ducking: page.ducking, clip_sfx_volume: Math.round(page.clipSound) / 100 },
-      look_options: { panel_color: page.panelColor, accent_color: page.accentColor },
+      look_options: { panel_color: page.panelColor, accent_color: page.accentColor, price_display: page.priceDisplay, safe_area: page.safeArea },
       cta_options: { enabled: page.cta.enabled, text: page.cta.text, position: page.cta.position },
       subtitle_options: normalizeSubtitleOptions(page.subtitles),
     },
@@ -183,6 +186,9 @@ export function projectToPage(doc: Record<string, unknown>): PageState {
     panelColor: hexColour(look.panel_color) ?? DEFAULT_PANEL, accentColor: hexColour(look.accent_color) ?? DEFAULT_ACCENT,
     cta: { enabled: cta.enabled === true, text: text(cta.text), position: isCtaPosition(cta.position) ? cta.position : "bottom" },
     subtitles: normalizeSubtitleOptions(doc.subtitle_options),
+    // absent in a project from before #1168: from the start and off, as it rendered then
+    priceDisplay: look.price_display === "ending" || look.price_display === "hidden" ? look.price_display : "always",
+    safeArea: look.safe_area === true,
   };
 }
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from array import array
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import os
 from pathlib import Path
@@ -27,6 +27,16 @@ DUCKING = "sidechaincompress=threshold=0.15:ratio=3.5:attack=80:release=550:make
 FADE_OUT_MS = 1000
 # A clip's own sound under the voice: at most 30 %.
 MAX_CLIP_SOUND = 0.3
+# #1168, whenever a clip is heard: each heard slice fades in and out over CLIP_FADE_MS (a third of a short slice), and the
+# clips' sound together is lowered under the voice (keyed on it like the music, but gentler) and held under a ceiling,
+# so a loud motor stays a real background sound and never whines over the narration.
+CLIP_FADE_MS = 80
+CLIP_DUCKING = "sidechaincompress=threshold=0.08:ratio=3:attack=20:release=300:makeup=1:knee=4"
+CLIP_LIMITER = "alimiter=limit=0.25:attack=5:release=60:level=0"
+# #1168: no slice of the picture is shorter than MIN_SLICE_MS, and a clip is never looped into a flash shorter than that.
+MIN_SLICE_MS = 800
+# A clip too short for its slice is slowed to fill it, with this much to spare (so its end is never read past).
+STRETCH_SPARE_MS = 100
 SAMPLE_RATE = 48000
 FRAME_SAMPLES = SAMPLE_RATE // FPS  # audio samples in one frame (48 kHz)
 
@@ -73,6 +83,9 @@ class Segment:
     # (the option off) keeps the command exactly as before.
     cover: str | None = None
     crop: tuple[int, int, int, int] | None = None
+    # #1168 (``tidy``): a clip a little too short for its slice is played this many times slower instead of looping into
+    # a flash of its start (``setpts``, and ``atempo`` for its sound). None keeps the command as before.
+    stretch: float | None = None
 
 
 def plan(visuals: Sequence[Visual], total_ms: int) -> list[Segment]:
@@ -96,6 +109,41 @@ def plan(visuals: Sequence[Visual], total_ms: int) -> list[Segment]:
             offsets[visual] = offset + duration
         segments.append(Segment(visual, offset, duration))
     return segments
+
+
+def tidy(segments: Sequence[Segment]) -> list[Segment]:
+    """The timeline without flashes (#1168): a slice shorter than MIN_SLICE_MS joins the slice before it (the first
+    one, the slice after it); a clip whose slice runs past its end starts earlier when it is long enough, and otherwise,
+    when its last loop would be shorter than MIN_SLICE_MS, is slowed to fill the slice (``Segment.stretch``). Slices that
+    need none of this are kept as they are."""
+    out = list(segments)
+    while len(out) > 1:
+        short = next((index for index, segment in enumerate(out) if segment.duration_ms < MIN_SLICE_MS), None)
+        if short is None:
+            break
+        into = short - 1 if short > 0 else 1
+        out[into] = replace(out[into], duration_ms=out[into].duration_ms + out[short].duration_ms)
+        del out[short]
+    for index, segment in enumerate(out):
+        length = segment.visual.duration_ms
+        if length is None or length <= 0 or segment.stretch is not None or segment.offset_ms + segment.duration_ms <= length:
+            continue
+        if length - STRETCH_SPARE_MS >= segment.duration_ms:
+            out[index] = replace(segment, offset_ms=length - STRETCH_SPARE_MS - segment.duration_ms)
+            continue
+        plays = max(1, segment.duration_ms // length)
+        if segment.duration_ms - plays * length < MIN_SLICE_MS:
+            out[index] = replace(segment, offset_ms=0, stretch=round((segment.duration_ms + STRETCH_SPARE_MS) / (plays * length), 4))
+    return out
+
+
+def cuts(segments: Sequence[Segment]) -> list[int]:
+    """Where the picture cuts from one slice to the next, in ms on the frame grid (``frame_counts``)."""
+    out, at = [], 0
+    for frames in frame_counts([segment.duration_ms for segment in segments])[:-1]:
+        at += frames
+        out.append(at * 1000 // FPS)
+    return out
 
 
 def _seconds(milliseconds: int) -> str:
@@ -152,7 +200,9 @@ def sound_argv(ffmpeg: Path, segments: Sequence[Segment], narration: Path, music
     stereo = "aformat=sample_rates=48000:channel_layouts=stereo"
     heard = [segment.visual.duration_ms is not None and segment.visual.sound > 0 for segment in segments]
     duck = ducking and music is not None
-    filters = [f"[0:a]{stereo}" + (",asplit=2[voice][voiced];[voiced]apad[key]" if duck else "[voice]")]
+    keys = (["[voiced]"] if duck else []) + (["[sfxvoiced]"] if any(heard) else [])
+    filters = [f"[0:a]{stereo}" + (f",asplit={len(keys) + 1}[voice]{''.join(keys)};"
+                                   + ";".join(f"{key}apad[{'key' if key == '[voiced]' else 'sfxkey'}]" for key in keys) if keys else "[voice]")]
     layers = ["[voice]"]
     if music is not None:
         argv += ["-stream_loop", "-1", "-t", total, "-i", str(music)]
@@ -173,11 +223,15 @@ def sound_argv(ffmpeg: Path, segments: Sequence[Segment], narration: Path, music
                 argv += ["-stream_loop", "-1", "-ss", _seconds(segment.offset_ms), "-t", _seconds(segment.duration_ms + READ_PAST_MS),
                          "-i", str(segment.visual.path)]
                 level = min(MAX_CLIP_SOUND, segment.visual.sound)
-                filters.append(f"[{clip}:a:0]{stereo},volume={level:.3f},asetpts=N/SR/TB,apad=whole_len={samples},"
-                               f"atrim=end_sample={samples},asetpts=PTS-STARTPTS[snd{index}]")
+                tempo = f"atempo={1 / segment.stretch:.4f}," if segment.stretch else ""
+                fade = min(CLIP_FADE_MS * SAMPLE_RATE // 1000, samples // 3)
+                filters.append(f"[{clip}:a:0]{stereo},volume={level:.3f},asetpts=N/SR/TB,{tempo}apad=whole_len={samples},"
+                               f"atrim=end_sample={samples},afade=t=in:ns={fade},afade=t=out:ss={samples - fade}:ns={fade},"
+                               f"asetpts=PTS-STARTPTS[snd{index}]")
             else:
                 filters.append(f"anullsrc=r={SAMPLE_RATE}:cl=stereo,atrim=end_sample={samples},asetpts=PTS-STARTPTS[snd{index}]")
-        filters.append("".join(f"[snd{index}]" for index in range(len(segments))) + f"concat=n={len(segments)}:v=0:a=1[clips]")
+        filters.append("".join(f"[snd{index}]" for index in range(len(segments))) + f"concat=n={len(segments)}:v=0:a=1[heard];"
+                       f"[heard][sfxkey]{CLIP_DUCKING},{CLIP_LIMITER}[clips]")
         layers.append("[clips]")
     if len(layers) == 1:
         filters[0] = f"[0:a]{stereo}[audio]"
@@ -224,6 +278,8 @@ def picture_argv(ffmpeg: Path, segments: Sequence[Segment], sound: Path, total_m
                         f":y='max(0,min(ih-{media_height},ih*{down:.4f}-{media_height}/2))'")
         # a cover takes the input unlabelled and ends unlabelled (its own pads prefixed per segment), so the fit follows it
         cover = f"{segment.cover}," if segment.cover else ""
+        if segment.stretch:
+            cover = f"setpts=PTS*{segment.stretch:.4f},{cover}"
         filters.append(f"[{index}:v]{cover}{fit},setsar=1,fps={FPS},format=yuv420p,tpad=stop_mode=clone:stop=2,"
                        f"trim=end_frame={frames[index]},setpts=PTS-STARTPTS[v{index}]")
     audio = len(segments)

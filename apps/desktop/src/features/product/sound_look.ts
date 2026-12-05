@@ -2,7 +2,7 @@
  * Âm thanh, màu Bản tin và nhãn CTA on the Bán hàng page (#1113). Each follows the engine (`render.py`, `layout.py`):
  * off, Bản tin's own colours and no label send nothing new, so the render is exactly the one before.
  */
-import { LAYOUT, type TextPlace } from "./layout.ts";
+import { LAYOUT, type PriceDisplay, type SafeStack, type TextPlace } from "./layout.ts";
 import type { CoverStyle } from "../edit/cover.ts";
 import type { CleanFootage } from "./clean.ts";
 import { isImage, type MediaItem, type ProductSpec, type Template } from "./model.ts";
@@ -92,8 +92,9 @@ export function banTinPlaces(look: Look | null, outlined: boolean): { title: Tex
 }
 
 /** Where the CTA label sits (`layout.cta_place`): filled with Bản tin's accent (else gold), inked black or white. */
-export function ctaPlace(position: CtaPosition, template: Template, look: Look | null): TextPlace {
-  const place = LAYOUT.cta[position][template];
+export function ctaPlace(position: CtaPosition, template: Template, look: Look | null, safe: SafeStack | null = null): TextPlace {
+  // Toàn màn hình's safe area (#1168) moves both: the bottom one into its stack, the end one into its column
+  const place = safe && template === "toan-man-hinh" ? (position === "bottom" ? safe.cta ?? safe.ctaEnd : safe.ctaEnd) : LAYOUT.cta[position][template];
   const fill = look && template === "ban-tin" ? look.accent : place.box?.colour ?? DEFAULT_ACCENT;
   return { ...place, colour: ink(fill), box: place.box ? { ...place.box, colour: fill } : null };
 }
@@ -142,6 +143,7 @@ export function ctaRequest(choice: CtaChoice): CtaRequest | undefined {
  */
 export function rerenderOptions(spec: ProductSpec): {
   audio?: AudioRequest; look?: LookRequest; cta?: CtaRequest; cleanFootage?: CleanFootage; subtitles?: SubtitleRequest;
+  priceDisplay?: PriceDisplay; safeArea?: boolean;
 } {
   const visuals = spec.template === "chi-chu" ? [] : spec.visuals;
   const levels = visuals.map((path) => (isImage(path) ? 0 : Math.min(MAX_CLIP_SOUND_PERCENT / 100, Math.max(0, spec.sounds[path] ?? 0))));
@@ -157,6 +159,9 @@ export function rerenderOptions(spec: ProductSpec): {
   return {
     ...(ducking || heard ? { audio: { ducking, clipVolumes: heard ? levels : [] } } : {}),
     ...(look ? { look } : {}), ...(cta ? { cta } : {}), ...(clean ? { cleanFootage: clean } : {}), ...(subtitles ? { subtitles } : {}),
+    // #1168: each sent only away from its old default
+    ...(spec.priceDisplay !== "always" ? { priceDisplay: spec.priceDisplay } : {}),
+    ...(spec.safeArea && spec.template === "toan-man-hinh" ? { safeArea: true } : {}),
   };
 }
 

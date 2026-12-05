@@ -78,7 +78,7 @@ the same rules and are held to the same fixtures (`tests/product/fixtures/projec
 | `mastering_level` | `off`, `light`, `balanced` or `dynamic` (`strong` is read as `dynamic`) |
 | `clean_footage_mode` | `off`, `cover` or `crop` (used from #1110) |
 | `audio_options` | `{auto_ducking, clip_sfx_volume 0–0.3}` (used from #1113) |
-| `look_options` | `{panel_color "#0E7A3B", accent_color "#FFD400"}`, `#RRGGBB` (used from #1113) |
+| `look_options` | `{panel_color "#0E7A3B", accent_color "#FFD400"}`, `#RRGGBB` (used from #1113); `price_display always/ending/hidden`, `safe_area` (#1168) |
 | `cta_options` | `{enabled, text (80), position bottom/end}` (used from #1113) |
 | `renders` | up to 200 of `{run, created_at, variants ≤ 5, state, post_package}` |
 
@@ -1047,3 +1047,80 @@ changing only the subtitles never reads the script again.
   - A wrong value starts nothing.
   - With `mastering_level` the request to the app carries them in the camelCase form above.
 - `update_product_project` / `create_product_project` accept `subtitle_options`, key by key.
+
+### #1168 — Selling polish: price at the end, 9:16 safe area, captions on white, smoother clip sound
+
+**Old renders stay the same.** Every new option is off by default:
+- `price_display: "always"`, no `safe_area`, no `subtitle_options.backdrop`.
+- With them off, the ASS and the FFmpeg commands are byte for byte the ones of before. `before_1113.json` and the
+  #1141 cases still pass unchanged.
+- A project or spec written before #1168 reads as off.
+
+New projects start with `look_options.safe_area` and `subtitle_options.backdrop` on:
+- the page's new form;
+- `project.py::create_in` (MCP `create_product_project`), unless the caller sets them.
+
+**Hiển thị giá** (`look_options.price_display`, spec `price_display`, request `priceDisplay`):
+- `always`: the price box all along, as before.
+- `ending`: the price box over the last 6 s, or the last quarter when the video is under 24 s (`layout.price_start`).
+  It fades in over 150 ms. Chỉ chữ keeps its own pop-in.
+- `hidden`: no price box.
+
+The page's hint: choose "Chỉ cuối video" for products from 500K, so the price does not put viewers off in the first
+seconds.
+
+**Vùng an toàn 9:16** (Toàn màn hình only; `look_options.safe_area`, spec `safe_area`, request `safeArea`).
+`layout.safe_places(price, cta_bottom)` stacks the bottom group:
+- The lowest box ends 400 px above the bottom (`SAFE_BOTTOM`), clear of the platforms' name, description and cart bar.
+- The order is the classic captions on top, the price under them, then the bottom CTA label, 16 px apart with no
+  overlap. What the video does not show leaves no gap.
+- Every box is centred at x 520 and wraps at 850 px, so it stays more than 110 px clear of the right-hand like,
+  comment and share column.
+- The CTA over the end moves into the same column, at (520, 960).
+- The dynamic styles' lower third sits in a band just above the classic caption's box (`kinetic_bottom`).
+- The upper and centre positions are unchanged.
+
+The preview draws the same stacks (`layout.json` → `safe.stacks`). Its "Vùng che TikTok/Reels/Shorts" switch shades
+the covered parts: the bottom 400 px, the right 120 px from y 560 to 1520, and the top 130 px. The switch is a view
+aid only and is not saved.
+
+**Captions on white** (`subtitle_options.backdrop`, MCP `subtitle_backdrop`, request `subtitles.backdrop`):
+- "Nền tối mờ sau chữ" draws a rounded black box at 56 % (ASS alpha `&H70&`) behind each dynamic chunk, on layer 0
+  under the words (`subtitles.backdrop_box`). The classic captions ignore it; Toàn màn hình's classic caption already
+  has its box.
+- On the page and in Mẫu, picking a dynamic style on Toàn màn hình turns it on; it can be turned off.
+- In the safe area the dynamic styles also get an outline and a shadow 2 px thicker, with a darker shadow.
+- With the safe area or the backdrop, the tails are tight:
+  - slide_fade's fade-out is at most 30 ms;
+  - a sentence's last chunk ends at the next cut of the picture (`render.cuts`) instead of lingering into the next
+    shot.
+
+**Clip sound** (any slice with `clip_sfx_volume` > 0):
+- Each heard slice fades in and out over 80 ms, or a third of a shorter slice (`afade` by samples).
+- The heard clips together are ducked under the narration (`sidechaincompress`, keyed by the voice) and then limited
+  (`alimiter` at 0.25).
+- With no heard clip, none of this is in the graph, so the command is the one of before.
+
+**No flash slices** (`render.tidy`, run before the cleaner):
+- A slice shorter than 0.8 s joins the slice before it (the first one joins the next one).
+- A clip whose slice runs past its end starts earlier when it is long enough.
+- Otherwise, when its last loop would be under 0.8 s, the clip is slowed to fill the slice: `setpts`, with `atempo` for
+  its sound.
+- Plans that need none of this are unchanged. Old specs whose plan had such a slice now render the tidied timeline.
+
+**Sync.**
+- `product_project.rs`, `project.py` and `project.ts` read and write `look_options.{price_display, safe_area}` and
+  `subtitle_options.backdrop`, held to `tests/product/fixtures/project_{full,messy}_{in,out}.json` and
+  `subtitle_options.json`.
+- `update_product_project` merges `look_options` key by key.
+- `product.rs` adds `priceDisplay`, `safeArea` and `subtitles.backdrop`, each sent on to the spec only away from its
+  old default.
+- `inbox.rs` and `match.ts` add `priceDisplay` and `safeArea` to `RENDER_KEYS`.
+- Mẫu (`template_view.ts`) edits all three and keeps `reuseAudioFrom`, so changing them never reads the script again.
+- MCP `create_product_video` gains `price_display`, `safe_area` and `subtitle_backdrop`. Each one left out takes the
+  `product_project`'s value, else the old default. With `mastering_level` the request to the app carries them.
+- The tool count stays the same.
+
+Tests: `tests/product/test_polish.py` covers each part, including a real FFmpeg + libass render over a white frame. In
+that render the price is absent early and present at the end, the bottom 380 px and the right 110 px stay white, and
+the backdrop darkens the caption band.

@@ -105,6 +105,12 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
         <input id="tpl-cta-text" type="text" maxlength="${CTA_MAX_CHARS}" placeholder="${CTA_DEFAULT_TEXT}" aria-label="Chữ của nhãn CTA" hidden />
         <select id="tpl-cta-position" aria-label="Vị trí nhãn CTA" hidden>${CTA_POSITIONS.map((item) => `<option value="${item.id}">${item.label}</option>`).join("")}</select>
       </div>
+      <div class="edit-field product-cta">
+        <label>Hiển thị giá <select id="tpl-price-display"><option value="always">Suốt video</option><option value="ending">Chỉ cuối video (6 giây cuối)</option><option value="hidden">Không hiện giá</option></select></label>
+        <small class="edit-note">Nên chọn “Chỉ cuối video” cho sản phẩm từ 500K trở lên để tránh sốc giá ở 3 giây đầu.</small>
+        <label id="tpl-safe-row" class="product-check"><input id="tpl-safe-area" type="checkbox" /> Vùng an toàn 9:16 (TikTok/Reels/Shorts không che chữ)</label>
+        <label class="product-check"><input id="tpl-guide" type="checkbox" /> Xem vùng che TikTok/Reels/Shorts</label>
+      </div>
       <div id="tpl-subtitles" class="edit-field product-subtitles">${subtitleControlsHtml("tpl-subtitle")}</div>
       <label class="edit-field">Kịch bản <span id="tpl-words" class="edit-note"></span><textarea id="tpl-script" rows="6" maxlength="3000"></textarea></label>
       <div class="tpl-pair">
@@ -187,6 +193,7 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
         look: spec.template === "ban-tin" && spec.look ? lookOf(spec.look.panel, spec.look.accent) : null,
         cta: spec.cta ? ctaRequest({ enabled: true, ...spec.cta }) ?? null : null,
         subtitles: spec.subtitles, script: spec.script,
+        priceDisplay: spec.priceDisplay, safeArea: spec.safeArea, guide: field<HTMLInputElement>("guide").checked,
       };
     },
     background: () => {
@@ -337,6 +344,9 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
       if (document.activeElement !== text) text.value = form.cta.text;
       position.value = form.cta.position;
     }
+    field<HTMLSelectElement>("price-display").value = form.priceDisplay;
+    field("safe-row").hidden = form.template !== "toan-man-hinh";
+    field<HTMLInputElement>("safe-area").checked = form.safeArea;
     showSubtitleControls("tpl-subtitle", form.subtitles, form.template, form.look?.panel ?? DEFAULT_PANEL, root);
   }
 
@@ -634,6 +644,18 @@ export function mountTemplate(invoke: Invoke, context: TemplateContext): Templat
   };
   for (const name of ["cta", "cta-position"]) field(name).addEventListener("change", ctaChanged);
   field("cta-text").addEventListener("input", ctaChanged);
+  // #1168: when the price shows and Toàn màn hình's safe area keep the voice too
+  const priceShown = () => {
+    if (!form) return;
+    const value = field<HTMLSelectElement>("price-display").value;
+    form.priceDisplay = value === "ending" || value === "hidden" ? value : "always";
+    form.safeArea = field<HTMLInputElement>("safe-area").checked;
+    renderLook();
+    renderFoot();
+    card.update();
+  };
+  for (const name of ["price-display", "safe-area"]) field(name).addEventListener("change", priceShown);
+  field("guide").addEventListener("change", () => card.update());
   // Hiệu ứng phụ đề (#1141): another style, colour, place or size keeps the voice
   wireSubtitleControls("tpl-subtitle", (next) => {
     if (!form) return;

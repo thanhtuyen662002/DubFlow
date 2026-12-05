@@ -197,13 +197,14 @@ class SubtitleTests(Base):
         made = self.make(mastering_level="light", subtitle_style="pop_chunk", subtitle_position="upper", emphasize_keywords=False)
         request = json.loads((self.data / "control" / "inbox" / f"{made['request']}.json").read_text(encoding="utf-8"))["request"]
         self.assertEqual(request["subtitles"], {"style": "pop_chunk", "textColor": "#FFFFFF", "highlightColor": "#FFD400",
-                                                "position": "upper", "fontScale": 1.0, "emphasizeKeywords": False})
+                                                "position": "upper", "fontScale": 1.0, "emphasizeKeywords": False, "backdrop": False})
         rust = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src-tauri" / "src" / "inbox.rs").read_text(encoding="utf-8")
         self.assertIn('"subtitles"', rust.split("const RENDER_KEYS", 1)[1].split("];", 1)[0])
         # product.rs SubtitleOptions: camelCase, nothing else
         product = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src-tauri" / "src" / "product.rs").read_text(encoding="utf-8")
         block = product.split("pub struct SubtitleOptions", 1)[1].split("}", 1)[0]
-        fields = {line.strip().split(":")[0].removeprefix("pub ").strip() for line in block.splitlines() if ":" in line}
+        fields = {line.strip().split(":")[0].removeprefix("pub ").strip() for line in block.splitlines()
+                  if ":" in line and not line.strip().startswith("//")}
         camel = {"".join(part.title() if index else part for index, part in enumerate(name.split("_"))) for name in fields}
         self.assertEqual(camel, set(request["subtitles"]))
 
@@ -216,6 +217,58 @@ class SubtitleTests(Base):
         options = studio.project_schema()["properties"]["subtitle_options"]
         self.assertEqual(set(options["properties"]), set(subtitles.Options().to_dict()))
         self.assertFalse(options["additionalProperties"])
+
+
+class PolishTests(Base):
+    """#1168: price_display, safe_area and subtitle_backdrop as product.rs writes the spec and the inbox request."""
+
+    def test_each_option_is_the_spec_key_the_page_sends(self):
+        spec = self.spec(self.make(template="toan-man-hinh", price_display="ending", safe_area=True, subtitle_style="karaoke_pop",
+                                   subtitle_backdrop=True))
+        self.assertEqual((spec["price_display"], spec["safe_area"], spec["subtitles"]["backdrop"]), ("ending", True, True))
+        # the defaults said out loud are the spec of before; the safe area is Toàn màn hình's only; the backdrop the animated styles'
+        same = self.spec(self.make(price_display="always", safe_area=False, subtitle_backdrop=False))
+        self.assertEqual(list(same), list(self.spec(self.make())))
+        self.assertNotIn("safe_area", self.spec(self.make(safe_area=True)))
+        self.assertNotIn("subtitles", self.spec(self.make(subtitle_backdrop=True)))
+        self.assertNotIn("backdrop", self.spec(self.make(subtitle_style="pop_chunk"))["subtitles"], "a spec without it is the one of before")
+
+    def test_bad_options_start_nothing(self):
+        for overrides in ({"price_display": "end"}, {"price_display": None}, {"safe_area": "yes"}, {"subtitle_backdrop": 1}):
+            with self.subTest(overrides), self.assertRaises(DocuError):
+                self.make(**overrides)
+        self.assertEqual(self.spawned, [])
+
+    def test_the_project_choice_is_the_default(self):
+        folder = self.project(template="toan-man-hinh", look_options={"price_display": "hidden"},
+                              subtitle_options={"style": "slide_fade"})
+        spec = self.spec(self.make(product_project=str(folder), template="toan-man-hinh"))
+        self.assertEqual((spec["price_display"], spec["safe_area"], spec["subtitles"]["backdrop"]), ("hidden", True, True),
+                         "a new project has the safe area and the backdrop")
+        spec = self.spec(self.make(product_project=str(folder), template="toan-man-hinh", price_display="always", safe_area=False))
+        self.assertNotIn("price_display", spec)
+        self.assertNotIn("safe_area", spec)
+
+    def test_mastering_hands_the_options_to_the_app(self):
+        made = self.make(mastering_level="light", template="toan-man-hinh", price_display="ending", safe_area=True,
+                         subtitle_style="word_box", subtitle_backdrop=True)
+        request = json.loads((self.data / "control" / "inbox" / f"{made['request']}.json").read_text(encoding="utf-8"))["request"]
+        self.assertEqual((request["priceDisplay"], request["safeArea"], request["subtitles"]["backdrop"]), ("ending", True, True))
+        rust = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src-tauri" / "src" / "inbox.rs").read_text(encoding="utf-8")
+        keys = rust.split("const RENDER_KEYS", 1)[1].split("];", 1)[0]
+        typescript = (Path(__file__).resolve().parents[2] / "apps" / "desktop" / "src" / "features" / "product" / "match.ts").read_text(encoding="utf-8")
+        ts_keys = typescript.split("export const RENDER_KEYS", 1)[1].split("];", 1)[0]
+        for key in ("priceDisplay", "safeArea"):
+            self.assertIn(f'"{key}"', keys)
+            self.assertIn(f'"{key}"', ts_keys)
+
+    def test_the_schema_lists_the_engine_choices(self):
+        from engine.dubflow.product import layout
+        properties = {tool["name"]: tool for tool in TOOLS}["create_product_video"]["inputSchema"]["properties"]
+        self.assertEqual(properties["price_display"]["enum"], list(layout.PRICE_DISPLAYS))
+        self.assertEqual(properties["safe_area"]["type"], "boolean")
+        self.assertEqual(properties["subtitle_backdrop"]["type"], "boolean")
+        self.assertEqual(studio.project_schema()["properties"]["look_options"]["properties"]["price_display"]["enum"], list(sku.PRICE_DISPLAYS))
 
 
 class ProjectRenderTests(Base):

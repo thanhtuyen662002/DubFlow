@@ -104,7 +104,8 @@ export type RenderRequest = {
 
 /** The request keys an agent may send (inbox.rs::RENDER_KEYS). */
 export const RENDER_KEYS: readonly string[] = ["name", "price", "voiceId", "variants", "visuals", "music", "musicVolume", "background",
-  "template", "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta", "subtitles"];
+  "template", "features", "focus", "speed", "outputRoot", "mastering", "projectDir", "cleanFootage", "audio", "cta", "subtitles",
+  "priceDisplay", "safeArea"];
 
 /** take_inbox's product render requests (inbox.rs already checked them), checked again. */
 export function parseRenderRequests(value: unknown): RenderRequest[] {

@@ -112,11 +112,15 @@ class SoundTests(unittest.TestCase):
         graph = _graph(argv)
         self.assertEqual([argv[index + 1] for index, value in enumerate(argv) if value == "-i"], ["n.wav", "a.mp4"],
                          "only a heard clip is read")
+        # #1168: 80 ms fades at both ends of a heard slice (3840 samples at 48 kHz)
         self.assertIn("[1:a:0]aformat=sample_rates=48000:channel_layouts=stereo,volume=0.200,asetpts=N/SR/TB,"
-                      "apad=whole_len=96000,atrim=end_sample=96000,asetpts=PTS-STARTPTS[snd0]", graph)
+                      "apad=whole_len=96000,atrim=end_sample=96000,afade=t=in:ns=3840,afade=t=out:ss=92160:ns=3840,"
+                      "asetpts=PTS-STARTPTS[snd0]", graph)
         self.assertIn("anullsrc=r=48000:cl=stereo,atrim=end_sample=72000,asetpts=PTS-STARTPTS[snd1]", graph, "a photo is silent")
         self.assertIn("anullsrc=r=48000:cl=stereo,atrim=end_sample=120000,asetpts=PTS-STARTPTS[snd2]", graph, "a clip left at 0 too")
-        self.assertIn("[snd0][snd1][snd2]concat=n=3:v=0:a=1[clips]", graph)
+        self.assertIn("[snd0][snd1][snd2]concat=n=3:v=0:a=1[heard];[heard][sfxkey]" + render.CLIP_DUCKING + ","
+                      + render.CLIP_LIMITER + "[clips]", graph, "lowered under the voice and held under a ceiling")
+        self.assertIn("[0:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[voice][sfxvoiced];[sfxvoiced]apad[sfxkey]", graph)
         self.assertIn("[voice][clips]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[audio]", graph)
         capped = _graph(_argv([render.Segment(render.Visual(Path("a.mp4"), 9000, 0.9), 0, 2000)], music=None))
         self.assertIn("volume=0.300", capped, "never above 30 %")

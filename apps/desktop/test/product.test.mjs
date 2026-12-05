@@ -6,7 +6,9 @@ import {
   keepsVoice, parseFeatures, parseProductSpec, parseRuns, parseStatus, photosToRead, readForm, runRow, TEMPLATES, toBase64, videoMedia,
 } from "../src/features/product/model.ts";
 import { backgroundHint, captionAt, templateButtonsHtml, templateNote } from "../src/features/product/look.ts";
-import { anchorStyle, ASS_EM, captionChunks, cardTexts, cardTimes, inkStyle, LAYOUT, mediaHeight } from "../src/features/product/layout.ts";
+import {
+  anchorStyle, ASS_EM, captionChunks, cardTexts, cardTimes, inkStyle, LAYOUT, mediaHeight, priceStart, safeStack,
+} from "../src/features/product/layout.ts";
 import { escapeHtml, previewLayers } from "../src/features/product/preview.ts";
 
 // What Claude read is trimmed, bounded and de-duplicated; an empty read is an error.
@@ -148,6 +150,44 @@ assert.match(cards.card, />Dễ rửa</);
 assert.match(previewLayers({ ...state, template: "chi-chu", background: { url: null, width: 1080, height: 1920, focus: { x: 0.5, y: 0.5 }, box: "frame" } }).base, /pv-scrim/);
 assert.equal(previewLayers({ ...state, template: "chi-chu", name: "", features: [] }).card, "");
 assert.equal(previewLayers({ ...state, price: " " }).base.includes("299"), false);
+
+// #1168: "Hiển thị giá" over the video's end, Toàn màn hình's 9:16 safe area and the covered-area guide.
+{
+  assert.deepEqual([priceStart("always", 30000), priceStart("ending", 30000), priceStart("ending", 20000), priceStart("ending", 24000),
+    priceStart("hidden", 30000)], [0, 24000, 15000, 18000, null], "the same times as layout.price_start");
+  const before = previewLayers({ ...state, template: "toan-man-hinh" });
+  assert.deepEqual(previewLayers({ ...state, template: "toan-man-hinh", priceDisplay: "always", safeArea: false, guide: false }), before,
+    "the options at their old default draw the preview of before");
+  const early = previewLayers({ ...state, template: "toan-man-hinh", priceDisplay: "ending", timeMs: 1000, totalMs: 30000 });
+  const late = previewLayers({ ...state, template: "toan-man-hinh", priceDisplay: "ending", timeMs: 25000, totalMs: 30000 });
+  assert.ok(!early.base.includes("299") && !early.caption.includes("299"), "no price in the first seconds");
+  assert.match(late.caption, /--fade: 150ms; .*299\.000đ/);
+  const hidden = previewLayers({ ...state, template: "toan-man-hinh", priceDisplay: "hidden", timeMs: 25000, totalMs: 30000 });
+  assert.ok(!hidden.base.includes("299") && !hidden.caption.includes("299"));
+  // the safe area stacks caption, price and CTA from 400 px above the bottom, in the column clear of the right buttons
+  const safe = previewLayers({ ...state, template: "toan-man-hinh", safeArea: true, cta: { text: "Link mua ở bình luận", position: "bottom" } });
+  const stack = safeStack(true, true);
+  assert.match(safe.caption, new RegExp(`top: ${stack.caption.y}px`));
+  assert.match(safe.base, new RegExp(`top: ${stack.price.y}px`));
+  assert.match(safe.caption, new RegExp(`top: ${stack.cta.y}px`));
+  for (const key of ["11", "10", "01", "00"]) {
+    const item = LAYOUT.safe.stacks[key];
+    const places = [item.caption, ...(key[0] === "1" ? [item.price] : []), ...(key[1] === "1" ? [item.cta] : [])];
+    for (const place of places) {
+      assert.ok(place.y + (place.box?.pad ?? 0) <= LAYOUT.height - 380, `${key}: ${place.y} is clear of the bottom`);
+      assert.ok(place.x + place.wrap / 2 + (place.box?.pad ?? 0) <= LAYOUT.width - 110, `${key}: clear of the right buttons`);
+    }
+    assert.ok(item.kineticBottom <= item.caption.y + (item.caption.box?.pad ?? 0));
+  }
+  assert.ok(stack.caption.y < stack.price.y && stack.price.y < stack.cta.y, "captions over the price over the CTA");
+  assert.ok(stack.caption.y + stack.caption.box.pad <= stack.price.y - stack.price.size - stack.price.box.pad, "no overlap");
+  assert.ok(stack.price.y + stack.price.box.pad <= stack.cta.y - stack.cta.size - stack.cta.box.pad, "no overlap");
+  assert.match(safe.caption, /pv-cta pv-cta-bottom/);
+  assert.equal(previewLayers({ ...state, safeArea: true }).caption, news.caption, "only Toàn màn hình has the safe area");
+  const guide = previewLayers({ ...state, template: "toan-man-hinh", guide: true });
+  assert.equal(guide.caption.split("pv-covered").length - 1, LAYOUT.safe.covered.length);
+  assert.match(guide.caption, /top: 1520px; width: 1080px; height: 400px/);
+}
 assert.equal(escapeHtml(`<a href="x">'&`), "&lt;a href=&quot;x&quot;&gt;&#39;&amp;");
 
 // Mẫu (Issue #426): a product video's request, earlier runs, and whether a new render keeps the narration.
