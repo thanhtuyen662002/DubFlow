@@ -180,7 +180,9 @@ TOOLS = [
                             "output_folder (Thư mục kết quả) and the user's Videos\\DubFlow Output"}}, [],
           read_only=True),
     _tool("inspect_timeline_state", "The project's timeline: chapters, scenes with narration and times, the B-roll slices of each scene, "
-          "labels, plan warnings (e.g. burned-in captions), review flags, pacing and the rough cut / CapCut state.",
+          "labels, plan warnings (e.g. burned-in captions), review flags, pacing and the rough cut / CapCut state. unplaced_graphics: "
+          "planned maps and data slides no slice draws (e.g. a cut edit took them out); they are not in the film, and a "
+          "data slide's scene shows its number card instead.",
           {"project": _PROJECT}, ["project"], read_only=True),
     _tool("replace_timeline_clip", "Point one B-roll slice of a scene at other footage (another source or time). The slice keeps its "
           "length, set by the narration. The choice survives a new plan (pacing, framing). Re-render to see it.",

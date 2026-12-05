@@ -193,7 +193,7 @@ def inspect(run: Path) -> dict[str, Any]:
             "sources": [{"source_id": item["id"], "duration": item["duration"], "framing": item.get("framing"),
                          **_credit_state(spec, item["id"])} for item in plan.get("sources", [])],
             "plan_warnings": plan.get("warnings", []), "plan_flow": plan.get("flow"), "subjects": plan.get("subjects"),
-            "pacing": visual.load_pacing(run), "chapters": chapters,
+            "unplaced_graphics": roughcut.unplaced_graphics(plan), "pacing": visual.load_pacing(run), "chapters": chapters,
             "rough_cut": str(run / roughcut.VIDEO) if (run / roughcut.VIDEO).is_file() else None,
             "render_state": render.get("state"), "capcut": _json(work_dir(run) / "capcut.json")}
 
@@ -245,8 +245,16 @@ def _cut_result(run: Path, saved: dict[str, Any], scene_ids: list[str]) -> dict[
     scenes = [{"scene_id": scene["scene_id"], "start": scene["start"], "end": scene["end"],
                "slices": [_slice_state(i, piece) for i, piece in enumerate(scene["slices"])]}
               for scene in plan["scenes"] if scene["scene_id"] in scene_ids]
-    return {**saved, "edited": scenes, "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi. Lập lại kế hoạch (nhịp, khung "
-            "hình) vẫn giữ các cảnh này khi thời lượng lời đọc của cảnh không đổi; reset_scene_cuts trả cảnh về kế hoạch tự động"}
+    return {**saved, "edited": scenes, **_unplaced(plan), "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi. Lập lại kế "
+            "hoạch (nhịp, khung hình) vẫn giữ các cảnh này khi thời lượng lời đọc của cảnh không đổi; reset_scene_cuts trả cảnh về kế "
+            "hoạch tự động"}
+
+
+def _unplaced(plan: dict[str, Any]) -> dict[str, Any]:
+    """The planned map and data slides no slice draws (#1173), when there are any: not in the film; a data slide's scene
+    shows its number card instead."""
+    gone = roughcut.unplaced_graphics(plan)
+    return {"unplaced_graphics": gone} if gone else {}
 
 
 def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
@@ -438,7 +446,7 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     # Remembered, so a new plan (pacing, framing, a fresh scan) keeps the choice.
     work_dir(run).joinpath(visual.OVERRIDES + ".partial").unlink(missing_ok=True)
     visual.save_override(run, plan.get("script_sha256"), scene_id, slice_index, source_id, float(start), chosen)
-    return {"scene_id": scene_id, "slice": piece, "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi; "
+    return {"scene_id": scene_id, "slice": piece, **_unplaced(plan), "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi; "
             "lập lại kế hoạch vẫn giữ lựa chọn này"}
 
 

@@ -120,6 +120,24 @@ class PureTests(unittest.TestCase):
         self.assertEqual((third["text"], third["align"], third["y"]), ("Baihetan\nSichuan", "left", round(908 / 1080, 3)))
         self.assertLessEqual(third["x"] + third["w"] / 2, 1.0)
 
+    def test_texts_keep_the_card_of_a_slide_cut_out_of_the_plan(self) -> None:
+        # #1173: the editor's texts follow the render: a data slide still drawn by a slice hides its scene's card, one a cut
+        # edit took out (its graphic left behind in the plan) does not.
+        script = {"chapters": [{"chapter_type": "PROBLEM", "scenes": [
+            {"scene_id": "sc_001", "on_screen_graphic": {"type": "METRIC_CALLOUT", "title": "Tariff", "value": "25%", "subtext": ""}},
+            {"scene_id": "sc_002", "on_screen_graphic": {"type": "METRIC_CALLOUT", "title": "Crescent Dunes", "value": "110 MW", "subtext": ""}}]}]}
+        timeline = {"scenes": [{"scene_id": "sc_001", "start": 0.0, "end": 9.5, "slot_end": 10.0},
+                               {"scene_id": "sc_002", "start": 10.0, "end": 19.5, "slot_end": 20.0}]}
+        footage = {"source_id": "src_01", "start": 0.0, "end": 5.0, "duration": 5.0}
+        plan = {"sources": [{"id": "src_01", "duration": 60.0, "framing": {}}],
+                "graphics": {"info_01": {"kind": "share", "value": "25%", "scene_id": "sc_001"},
+                             "info_02": {"kind": "scale", "value": "110 MW", "scene_id": "sc_002"}},
+                "scenes": [{"scene_id": "sc_001", "slices": [{**footage, "at": 0.0}, {**footage, "at": 5.0}]},
+                           {"scene_id": "sc_002", "slices": [{**footage, "at": 10.0},
+                                                             {**footage, "at": 15.0, "kind": "infographic", "ref": "info_02"}]}]}
+        texts = edit_layers.text_items(edit_layers.graphic_events(script, timeline, plan))
+        self.assertEqual([(item["kind"], item["text"].split("\n")[0]) for item in texts], [("card", "25%")])
+
     def test_markers_stay_within_the_editor_s_limits(self) -> None:
         script = {"chapters": [{"scenes": [{"scene_id": f"sc_{n:03d}", "narration_text": "word " * 40} for n in range(140)]}]}
         timeline = {"chapters": [{"chapter_type": "HOOK", "start": 0.0}, {"chapter_type": "PROBLEM", "start": 50.0}],

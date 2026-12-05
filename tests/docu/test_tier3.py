@@ -264,6 +264,61 @@ class SoundTests(unittest.TestCase):
         self.assertEqual((late[0].start, late[0].end), (9.5, 14.0))
 
 
+# Three scenes with a number each; the plan reserved the map in sc_001 and data slides in sc_002 and sc_003 (#1173).
+SLIDE_SCRIPT = {"chapters": [{"chapter_type": "PROBLEM", "scenes": [
+    {"scene_id": f"sc_00{n}", "on_screen_graphic": {"type": "METRIC_CALLOUT", "title": title, "value": value, "subtext": ""}}
+    for n, title, value in ((1, "Site", "4 km"), (2, "Tariff", "25%"), (3, "Crescent Dunes", "110 MW"))]}]}
+SLIDE_TIMELINE = {"scenes": [{"scene_id": f"sc_00{n}", "start": (n - 1) * 10.0, "end": n * 10.0 - 0.5, "slot_end": n * 10.0} for n in (1, 2, 3)]}
+
+
+def slide_plan(*placed: str) -> dict:
+    """The plan with the map placed in sc_001 and only the ``placed`` data slides still drawn by a slice."""
+    def scene(n: int, ref: str, kind: str) -> dict:
+        at = (n - 1) * 10.0
+        pieces = [{"source_id": "src_01", "start": 0.0, "end": 5.0, "at": at, "duration": 5.0}]
+        drawn = {"kind": kind, "ref": ref} if ref in placed or kind == "map" else {}
+        pieces.append({"source_id": "src_01", "start": 10.0, "end": 15.0, "at": at + 5.0, "duration": 5.0, **drawn})
+        return {"scene_id": f"sc_00{n}", "slices": pieces}
+    return {"graphics": {"map_01": {"kind": "map", "lat": 1.0, "lon": 2.0, "label": "Site", "scene_id": "sc_001"},
+                         "info_01": {"kind": "share", "title": "Tariff", "value": "25%", "percent": 25.0, "scene_id": "sc_002"},
+                         "info_02": {"kind": "scale", "title": "Crescent Dunes", "value": "110 MW", "count": 10, "scene_id": "sc_003"}},
+            "scenes": [scene(1, "map_01", "map"), scene(2, "info_01", "infographic"), scene(3, "info_02", "infographic")]}
+
+
+def card_values(events: list) -> list[str]:
+    return [event.text for event in events if event.style in ("CardValue", "HeroValue")]
+
+
+class SlideCardTests(unittest.TestCase):
+    """#1173: only a data slide a slice still draws stands in for its scene's number card."""
+
+    def test_a_placed_slide_hides_its_scene_s_card(self):
+        plan = slide_plan("info_01", "info_02")
+        self.assertEqual(roughcut.slide_scenes(plan), frozenset({"sc_002", "sc_003"}), "the map never stands in for a card")
+        self.assertEqual(card_values(overlays.graphic_events(SLIDE_SCRIPT, SLIDE_TIMELINE, 0, roughcut.slide_scenes(plan))), ["4 km"])
+        self.assertEqual(roughcut.unplaced_graphics(plan), [])
+
+    def test_a_slide_cut_out_of_the_plan_gives_its_scene_its_card_back(self):
+        # As in the finished films: cut edits took both slides out, their graphics stayed and the slices draw only the map.
+        plan = slide_plan()
+        self.assertEqual(roughcut.slide_scenes(plan), frozenset())
+        self.assertEqual(card_values(overlays.graphic_events(SLIDE_SCRIPT, SLIDE_TIMELINE, 0, roughcut.slide_scenes(plan))),
+                         ["4 km", "25%", "110 MW"])
+        self.assertEqual(roughcut.unplaced_graphics(plan), [{"ref": "info_01", "kind": "share", "scene_id": "sc_002"},
+                                                            {"ref": "info_02", "kind": "scale", "scene_id": "sc_003"}])
+        one = slide_plan("info_02")
+        self.assertEqual(roughcut.slide_scenes(one), frozenset({"sc_003"}))
+        self.assertEqual(card_values(overlays.graphic_events(SLIDE_SCRIPT, SLIDE_TIMELINE, 0, roughcut.slide_scenes(one))), ["4 km", "25%"])
+
+    def test_a_ref_left_on_footage_does_not_count(self):
+        # Only a slice of a generated kind draws its graphic; a stray ref on footage is not a slide.
+        plan = slide_plan()
+        plan["scenes"][1]["slices"][1]["ref"] = "info_01"
+        self.assertEqual(roughcut.slide_scenes(plan), frozenset())
+        self.assertEqual(roughcut.slide_scenes({}), frozenset())
+        self.assertEqual(roughcut.unplaced_graphics({"graphics": None, "scenes": []}), [])
+
+
 try:
     import numpy  # noqa: F401
     NUMPY = True
