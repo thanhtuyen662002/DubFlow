@@ -29,15 +29,15 @@ import unicodedata
 import wave
 from typing import Any, Sequence
 
-from . import layout, script
+from . import layout, script, speech
 from .layout import HEIGHT, WIDTH
+from .speech import MARK, has_marks, unmarked  # noqa: F401  (the marks' home since #1153; job.py reads them here)
 
 STYLES = ("classic", "karaoke_pop", "word_box", "pop_chunk", "slide_fade")
 POSITIONS = ("auto", "lower", "center", "upper")
 DEFAULT_TEXT = "#FFFFFF"
 DEFAULT_HIGHLIGHT = "#FFD400"
 MIN_SCALE, MAX_SCALE = 0.85, 1.3
-MARK = "**"
 
 #: Captions keep this far from the left and right edges (TikTok, Reels and Shorts put their buttons on the right).
 SIDE = 100
@@ -201,30 +201,7 @@ def from_spec(value: Any) -> Options | None:
 
 # ---- **từ khóa** marks -------------------------------------------------------------------------------------------------
 
-def _mark_spans(text: str) -> list[int]:
-    """Where each ``**`` that opens or closes a mark starts; a last one left open is not a mark."""
-    found, at = [], text.find(MARK)
-    while at >= 0:
-        found.append(at)
-        at = text.find(MARK, at + len(MARK))
-    return found[: len(found) - len(found) % 2]
-
-
-def has_marks(text: str) -> bool:
-    return bool(_mark_spans(text))
-
-
-def unmarked(text: str) -> str:
-    """The script as VieNeu reads it and ``captions-<n>.srt`` shows it: without the ``**`` of its marks."""
-    spans = set(_mark_spans(text))
-    out, at = [], 0
-    while at < len(text):
-        if at in spans:
-            at += len(MARK)
-            continue
-        out.append(text[at])
-        at += 1
-    return "".join(out)
+_mark_spans = speech.mark_spans
 
 
 class Marks:
@@ -395,23 +372,28 @@ def _half_up(value: float) -> int:
     return int(math.floor(value + 0.5))
 
 
+def _stand_in(ch: str) -> bool:
+    return speech.BASE <= ord(ch) <= speech.LAST
+
+
 def sentence_words(sentence: str) -> list[str]:
-    """The sentence's words; a token without a letter or digit ("–") joins the word before it."""
+    """The sentence's words; a token without a letter or digit ("–") joins the word before it. A piece's stand-in
+    (``speech.Line.masked``) counts as a word."""
     words: list[str] = []
     for token in sentence.split():
-        if any(ch.isalnum() for ch in token) or not words:
+        if any(ch.isalnum() or _stand_in(ch) for ch in token) or not words:
             words.append(token)
         else:
             words[-1] = f"{words[-1]} {token}"
     return words
 
 
-def time_words(words: Sequence[str], start_ms: int, end_ms: int) -> list[tuple[int, int]]:
-    """Each word's (start, end) inside the speech from ``start_ms`` to ``end_ms``: by syllables, with the pauses after
-    clause punctuation between them."""
+def time_words(words: Sequence[str], start_ms: int, end_ms: int, weights: Sequence[float] | None = None) -> list[tuple[int, int]]:
+    """Each word's (start, end) inside the speech from ``start_ms`` to ``end_ms``: by syllables (``weights`` when
+    given), with the pauses after clause punctuation between them."""
     if not words:
         return []
-    weights = [syllables(word) for word in words]
+    weights = list(weights) if weights is not None else [syllables(word) for word in words]
     gaps = [pause(word) for word in words[:-1]] + [0.0]
     total = sum(weights) + sum(gaps)
     span = max(1, end_ms - start_ms)
@@ -470,15 +452,38 @@ def voiced_spans(wav_path: Path, spoken: Sequence[tuple[str, int]]) -> list[tupl
     return out
 
 
-def spoken_words(text: str, spoken: Sequence[tuple[str, int]], voiced: Sequence[tuple[int, int]] | None = None) -> list[list[Word]]:
-    """The words of each spoken sentence with their times and ``**`` marks (``text`` is the script as written)."""
+def line_words(line: speech.Line) -> tuple[list[str], list[float]]:
+    """The words a sentence shows and how many syllables each takes to read (Issue #1153): a piece ("169K", "[Baseus|Bây
+    sớt]") takes its spoken part's syllables, shared between the words it shows."""
+    words: list[str] = []
+    weights: list[float] = []
+    for word in sentence_words(line.masked):
+        if not any(_stand_in(ch) for ch in word):
+            words.append(word)
+            weights.append(syllables(word))
+            continue
+        shown = sentence_words(line.expand(word, spoken=False))
+        read = sum(syllables(part) for part in line.expand(word, spoken=True).split())
+        words += shown
+        weights += [_round2(read / len(shown))] * len(shown)
+    return words, weights
+
+
+def spoken_words(text: str, spoken: Sequence[tuple[str, int]], voiced: Sequence[tuple[int, int]] | None = None,
+                 lines: Sequence[speech.Line] | None = None) -> list[list[Word]]:
+    """The words of each spoken sentence with their times and ``**`` marks (``text`` is the script as shown, with its
+    marks: ``speech.shown``). With ``lines`` (one per sentence), the words are those the sentence shows, timed by what
+    it reads."""
     marks = Marks(text)
     spans = list(voiced) if voiced is not None else sentence_spans(spoken)
     out = []
-    for (sentence, _), (start, end) in zip(spoken, spans):
-        words = sentence_words(sentence)
+    for index, ((sentence, _), (start, end)) in enumerate(zip(spoken, spans)):
+        if lines is not None:
+            words, weights = line_words(lines[index])
+        else:
+            words, weights = sentence_words(sentence), None
         out.append([Word(word, begin, finish, marks.take(word))
-                    for word, (begin, finish) in zip(words, time_words(words, start, end))])
+                    for word, (begin, finish) in zip(words, time_words(words, start, end, weights))])
     return out
 
 
@@ -789,13 +794,14 @@ def _dynamic_track(options: Options, sentences: Sequence[Sequence[Word]], templa
 
 def track(options: Options, text: str, spoken: Sequence[tuple[str, int]], captions: Sequence[script.Caption], total_ms: int, *,
           template: str = "ban-tin", look: Any = None, outlined: bool = False,
-          voiced: Sequence[tuple[int, int]] | None = None) -> Track:
-    """The caption events of one video: ``text`` is the script as written (with its marks), ``spoken`` its sentences
-    as read (without them) with their lengths, ``captions`` the classic captions of those, ``voiced`` the sentences'
-    spans without their silent ends (``voiced_spans``)."""
+          voiced: Sequence[tuple[int, int]] | None = None, lines: Sequence[speech.Line] | None = None) -> Track:
+    """The caption events of one video: ``text`` is the script as shown (with its marks: ``speech.shown``), ``spoken``
+    its sentences as read (without them) with their lengths, ``captions`` the classic captions of those, ``voiced`` the
+    sentences' spans without their silent ends (``voiced_spans``), ``lines`` the sentences when some piece shows other
+    than it reads (``speech.lines``)."""
     if not options.dynamic:
         return _classic_track(options, captions, text, template, look, outlined)
-    return _dynamic_track(options, spoken_words(text, spoken, voiced), template, total_ms)
+    return _dynamic_track(options, spoken_words(text, spoken, voiced, lines), template, total_ms)
 
 
 def preview_data() -> dict[str, Any]:

@@ -47,7 +47,8 @@ Mỗi kịch bản:
 - kết thúc bằng lời mời mua hàng ngắn gọn.
 Quy tắc:
 - Chỉ dùng thông tin được cung cấp. Không bịa giá, khuyến mãi, quà tặng, chứng nhận, số liệu hay công dụng chữa bệnh.
-- Viết số, đơn vị và giá bằng chữ để giọng đọc tự nhiên (ví dụ "hai trăm chín mươi chín nghìn đồng", "năm phẩy hai lít").
+- Viết giá, số và đơn vị gọn bằng chữ số để phụ đề dễ đọc (ví dụ "169K", "299.000đ", "1,5 triệu", "15%", "3 giây", "65W", "2000mAh"); giọng VieNeu được DubFlow đổi chúng thành chữ khi đọc.
+- Tên thương hiệu hay từ nước ngoài khó đọc: viết [chữ hiện trên phụ đề|cách đọc tiếng Việt], ví dụ [Baseus|Bây sớt]; phụ đề hiện phần trước, giọng đọc phần sau.
 - Chỉ viết lời đọc: không emoji, hashtag, ký hiệu, tiêu đề, ghi chú dựng cảnh hay tên người nói.
 - Câu ngắn, dễ nghe, mỗi câu kết thúc bằng dấu chấm, chấm than hoặc chấm hỏi.
 - Các kịch bản phải khác nhau rõ về câu mở đầu và góc tiếp cận.`;

@@ -38,7 +38,7 @@ import { hubValues, mergeSource, type HubFields, type PageFields, type PageKey }
 import { mountAffiliateHub } from "../affiliate/view.ts";
 import { mountPostPackage } from "./post_view.ts";
 import {
-  DEFAULT_SUBTITLES, showSubtitleControls, subtitleControlsHtml, subtitleRequest, wireSubtitleControls, type SubtitleOptions,
+  DEFAULT_SUBTITLES, showSubtitleControls, spokenScript, subtitleControlsHtml, subtitleRequest, wireSubtitleControls, type SubtitleOptions,
 } from "./subtitles.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -851,7 +851,7 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
 
   /** About how long the first chosen script reads, else the chosen length. */
   function totalMs(): number {
-    const words = selectedScript().split(/\s+/).filter(Boolean).length;
+    const words = spokenScript(selectedScript()).split(/\s+/).filter(Boolean).length;
     const speed = Number($<HTMLSelectElement>("#product-speed").value) || 1;
     return words ? Math.round((words / (WORDS_PER_SECOND * speed)) * 1000) + 1000 : Number($<HTMLSelectElement>("#product-seconds").value) * 1000;
   }

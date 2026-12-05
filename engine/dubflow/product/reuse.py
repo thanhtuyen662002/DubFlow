@@ -151,9 +151,10 @@ def _from_captions(run_dir: Path, wanted: list[str], text: str, voice_id: str, s
     return None
 
 
-def find(run_dir: Path, text: str, voice_id: str, speed: float) -> Narration | None:
-    """The narration of ``text`` in ``voice_id`` at ``speed`` that ``run_dir`` already holds, if any."""
-    wanted = script.sentences(text)
+def find(run_dir: Path, text: str, voice_id: str, speed: float, *, sentences: Sequence[str] | None = None) -> Narration | None:
+    """The narration of ``text`` in ``voice_id`` at ``speed`` that ``run_dir`` already holds, if any. ``sentences``: what
+    the voice reads of it (``speech.lines``), by default ``text``'s own sentences."""
+    wanted = list(sentences) if sentences is not None else script.sentences(text)
     if not wanted:
         return None
     work = run_dir / ".dubflow-work"
