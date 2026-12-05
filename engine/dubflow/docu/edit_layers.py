@@ -338,9 +338,8 @@ def graphic_events(script: dict[str, Any], timeline: dict[str, Any], plan: dict[
     """The number cards, hero card and lower thirds the full render drew, at their film times (roughcut.run's events)."""
     bar = max((roughcut._even(float(item["framing"].get("letterbox") or 0.0) * roughcut.HEIGHT)
                for item in plan.get("sources", []) if isinstance(item.get("framing"), dict) and item["framing"].get("letterbox")), default=0)
-    drawn = plan.get("graphics") if isinstance(plan.get("graphics"), dict) else {}
-    slides = frozenset(str(item.get("scene_id")) for item in drawn.values() if isinstance(item, dict) and item.get("kind") != "map")
-    return overlays.clear_spans(overlays.graphic_events(script, timeline, bar, slides), roughcut.generated_spans(plan))
+    # A scene shown as a data slide a slice still draws gets no card, as in the render (#1173).
+    return overlays.clear_spans(overlays.graphic_events(script, timeline, bar, roughcut.slide_scenes(plan)), roughcut.generated_spans(plan))
 
 
 def text_items(events: Sequence[overlays.Event]) -> list[dict[str, Any]]:

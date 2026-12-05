@@ -79,6 +79,23 @@ class SceneCutTests(unittest.TestCase):
         scene = state["chapters"][0]["scenes"][1]
         self.assertEqual((scene["cut_from"], scene["cut_to"], scene["slices"][1]["graphic"]), (6.0, 10.0, "map"))
 
+    def test_cuts_that_take_out_a_map_or_data_slide_report_it(self):
+        # #1173: a graphic no slice draws is not in the film; inspect and the cut tools say so.
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        plan["graphics"]["info_01"] = {"kind": "share", "title": "Tariff", "value": "25%", "scene_id": "sc_003"}
+        plan["scenes"][2]["slices"][0].update({"kind": "infographic", "ref": "info_01"})
+        write_json(self.run / "visual_plan.json", plan)
+        self.assertEqual(mcp_tools.inspect(self.run)["unplaced_graphics"], [])
+        kept = mcp_tools.edit_scene_cuts(self.run, [{"scene_id": "sc_002", "cuts": [{"source_id": "src_02", "start": 5, "length": 1},
+                                                                                    {"planned": 1}]}])
+        self.assertNotIn("unplaced_graphics", kept, "the map is still drawn")
+        cut = mcp_tools.edit_scene_cuts(self.run, [{"scene_id": "sc_002", "cuts": [{"source_id": "src_02", "start": 5}]}])
+        self.assertEqual(cut["unplaced_graphics"], [{"ref": "map_01", "kind": "map", "scene_id": "sc_002"}])
+        replaced = mcp_tools.replace_clip(self.run, "sc_003", 0, "src_01", 30.0)
+        self.assertEqual(replaced["unplaced_graphics"], [{"ref": "map_01", "kind": "map", "scene_id": "sc_002"},
+                                                         {"ref": "info_01", "kind": "share", "scene_id": "sc_003"}])
+        self.assertEqual(mcp_tools.inspect(self.run)["unplaced_graphics"], replaced["unplaced_graphics"])
+
     def test_bad_cuts_are_refused_and_change_nothing(self):
         before = (self.run / "visual_plan.json").read_bytes()
         cases = [([{"scene_id": "sc_009", "cuts": [{"source_id": "src_01", "start": 0}]}], "sc_009"),

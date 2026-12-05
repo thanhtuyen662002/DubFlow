@@ -495,6 +495,33 @@ def generated_spans(plan: dict[str, Any]) -> list[tuple[float, float]]:
             for scene in plan.get("scenes", []) for piece in scene.get("slices", []) if piece.get("kind") in GENERATED]
 
 
+def _drawn(plan: dict[str, Any]) -> dict[str, Any]:
+    return plan.get("graphics") if isinstance(plan.get("graphics"), dict) else {}
+
+
+def _placed_refs(plan: dict[str, Any]) -> set[str]:
+    """The graphics a slice of the plan draws (its ``ref``, on a slice of a generated kind)."""
+    return {str(piece.get("ref")) for scene in plan.get("scenes", []) for piece in scene.get("slices", [])
+            if piece.get("kind") in GENERATED}
+
+
+def slide_scenes(plan: dict[str, Any]) -> frozenset[str]:
+    """The scenes whose figure the film shows as a data slide (Tier-3), so they get no number card.
+
+    Only slides a slice still draws count (#1173): a cut edit can take the slide's slice out of the plan and leave its
+    graphic behind in ``graphics``, and that scene then shows its card again."""
+    drawn, placed = _drawn(plan), _placed_refs(plan)
+    return frozenset(str(item.get("scene_id")) for ref, item in drawn.items()
+                     if ref in placed and isinstance(item, dict) and item.get("kind") != "map")
+
+
+def unplaced_graphics(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """The planned graphics no slice draws (e.g. a cut edit took their slice out): not in the film."""
+    drawn, placed = _drawn(plan), _placed_refs(plan)
+    return [{"ref": ref, "kind": item.get("kind"), "scene_id": item.get("scene_id")}
+            for ref, item in drawn.items() if ref not in placed and isinstance(item, dict)]
+
+
 def ui_cues(plan: dict[str, Any], events: Sequence[overlays.Event]) -> list[tuple[str, float]]:
     """The UI micro-sounds: a telemetry sweep as the map cuts in, a slide tick as a data slide or a hero card appears."""
     cues = []
@@ -584,10 +611,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         # The letterbox is the same for every source; overlays sit inside the picture, above the bars.
         bar = max((_even(float(item.get("letterbox") or 0.0) * HEIGHT) if item.get("letterbox") else 0 for item in framings.values()),
                   default=0)
-        drawn = plan.get("graphics") if isinstance(plan.get("graphics"), dict) else {}
+        drawn = _drawn(plan)
         # A scene shown as a data slide does not also get its number card (Tier-3).
-        slides = frozenset(str(item.get("scene_id")) for item in drawn.values() if isinstance(item, dict) and item.get("kind") != "map")
-        events = overlays.clear_spans(overlays.all_events(run_dir, script, timeline, options, bar, slides), generated_spans(plan))
+        events = overlays.clear_spans(overlays.all_events(run_dir, script, timeline, options, bar, slide_scenes(plan)), generated_spans(plan))
         scene_of = {id(piece): (scene["scene_id"], index) for scene in plan["scenes"] for index, piece in enumerate(scene["slices"])}
         encoder = encoders[0]
         parts: list[str] = []
