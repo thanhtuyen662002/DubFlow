@@ -450,10 +450,11 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
     result: dict[str, Any] = {"film": str(film), "duration": round(duration, 3), "skipped": [list(span) for span in skip]}
     made: dict[str, list[str]] = {}
     if "flashes" in checks:
-        cuts = scene_cuts(ffmpeg, film)
-        found = flashes(cuts, skip)
+        # The film's own picture cuts; ``cuts`` stays each source's shot cuts for the continuity check.
+        film_cuts = scene_cuts(ffmpeg, film)
+        found = flashes(film_cuts, skip)
         result["flashes"] = found
-        result["steps"] = steps(cuts, skip)
+        result["steps"] = steps(film_cuts, skip)
         made["flashes"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s flash ({round((b - a) * FPS)} fr)")
                                                       for a, b in found], out, "flashes")
         made["steps"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s {n} steps (timelapse?)")
