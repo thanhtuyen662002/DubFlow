@@ -73,9 +73,28 @@ def target(script: dict[str, Any]) -> dict[str, Any] | None:
     return {"lat": round(lat, 5), "lon": round(lon, 5), "label": label}
 
 
-def readout(lat: float, lon: float) -> str:
-    """``30.3907° N, 114.8946° E``."""
+def readout(lat: float, lon: float, language: str = "en") -> str:
+    """``30.3907° N, 114.8946° E``; in German ``30,3907° N, 114,8946° O`` (Ost)."""
+    if language == "de":
+        return (f"{abs(lat):.4f}".replace(".", ",") + f"° {'N' if lat >= 0 else 'S'}, "
+                + f"{abs(lon):.4f}".replace(".", ",") + f"° {'O' if lon >= 0 else 'W'}")
     return f"{abs(lat):.4f}° {'N' if lat >= 0 else 'S'}, {abs(lon):.4f}° {'E' if lon >= 0 else 'W'}"
+
+
+# The HUD's words in the film's language (#1184); the imagery credit stays as Esri asks for it.
+HUD_WORDS = {
+    "en": {"satellite": "SATELLITE RECON  //  ESRI WORLD IMAGERY", "chart": "VECTOR CHART  //  OFFLINE",
+           "coordinates": "Coordinates from the sources", "lock": "TARGET LOCK", "altitude": "ALT"},
+    "de": {"satellite": "SATELLITENBILD  //  ESRI WORLD IMAGERY", "chart": "VEKTORKARTE  //  OFFLINE",
+           "coordinates": "Koordinaten laut Quellen", "lock": "ZIEL ERFASST", "altitude": "HÖHE"},
+}
+
+
+def altitude(metres: float, language: str = "en") -> str:
+    """``ALT  12.3 KM`` / ``ALT   850 M``; in German ``HÖHE  12,3 KM``."""
+    words = HUD_WORDS.get(language, HUD_WORDS["en"])
+    text = f"{words['altitude']} {metres / 1000:5.1f} KM" if metres >= 1000 else f"{words['altitude']} {metres:5.0f} M"
+    return text.replace(".", ",") if language == "de" else text
 
 
 def tile_position(lat: float, lon: float, zoom: int) -> tuple[float, float]:
@@ -291,8 +310,10 @@ TEAL, AMBER, WHITE = "#5FE3D8", "#FAC822", "#FFFFFF"
 SHADE = "\\3c&H101810&\\3a&H20&\\bord3\\4c&H000000&\\4a&H60&\\shad2\\blur0.6"
 
 
-def hud_ass(lat: float, lon: float, label: str, seconds: float, bar: int, *, satellite: bool) -> str:
-    """The HUD: grid, brackets, target ring, readouts and credit, all inside the letterbox."""
+def hud_ass(lat: float, lon: float, label: str, seconds: float, bar: int, *, satellite: bool, language: str = "en") -> str:
+    """The HUD: grid, brackets, target ring, readouts and credit, all inside the letterbox, worded in the film's
+    language."""
+    words = HUD_WORDS.get(language, HUD_WORDS["en"])
     rows: list[str] = []
     top, bottom = bar + 34, HEIGHT - bar - 34
     end = seconds
@@ -319,20 +340,20 @@ def hud_ass(lat: float, lon: float, label: str, seconds: float, bar: int, *, sat
                       graphics.rect(cx - 1, cy - 140, 3, 60), graphics.rect(cx - 1, cy + 80, 3, 60)])
     rows.append(graphics.event(0.4, end, graphics.drawing(ticks, f"\\an7\\pos(0,0)\\1c{graphics.colour(AMBER)}\\fad(300,200)"), layer=3))
     rows.append(graphics.event(0.0, end, graphics.drawing(graphics.circle(5, cx, cy), f"\\an7\\pos(0,0)\\1c{graphics.colour(AMBER)}"), layer=3))
-    source = "SATELLITE RECON  //  ESRI WORLD IMAGERY" if satellite else "VECTOR CHART  //  OFFLINE"
+    source = words["satellite"] if satellite else words["chart"]
     rows.append(graphics.event(0.1, end, f"{{\\an7\\pos(96,{top + 12})\\fs26\\1c{graphics.colour(TEAL)}{SHADE}\\fad(250,200)}}{graphics.escape(source)}", "Mono", 4))
-    rows.append(graphics.event(0.5, end, f"{{\\an1\\pos(96,{bottom - 64})\\fs34\\1c{graphics.colour(AMBER)}{SHADE}\\fad(300,200)}}{graphics.escape(readout(lat, lon))}", "Mono", 4))
+    rows.append(graphics.event(0.5, end, f"{{\\an1\\pos(96,{bottom - 64})\\fs34\\1c{graphics.colour(AMBER)}{SHADE}\\fad(300,200)}}{graphics.escape(readout(lat, lon, language))}", "Mono", 4))
     if label:
         rows.append(graphics.event(0.8, end, f"{{\\an1\\pos(96,{bottom - 108})\\fs62\\b1\\1c{graphics.colour(WHITE)}{SHADE}\\fad(350,200)}}{graphics.escape(label.upper())}", "Head", 4))
-    rows.append(graphics.event(0.5, end, f"{{\\an3\\pos({WIDTH - 96},{bottom - 18})\\fs22\\1c&HC0C8C8&{SHADE}\\fad(300,200)}}{graphics.escape(CREDIT if satellite else 'Coordinates from the sources')}", "Mono", 4))
+    rows.append(graphics.event(0.5, end, f"{{\\an3\\pos({WIDTH - 96},{bottom - 18})\\fs22\\1c&HC0C8C8&{SHADE}\\fad(300,200)}}{graphics.escape(CREDIT if satellite else words['coordinates'])}", "Mono", 4))
     # The altitude readout falls with the camera.
     steps = max(1, int(seconds / 0.2))
     for step in range(steps):
         width16, _ = camera(int(step / steps * seconds * FPS), int(seconds * FPS))
         metres = width16 * 156543.03 * math.cos(math.radians(lat)) / 2 ** LEVELS[-1] * 0.9
-        text = f"ALT {metres / 1000:5.1f} KM" if metres >= 1000 else f"ALT {metres:5.0f} M"
+        text = altitude(metres, language)
         rows.append(graphics.event(step * 0.2, min(end, (step + 1) * 0.2), f"{{\\an9\\pos({WIDTH - 96},{top + 12})\\fs28\\1c{graphics.colour(TEAL)}{SHADE}}}{text}", "Mono", 4))
-    rows.append(graphics.event(0.2, end, f"{{\\an9\\pos({WIDTH - 96},{top + 52})\\fs22\\1c&HA0B0B0&{SHADE}\\fad(250,200)}}TARGET LOCK", "Mono", 4))
+    rows.append(graphics.event(0.2, end, f"{{\\an9\\pos({WIDTH - 96},{top + 52})\\fs22\\1c&HA0B0B0&{SHADE}\\fad(250,200)}}{words['lock']}", "Mono", 4))
     if not satellite:
         rings = " ".join(graphics.circle(r, cx, cy) for r in (120, 240, 360))
         rows.append(graphics.event(0, end, graphics.drawing(rings, f"\\an7\\pos(0,0)\\1a&HFF&\\3c{graphics.colour(TEAL)}\\3a&H90&\\bord2\\shad0"), layer=1))
@@ -350,7 +371,9 @@ def build(ffmpeg: Path, work: Path, place: dict[str, Any], frames: int, bar: int
     satellite = LEVELS[0] in mosaics and LEVELS[-1] in mosaics
     seconds = frames / FPS
     name = "map-hud.ass"
-    (work / name).write_text(hud_ass(lat, lon, str(place.get("label") or ""), seconds, bar, satellite=satellite), encoding="utf-8")
+    # A German film's map carries "language": "de" in the plan (#1184), so its receipt differs from an English one.
+    (work / name).write_text(hud_ass(lat, lon, str(place.get("label") or ""), seconds, bar, satellite=satellite,
+                                     language=str(place.get("language") or "en")), encoding="utf-8")
     source = satellite_frames(mosaics, lat, lon, frames) if satellite else radar_frames(frames)
     return source, name, {"satellite": satellite, "tiles": state["tiles"]}
 
@@ -365,10 +388,12 @@ def placement(slot: float, minimum: float) -> tuple[float, float] | None:
     return None
 
 
-def scene_for(scenes: Sequence[dict[str, Any]]) -> int | None:
+def scene_for(scenes: Sequence[dict[str, Any]], language: str = "en") -> int | None:
     """Index of the scene (in narration order) that should show the map: the first hook scene with room, else the
-    first that talks about the site's place or ground ("acres", "located", the province)."""
-    words = ("acre", "located", "province", "footprint", "site", "square feet", "city", "where")
+    first that talks about the site's place or ground ("acres", "located", the province; in German "Hektar", "liegt",
+    "Provinz")."""
+    words = (("hektar", "liegt", "provinz", "fläche", "gelände", "standort", "stadt", "wo ") if language == "de" else
+             ("acre", "located", "province", "footprint", "site", "square feet", "city", "where"))
     for index, scene in enumerate(scenes[:3]):
         if scene.get("chapter_type") == "HOOK" and scene.get("slot", 0) >= MIN_SECONDS + 2 * 1.8:
             return index

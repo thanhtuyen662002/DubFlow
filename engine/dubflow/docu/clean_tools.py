@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
 from . import clean, filmqa, look, overlays, roughcut, sheets, shots, textcheck, visual
-from .project import DocuError, context_path, load_spec, script_path, spec_path, work_dir, write_json
+from .project import DocuError, captions_name, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
 RENDERS = "renders"
 QA = "qa"
@@ -270,6 +270,10 @@ def list_renders(run: Path) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------------------------------------------ upload package
 FORBIDDEN = re.compile(r"suno|elevenlabs|eleven labs|ai voice|ai-generated|text-to-speech|synthetic voice|kokoro", re.I)
 CLOSING = "Figures are converted to US units and checked against the sources."
+# A German film's package (#1184): its headings and closing line.
+HEADINGS = {"en": {"chapters": "CHAPTERS", "numbers": "KEY NUMBERS", "footage": "FOOTAGE", "closing": CLOSING},
+            "de": {"chapters": "KAPITEL", "numbers": "DIE WICHTIGSTEN ZAHLEN", "footage": "BILDMATERIAL",
+                   "closing": "Alle Zahlen sind in metrische Einheiten und Euro umgerechnet und mit den Quellen abgeglichen."}}
 
 
 def _stamp(seconds: float) -> str:
@@ -374,8 +378,9 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
                 raise DocuError(f"chapters[{index}]: scene_id phải có trong lời đọc và label không rỗng")
             lines.append((0.0 if not lines else starts[scene_id], label))
     else:
-        for index, chapter in enumerate(item for item in timeline.get("chapters", []) if item.get("chapter_type") in roughcut.CHAPTER_TITLES):
-            lines.append((0.0 if index == 0 else float(chapter["start"]), roughcut.CHAPTER_TITLES[chapter["chapter_type"]]))
+        named = roughcut.chapter_titles(spec.language)
+        for index, chapter in enumerate(item for item in timeline.get("chapters", []) if item.get("chapter_type") in named):
+            lines.append((0.0 if index == 0 else float(chapter["start"]), named[chapter["chapter_type"]]))
     for (a, _), (b, label) in zip(lines, lines[1:]):
         if b - a < 10:
             problems.append(f"chương {label} chỉ cách chương trước {b - a:.1f} s (YouTube cần ≥ 10 s)")
@@ -387,13 +392,14 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
         problems.append(f"Chưa ghi tác giả của {', '.join(missing)}: phần FOOTAGE ghi tên video, nền tảng và link của nguồn đó. "
                         "Muốn ghi tên kênh thì gọi set_source_credit rồi tạo gói lại (không bắt buộc)")
     parts = [str(item).strip() for item in args.get("intro") or [] if str(item).strip()]
-    parts.append("CHAPTERS\n" + "\n".join(f"{_stamp(at)} {label}" for at, label in lines))
+    heading = HEADINGS["de" if spec.language == "de" else "en"]
+    parts.append(f"{heading['chapters']}\n" + "\n".join(f"{_stamp(at)} {label}" for at, label in lines))
     numbers = [str(item).strip() for item in args.get("key_numbers") or [] if str(item).strip()]
     if numbers:
-        parts.append("KEY NUMBERS\n" + "\n".join(f"• {item}" for item in numbers))
+        parts.append(f"{heading['numbers']}\n" + "\n".join(f"• {item}" for item in numbers))
     if str(args.get("question") or "").strip():
         parts.append(str(args["question"]).strip())
-    parts += ["FOOTAGE\n" + "\n".join(footage), CLOSING]
+    parts += [f"{heading['footage']}\n" + "\n".join(footage), heading["closing"]]
     if str(args.get("hashtags") or "").strip():
         parts.append(str(args["hashtags"]).strip())
     description = "\n\n".join(parts) + "\n"
@@ -409,9 +415,15 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     (out / "01_title.txt").write_text("\n\n".join(f"TITLE {'AB'[i]}\n{title}" for i, title in enumerate(titles)) + "\n", encoding="utf-8")
     (out / "02_description.txt").write_text(description, encoding="utf-8")
     (out / "03_tags.txt").write_text(tags + "\n", encoding="utf-8")
-    captions = run / "captions_en.srt"
+    # The film's own captions: 04_captions_de.srt for a German film (#1184). A captions file of the other language
+    # left from an earlier package is taken away, so the folder holds one track.
+    name = captions_name(spec.language)
+    captions = run / name
+    for stale in out.glob("04_captions_*.srt"):
+        if stale.name != f"04_{name}":
+            stale.unlink(missing_ok=True)
     if captions.is_file():
-        shutil.copy2(captions, out / "04_captions_en.srt")
+        shutil.copy2(captions, out / f"04_{name}")
     video = out / "00_video.mp4"
     video.unlink(missing_ok=True)
     try:

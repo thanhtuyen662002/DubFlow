@@ -134,6 +134,12 @@ def captions_name(language: str) -> str:
     return f"captions_{language if language in LANGUAGES else 'en'}.srt"
 
 
+def project_language(run_dir: Path) -> str:
+    """The film's language from its spec (#1184); a folder without a spec is English, as every project before #1183."""
+    path = spec_path(run_dir)
+    return load_spec(path).language if path.is_file() else "en"
+
+
 def set_language(run_dir: Path, language: Any) -> dict[str, Any]:
     """Switch a project's film language (#1183), e.g. for a German version made from an English project. English drops
     the key, so the spec stays readable by earlier versions. The script and narration are not touched: the next

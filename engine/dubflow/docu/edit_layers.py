@@ -39,7 +39,7 @@ import time
 from typing import Any, Callable, Sequence
 
 from . import audiolib, automix, overlays, roughcut, soundscape, visual
-from .project import DocuError, work_dir, write_json
+from .project import LANGUAGE_NAMES, DocuError, captions_name, project_language, work_dir, write_json
 
 RENDERS = "renders"
 LAYERS = ("layers", "edit")
@@ -406,8 +406,9 @@ def volume_of(gain_db: float) -> float:
 
 def assemble(*, film: Path, title: str, duration: float, clips: Sequence[Clip], texts: Sequence[dict[str, Any]],
              lines: Sequence[tuple[int, int, str]], markers: Sequence[dict[str, Any]], previous: dict[str, Any] | None,
-             mark: dict[str, Any], main_volume: float = 1.0) -> dict[str, Any]:
-    """The editor's draft (schema 4) of the clean film with every layer, ids numbered as the editor numbers them."""
+             mark: dict[str, Any], main_volume: float = 1.0, language: str = "en") -> dict[str, Any]:
+    """The editor's draft (schema 4) of the clean film with every layer, ids numbered as the editor numbers them. The
+    Phụ đề track is the film's language (#1184): "Phụ đề tiếng Đức" (``de``) for a German film."""
     counter = 0
 
     def new_id(letter: str) -> str:
@@ -425,7 +426,9 @@ def assemble(*, film: Path, title: str, duration: float, clips: Sequence[Clip], 
     shown = [{"id": new_id("t"), **{key: value for key, value in item.items() if key != "kind"}} for item in texts]
     marked = [{"id": new_id("k"), **item} for item in markers]
     rows = [{"id": f"c{index + 1}", "start_ms": start, "end_ms": end, "text": words} for index, (start, end, words) in enumerate(lines)]
-    track = {"id": "t-en", "name": "Phụ đề tiếng Anh", "lang": "en", "hidden": False, "burn": False, "style": SUB_STYLE, "lines": rows}
+    lang = "de" if language == "de" else "en"
+    track = {"id": f"t-{lang}", "name": f"Phụ đề {LANGUAGE_NAMES[lang]}", "lang": lang, "hidden": False, "burn": False,
+             "style": SUB_STYLE, "lines": rows}
     segment = {"id": new_id("s"), "mediaId": "main", "start": 0.0, "end": round(duration, 3), "speed": 1, "volume": 1}
     old = previous or {}
     main = next((dict(item) for item in old.get("media") or [] if isinstance(item, dict) and item.get("id") == "main"), None) or {
@@ -435,7 +438,7 @@ def assemble(*, film: Path, title: str, duration: float, clips: Sequence[Clip], 
     draft = {"schema_version": 4, "duration": round(duration, 3), "changes": int(old.get("changes") or 0) + 1 if isinstance(old.get("changes"), int) else 1,
              "cover": old.get("cover"), "main_volume": round(min(MAX_VOLUME, main_volume), 4), "markers": marked, "media": [main],
              "next_id": counter + 1, "overlays": [], "segments": [segment], "selected": segment["id"], "texts": shown, "transitions": {},
-             "audio": audio, "subtitles": {"burn": False, "style": SUB_STYLE, "lines": rows, "tracks": [track], "active": "t-en"},
+             "audio": audio, "subtitles": {"burn": False, "style": SUB_STYLE, "lines": rows, "tracks": [track], "active": track["id"]},
              "agent": mark}
     for key in ("canvas", "thumbnail"):
         if old.get(key) is not None:
@@ -653,13 +656,16 @@ def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Pat
     if len(texts) > MAX_TEXTS:
         notes.append(f"Chỉnh sửa giữ tối đa {MAX_TEXTS} chữ: bỏ {len(texts) - MAX_TEXTS} thẻ cuối")
         texts = texts[:MAX_TEXTS]
-    upload = run.parent / "youtube_upload" / "04_captions_en.srt"
-    captions = upload if upload.is_file() else run / "captions_en.srt"
+    # The film's captions (#1184): the upload package's copy when there is one, else the project's.
+    language = project_language(run)
+    name = captions_name(language)
+    upload = run.parent / "youtube_upload" / f"04_{name}"
+    captions = upload if upload.is_file() else run / name
     try:
         lines = srt_lines(captions.read_text(encoding="utf-8-sig"))
     except OSError:
         lines = []
-        notes.append("Không có phụ đề tiếng Anh (captions_en.srt)")
+        notes.append(f"Không có phụ đề {LANGUAGE_NAMES[language]} ({name})")
     markers = marker_items(script, timeline, report)
     started = time.monotonic()
     for clip in clips:
@@ -675,7 +681,7 @@ def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Pat
     title = str(script.get("project_title") or run.parent.name)
     film = run / roughcut.VIDEO
     draft = assemble(film=film, title=title, duration=duration, clips=clips, texts=texts, lines=lines, markers=markers,
-                     previous=previous, mark=mark)
+                     previous=previous, mark=mark, language=language)
     # documentary.mp4 must be the clean film before its sound is measured and the editor opens it.
     swapped = use_clean_film(run, clean_film, clean_options, duration) if install and clean_name else False
     before = measure_draft(ffmpeg, clean_film, draft, runner)

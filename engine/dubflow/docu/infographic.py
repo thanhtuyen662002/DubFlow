@@ -47,67 +47,98 @@ _PERCENT = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)", re.I)
 _COUNT = re.compile(r"^(?:about|roughly|nearly|almost|over|more than|≈|~)?\s*(\d[\d,]*(?:\.\d+)?)\s+([A-Za-z][A-Za-z' -]{2,39})$", re.I)
 _SCALE = {"million": 1e6, "m": 1e6, "billion": 1e9, "bn": 1e9, "thousand": 1e3, "k": 1e3}
 _FILLER = {"about", "roughly", "around", "nearly", "almost", "a", "an", "the", "for", "of", "at", "and", "to", "is", "was"}
+# A German film's cards (#1184): "2,8 Mrd. €", "12.000 Tonnen", "58 %", "etwa 40 Fußballfelder".
+_DE_NUMBER = r"\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?"
+_MONEY_DE = re.compile(rf"(?<![\d.,])({_DE_NUMBER})\s*(Tausend|Tsd\.|Millionen|Million|Mio\.|Milliarden|Milliarde|Mrd\.|"
+                       r"Billionen|Billion|Bio\.)?\s*(€|Euro\b|EUR\b|US-Dollar\b|Dollar\b|USD\b|\$|Yuan\b)", re.I)
+_PERCENT_DE = re.compile(r"(\d+(?:,\d+)?)\s*(?:%|Prozent\b)", re.I)
+_COUNT_DE = re.compile(rf"^(?:etwa|rund|ungefähr|fast|knapp|über|mehr als|ca\.|≈|~)?\s*({_DE_NUMBER})\s+"
+                       r"([A-Za-zÄÖÜäöüß][A-Za-zÄÖÜäöüß' -]{2,39})$", re.I)
+_SCALE_DE = {"tausend": 1e3, "tsd.": 1e3, "million": 1e6, "millionen": 1e6, "mio.": 1e6, "milliarde": 1e9,
+             "milliarden": 1e9, "mrd.": 1e9, "billion": 1e12, "billionen": 1e12, "bio.": 1e12}
+_FILLER_DE = {"etwa", "rund", "ungefähr", "fast", "knapp", "ein", "eine", "einen", "der", "die", "das", "den", "für", "von",
+              "bei", "und", "zu", "ist", "war", "je", "pro", "ca"}
+_ABOUT_DE = ("etwa ", "Etwa ", "rund ", "Rund ", "ungefähr ", "Ungefähr ", "ca. ", "Ca. ")
+# The slide's kind on its header: DATA  //  COMPARE, DATEN  //  VERGLEICH.
+HEADER = {"en": ("DATA", {kind: kind.upper() for kind in KINDS}),
+          "de": ("DATEN", {"compare": "VERGLEICH", "share": "ANTEIL", "scale": "GRÖSSENORDNUNG", "figure": "KENNZAHL"})}
 
 
-def _amount(match: re.Match[str]) -> float:
-    return float(match.group(1).replace(",", "")) * _SCALE.get((match.group(2) or "").casefold(), 1.0)
+def _number(text: str, german: bool) -> float:
+    return float(text.replace(".", "").replace(",", ".")) if german else float(text.replace(",", ""))
 
 
-def _label_before(text: str, position: int) -> str:
+def _amount(match: re.Match[str], german: bool = False) -> float:
+    scales = _SCALE_DE if german else _SCALE
+    return _number(match.group(1), german) * scales.get((match.group(2) or "").casefold(), 1.0)
+
+
+def _label_before(text: str, position: int, german: bool = False) -> str:
+    if german:
+        words = [word for word in re.findall(r"[A-Za-zÄÖÜäöüß][\wÄÖÜäöüß'-]*", text[:position])[-3:]
+                 if word.casefold() not in _FILLER_DE]
+        # German nouns keep their own capitals ("US-Dollar"), so only the first letter is raised.
+        return (words[-1][:1].upper() + words[-1][1:]) if words else ""
     words = [word for word in re.findall(r"[A-Za-z][A-Za-z'-]*", text[:position])[-3:] if word.casefold() not in _FILLER]
     return (words[-1] if words else "").capitalize()
 
 
-def classify(graphic: Any, narration: str = "") -> dict[str, Any] | None:
-    """The slide a number card makes, or None when it is not a comparable figure."""
+def classify(graphic: Any, narration: str = "", language: str = "en") -> dict[str, Any] | None:
+    """The slide a number card makes, or None when it is not a comparable figure. A German film's card is read in
+    German format and its slide is marked ``"language": "de"`` (an English slide has no such key)."""
     if not isinstance(graphic, dict) or graphic.get("type") == "LOWER_THIRD":
         return None
     title, value, subtext = (str(graphic.get(key) or "").strip() for key in ("title", "value", "subtext"))
     if not value:
         return None
-    base = {"title": title[:60], "value": value[:40], "subtext": subtext[:80]}
-    amounts = list(_MONEY.finditer(subtext))
+    german = language == "de"
+    money_re, percent_re, count_re = (_MONEY_DE, _PERCENT_DE, _COUNT_DE) if german else (_MONEY, _PERCENT, _COUNT)
+    base = {"title": title[:60], "value": value[:40], "subtext": subtext[:80], **({"language": "de"} if german else {})}
+    amounts = list(money_re.finditer(subtext))
     if len(amounts) >= 2:
-        items = [{"label": _label_before(subtext, match.start()) or f"Item {index + 1}", "amount": _amount(match), "text": match.group(0).strip()}
+        items = [{"label": _label_before(subtext, match.start(), german) or f"{'Posten' if german else 'Item'} {index + 1}",
+                  "amount": _amount(match, german), "text": match.group(0).strip()}
                  for index, match in enumerate(amounts[:2])]
         if all(item["amount"] > 0 for item in items) and items[0]["amount"] != items[1]["amount"]:
             return {"kind": "compare", **base, "items": items}
-    percent = _PERCENT.search(value)
-    if percent and 0 < float(percent.group(1)) <= 100:
-        return {"kind": "share", **base, "percent": float(percent.group(1))}
-    count = _COUNT.match(subtext)
+    percent = percent_re.search(value)
+    if percent and 0 < _number(percent.group(1), german) <= 100:
+        return {"kind": "share", **base, "percent": _number(percent.group(1), german)}
+    count = count_re.match(subtext)
     if count:
-        number = float(count.group(1).replace(",", ""))
+        number = _number(count.group(1), german)
         unit = count.group(2).strip().rstrip(".")
-        if unit.casefold().split()[0] in {"to", "or", "and", "per", "of"}:
+        joining = {"bis", "oder", "und", "pro", "je", "von", "mal"} if german else {"to", "or", "and", "per", "of"}
+        if unit.casefold().split()[0] in joining:
             return None
         if (number >= 2 and number <= 300 and number == int(number)) or (1 < number <= 12):
             return {"kind": "scale", **base, "count": number, "unit": unit, "icon": icon_for(unit)}
-    money = _MONEY.search(value)
-    if money and _amount(money) >= 1e6:
+    money = money_re.search(value)
+    if money and _amount(money, german) >= 1e6:
         return {"kind": "figure", **base}
     return None
 
 
 def icon_for(unit: str) -> str:
     words = unit.casefold()
-    if "field" in words or "pitch" in words or "court" in words:
+    if "field" in words or "pitch" in words or "court" in words or "feld" in words or "platz" in words:
         return "field"
-    if "truck" in words or "lorry" in words or "load" in words:
+    if ("truck" in words or "lorry" in words or "load" in words or "lkw" in words or "lastwagen" in words
+            or "laster" in words or "ladung" in words):
         return "truck"
     if "elephant" in words or "whale" in words or "bus" in words or "car" in words:
         return "block"
     return "block"
 
 
-def select(scenes: Sequence[dict[str, Any]], avoid: Sequence[int] = ()) -> dict[int, dict[str, Any]]:
+def select(scenes: Sequence[dict[str, Any]], avoid: Sequence[int] = (), language: str = "en") -> dict[int, dict[str, Any]]:
     """{scene index: slide} for at most four scenes, at most two per act, never next to each other or to ``avoid``.
 
     ``scenes`` are in narration order with ``chapter_type``, ``on_screen_graphic``, ``narration_text`` and ``slot``.
     """
     ranked = []
     for index, scene in enumerate(scenes):
-        slide = classify(scene.get("on_screen_graphic"), str(scene.get("narration_text") or ""))
+        slide = classify(scene.get("on_screen_graphic"), str(scene.get("narration_text") or ""), language)
         if slide is None or float(scene.get("slot") or 0.0) < MIN_SECONDS:
             continue
         score = SCORES[slide["kind"]] + ACT_BONUS.get(str(scene.get("chapter_type")), 0.0)
@@ -167,8 +198,13 @@ def _grid(seconds: float, bar: int) -> list[str]:
             event(0, seconds, drawing(" ".join(strong), f"\\an7{move}\\1c{colour(TEAL)}\\1a&HD8&\\fad(200,150)"), layer=1)]
 
 
+def _german(slide: dict[str, Any]) -> bool:
+    return slide.get("language") == "de"
+
+
 def _header(slide: dict[str, Any], seconds: float, top: int) -> list[str]:
-    rows = [event(0.05, seconds, f"{{\\an7\\pos(120,{top})\\fs24\\1c{colour(TEAL)}\\fad(200,150)}}DATA  //  {escape(slide['kind'].upper())}", "Mono", 4),
+    data, kinds = HEADER["de" if _german(slide) else "en"]
+    rows = [event(0.05, seconds, f"{{\\an7\\pos(120,{top})\\fs24\\1c{colour(TEAL)}\\fad(200,150)}}{data}  //  {escape(kinds[slide['kind']])}", "Mono", 4),
             event(0.12, seconds, f"{{\\an7\\pos(120,{top + 36})\\fs56\\fad(250,150)\\move(120,{top + 52},120,{top + 36},0,350)}}{escape(slide['title'].upper() or slide['value'])}", "Head", 4)]
     rows.append(event(0.15, seconds, drawing(rect(0, 0, 90, 5), f"\\an7\\pos(120,{top + 112})\\1c{colour(AMBER)}\\fscx0\\t(150,600,\\fscx100)"), layer=4))
     return rows
@@ -193,7 +229,8 @@ def _compare(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> li
         fill = RED if item["amount"] == big else GREY
         start = 0.35 + index * 0.25
         rows.append(_bar(centre - width // 2, base, width, height, fill, start, seconds))
-        rows += graphics.count_up(start + 0.4, seconds, item["text"], centre - width // 2, base - height - 92, "Big", "\\fs76\\fad(150,150)")
+        rows += graphics.count_up(start + 0.4, seconds, item["text"], centre - width // 2, base - height - 92, "Big", "\\fs76\\fad(150,150)",
+                                  german=_german(slide))
         rows.append(event(start, seconds, f"{{\\an8\\pos({centre},{base + 14})\\fs34\\fad(200,150)}}{escape(item['label'].upper())}", "Body", 4))
     # The gap, called out beside the taller bar.
     gap_x = centres[1] + width // 2 + 60
@@ -202,7 +239,9 @@ def _compare(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> li
                                              f"\\an7\\pos({gap_x},{high})\\1c{colour(RED)}\\fad(250,150)"), layer=4))
     rows.append(event(1.45, seconds, f"{{\\an4\\pos({gap_x + 28},{(high + low) // 2})\\fs64\\1c{colour(RED)}\\fad(250,150)}}{escape(slide['value'])}", "Head", 4))
     if slide.get("title"):
-        rows.append(event(1.6, seconds, f"{{\\an7\\pos({gap_x + 28},{(high + low) // 2 + 40})\\fs30\\fad(250,150)}}{escape(slide['title'].lower())}", "Body", 4))
+        # German nouns keep their capitals ("Verlust pro Schwein").
+        title = slide["title"] if _german(slide) else slide["title"].lower()
+        rows.append(event(1.6, seconds, f"{{\\an7\\pos({gap_x + 28},{(high + low) // 2 + 40})\\fs30\\fad(250,150)}}{escape(title)}", "Body", 4))
     return rows
 
 
@@ -220,7 +259,8 @@ def _share(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list
         start = 0.45 + 1.3 * number / max(1, filled)
         rows.append(event(start, seconds, drawing(rect(0, 0, cell, cell), f"\\an7\\pos({left + c * (cell + gap)},{upper + r * (cell + gap)})\\1c{colour(AMBER)}\\fad(120,150)"), layer=3))
     text_x = left + size + 120
-    rows += graphics.count_up(0.45, seconds, slide["value"], text_x, upper + 10, "Big", "\\fs190\\fad(150,150)", seconds=1.3)
+    rows += graphics.count_up(0.45, seconds, slide["value"], text_x, upper + 10, "Big", "\\fs190\\fad(150,150)", seconds=1.3,
+                              german=_german(slide))
     if slide.get("subtext"):
         rows.append(event(1.2, seconds, f"{{\\an7\\pos({text_x},{upper + 240})\\fs44\\fad(250,150)}}{escape(slide['subtext'])}", "Body", 4))
     return rows
@@ -259,14 +299,20 @@ def _scale(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list
         rows.append(event(start, seconds, drawing(shape, tags), layer=3))
         if slide["icon"] == "field" and width > 10:
             rows.append(event(start, seconds, drawing(rect(width // 2, 2, 1, max(2, icon_h - 4)), f"\\an7\\pos({x},{y})\\1c&HFFFFFF&\\1a&H90&\\fad(120,150)"), layer=4))
-    rows += graphics.count_up(0.4, seconds, slide["value"], 120, top + 190, "Big", "\\fs110\\fad(150,150)", seconds=1.2)
-    rows.append(event(1.0, seconds, f"{{\\an7\\pos(120,{top + 330})\\fs40\\1c{colour(fill)}\\fad(250,150)}}≈ {escape(slide['subtext'].removeprefix('about ').removeprefix('About '))}", "Body", 4))
+    rows += graphics.count_up(0.4, seconds, slide["value"], 120, top + 190, "Big", "\\fs110\\fad(150,150)", seconds=1.2,
+                              german=_german(slide))
+    # "≈" says "about" ("etwa", "rund" in German).
+    plain = slide["subtext"]
+    for word in (_ABOUT_DE if _german(slide) else ("about ", "About ")):
+        plain = plain.removeprefix(word)
+    rows.append(event(1.0, seconds, f"{{\\an7\\pos(120,{top + 330})\\fs40\\1c{colour(fill)}\\fad(250,150)}}≈ {escape(plain)}", "Body", 4))
     return rows
 
 
 def _figure(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list[str]:
     middle = (top + bottom) // 2
-    rows = graphics.count_up(0.35, seconds, slide["value"], 120, middle - 110, "Big", "\\fs200\\fad(150,150)", seconds=1.3)
+    rows = graphics.count_up(0.35, seconds, slide["value"], 120, middle - 110, "Big", "\\fs200\\fad(150,150)", seconds=1.3,
+                             german=_german(slide))
     rows.append(event(0.3, seconds, drawing(rect(0, 0, WIDTH - 240, 8), f"\\an7\\pos(120,{middle + 120})\\1c{colour(AMBER)}\\fscx0\\t(300,1500,0.5,\\fscx100)"), layer=3))
     if slide.get("subtext"):
         rows.append(event(1.1, seconds, f"{{\\an7\\pos(120,{middle + 150})\\fs44\\fad(250,150)}}{escape(slide['subtext'])}", "Body", 4))
