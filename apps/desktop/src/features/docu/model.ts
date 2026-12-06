@@ -1,6 +1,6 @@
 import type { QueueJob } from "../queue/model.ts";
 import type { TextLook } from "../edit/model.ts";
-import { ENGLISH, fitsLanguage } from "./language.ts";
+import { ENGLISH, WORDS_PER_MINUTE, fitsLanguage, type FilmLanguage } from "./language.ts";
 
 export const CHAPTER_ORDER = ["HOOK", "PROBLEM", "ENGINEERING_SOLUTION", "CRITICAL_EVALUATION"] as const;
 export type ChapterType = typeof CHAPTER_ORDER[number];
@@ -26,6 +26,8 @@ export type DocuSource =
 export type DocuRequest = {
   title: string; topic: string; targetMinutes: number; cinematicFramingPreset: FramingPreset;
   burnEndCredits: boolean; sources: DocuSource[]; outputRoot: string | null;
+  /** The film's language (#1185): "en" or "de". */
+  filmLanguage: FilmLanguage;
 };
 export type SourceForm = { kind: "job" | "file"; outputPath?: string; video?: string; subtitles?: string; title: string };
 export type DocuJob = Pick<QueueJob, "id" | "displayName" | "outputPath" | "status">;
@@ -33,6 +35,8 @@ export type DocuSpecSource = { id: string; title: string; video: string; transcr
 export type DocuSpec = {
   schema_version: 1; title: string; topic: string; target_minutes: number; cinematic_framing_preset: FramingPreset;
   burn_end_credits: boolean; sources: DocuSpecSource[];
+  /** "de" for a German film (#1183); absent for English, as in every earlier project. */
+  language?: "de";
 };
 export type QuantityFact = { text: string; dimension: string; si: number; imperial: string | null; comparisons: string[] };
 export type ContextSegment = {
@@ -155,7 +159,7 @@ export function sourceTitle(job: DocuJob): string {
 
 export function buildRequest(input: {
   title: string; topic: string; targetMinutes: number | string; cinematicFramingPreset: string;
-  burnEndCredits: boolean; sources: readonly SourceForm[]; outputRoot: string | null;
+  burnEndCredits: boolean; sources: readonly SourceForm[]; outputRoot: string | null; filmLanguage?: string;
 }): DocuRequest | string {
   const minutes = typeof input.targetMinutes === "number" ? input.targetMinutes : Number(input.targetMinutes);
   if (!validText(input.title, 120, true)) return "Nhập tiêu đề dự án, tối đa 120 ký tự.";
@@ -163,6 +167,8 @@ export function buildRequest(input: {
   if (!Number.isInteger(minutes) || minutes < 3 || minutes > 20) return "Thời lượng mục tiêu từ 3 đến 20 phút.";
   if (!(FRAMING_PRESETS as readonly string[]).includes(input.cinematicFramingPreset)) return "Kiểu khung hình không hợp lệ.";
   if (typeof input.burnEndCredits !== "boolean") return "Thiết lập credit cuối video không hợp lệ.";
+  const filmLanguage = input.filmLanguage ?? "en";
+  if (filmLanguage !== "en" && filmLanguage !== "de") return "Ngôn ngữ phim phải là tiếng Anh hoặc tiếng Đức.";
   if (input.outputRoot !== null && (!absolute(input.outputRoot) || !input.outputRoot.trim())) return "Thư mục lưu phải là đường dẫn tuyệt đối.";
   if (input.sources.length < 2 || input.sources.length > 15) return "Hãy chọn từ 2 đến 15 nguồn.";
   const sources: DocuSource[] = [];
@@ -184,7 +190,7 @@ export function buildRequest(input: {
   }
   return { title: input.title.trim(), topic: input.topic.trim(), targetMinutes: minutes,
     cinematicFramingPreset: input.cinematicFramingPreset as FramingPreset, burnEndCredits: input.burnEndCredits,
-    sources, outputRoot: input.outputRoot?.trim() || null };
+    sources, outputRoot: input.outputRoot?.trim() || null, filmLanguage };
 }
 
 /** YouTube allows mid-roll ads from 8 minutes; 8–12 also leaves room for all four acts. */
@@ -201,16 +207,16 @@ export function chapterTargetSeconds(targetMinutes: number, chapter: ChapterType
   return Math.round(targetMinutes * 60 * CHAPTER_SHARES[chapter]);
 }
 
-export function chapterWordBudget(targetMinutes: number, chapter: ChapterType): number {
-  return Math.round(chapterTargetSeconds(targetMinutes, chapter) * 150 / 60);
+export function chapterWordBudget(targetMinutes: number, chapter: ChapterType, film: FilmLanguage = "en"): number {
+  return Math.round(chapterTargetSeconds(targetMinutes, chapter) * WORDS_PER_MINUTE[film] / 60);
 }
 
 export function wordCount(text: string): number {
   return text.trim() ? text.trim().split(/\s+/u).length : 0;
 }
 
-export function estimatedSeconds(text: string): number {
-  return Math.round(wordCount(text) * 60 / 150);
+export function estimatedSeconds(text: string, film: FilmLanguage = "en"): number {
+  return Math.round(wordCount(text) * 60 / WORDS_PER_MINUTE[film]);
 }
 
 export function cleanString(value: unknown, limit: number): string {

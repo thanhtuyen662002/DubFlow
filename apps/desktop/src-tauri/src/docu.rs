@@ -30,6 +30,31 @@ pub struct DocuRequest {
     burn_end_credits: bool,
     sources: Vec<DocuSourceInput>,
     output_root: Option<String>,
+    /// The film's language (#1185, ADR-0069): "en" (default) or "de".
+    #[serde(default)]
+    film_language: Option<String>,
+}
+
+/// Film languages the engine supports (engine/dubflow/docu/project.py LANGUAGES).
+const FILM_LANGUAGES: [&str; 2] = ["en", "de"];
+
+/// The request's film language, "en" when it names none.
+fn film_language(request: &DocuRequest) -> Result<&str, String> {
+    let language = request.film_language.as_deref().unwrap_or("en");
+    if FILM_LANGUAGES.contains(&language) { Ok(language) } else { Err(fail("Ngôn ngữ phim phải là tiếng Anh hoặc tiếng Đức")) }
+}
+
+/// The spec.json of a new project: "language" only for a film that is not English, so English specs stay as before.
+fn spec_value(request: &DocuRequest, language: &str, sources: Vec<Value>) -> Value {
+    let mut spec = json!({ "schema_version": 1, "title": request.title.trim(), "topic": request.topic.trim(),
+        "target_minutes": request.target_minutes, "cinematic_framing_preset": request.cinematic_framing_preset,
+        "burn_end_credits": request.burn_end_credits, "sources": sources });
+    if language != "en" { spec["language"] = json!(language); }
+    spec
+}
+
+fn brief_args(dir: &Path) -> Vec<OsString> {
+    vec!["-m".into(), "engine.dubflow.docu".into(), "brief".into(), "--run-dir".into(), dir.into()]
 }
 
 #[derive(Debug, Deserialize)]
@@ -217,6 +242,15 @@ pub(crate) fn is_run(dir: &Path) -> bool {
     docu_dir(&display_path(dir)).is_ok()
 }
 
+/// The film's captions in a run folder (#1185): `captions_de.srt` for a German film, else `captions_en.srt`.
+pub(crate) fn captions_file(dir: &Path) -> PathBuf {
+    let language = read_spec(&dir.join(".dubflow-work"))
+        .and_then(|spec| spec.get("language").and_then(Value::as_str).map(str::to_owned))
+        .filter(|code| FILM_LANGUAGES.contains(&code.as_str()))
+        .unwrap_or_else(|| "en".to_owned());
+    dir.join(format!("captions_{language}.srt"))
+}
+
 fn docu_dir(value: &str) -> Result<PathBuf, String> {
     let path = Path::new(value);
     if !path.is_absolute() || path.components().any(|component| matches!(component, std::path::Component::ParentDir)) {
@@ -266,6 +300,7 @@ fn script_error(value: &Value) -> String {
 /// Create the run folder and spec, then build the source contexts (a few seconds, off the UI thread).
 #[tauri::command]
 pub async fn docu_create(request: DocuRequest) -> Result<Value, String> {
+    film_language(&request)?;
     let sources = resolve_sources(&request)?;
     let base = if let Some(value) = &request.output_root {
         let path = PathBuf::from(value);
@@ -305,9 +340,7 @@ pub async fn docu_create(request: DocuRequest) -> Result<Value, String> {
         "transcript": source.transcript.as_deref().map(display_path),
         "origin_url": source.origin_url, "credit": source.credit,
     })).collect();
-    let spec = json!({ "schema_version": 1, "title": request.title.trim(), "topic": request.topic.trim(),
-        "target_minutes": request.target_minutes, "cinematic_framing_preset": request.cinematic_framing_preset,
-        "burn_end_credits": request.burn_end_credits, "sources": spec_sources });
+    let spec = spec_value(&request, film_language(&request)?, spec_sources);
     let spec_path = work.join("spec.json");
     let bytes = serde_json::to_vec(&spec).map_err(|_| fail("Không tạo được spec phim tài liệu"))?;
     fs::write(&spec_path, bytes).map_err(|_| fail("Không ghi được spec phim tài liệu"))?;
@@ -784,6 +817,16 @@ pub async fn docu_check_script(dir: String, script: Value) -> Result<Value, Stri
     Ok(result)
 }
 
+/// The project's script brief (#1185), as MCP get_script_brief gives it: the page's AI writes a German film from its
+/// rules, chapter budgets and metric, euro and DACH quantity facts.
+#[tauri::command]
+pub async fn docu_brief(dir: String) -> Result<Value, String> {
+    let dir = docu_dir(&dir)?;
+    let result = python_json(brief_args(&dir), "bộ đọc dự án phim tài liệu").await?;
+    if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
+    Ok(result["brief"].clone())
+}
+
 /// Pick a local documentary video or subtitle through the host file dialog.
 #[tauri::command]
 pub fn docu_pick_file(kind: String) -> Result<Option<String>, String> {
@@ -819,6 +862,32 @@ mod tests {
         fs::write(&video, b"video").unwrap();
         fs::write(&subtitles, b"1\n00:00:00,000 --> 00:00:01,000\nHello\n").unwrap();
         (video, subtitles)
+    }
+
+    #[test]
+    fn the_film_language_goes_into_the_spec() {
+        // #1185: English by default and without a key in spec.json (as every earlier project); German as "de".
+        let english = request(vec![]);
+        assert_eq!(film_language(&english).unwrap(), "en");
+        assert!(spec_value(&english, "en", vec![]).get("language").is_none());
+        let with = |language: Value| serde_json::from_value::<DocuRequest>(json!({"title":"Đập","topic":"", "targetMinutes":11,
+            "cinematicFramingPreset":"none", "burnEndCredits":false, "sources":[], "outputRoot":null, "filmLanguage":language})).unwrap();
+        let german = with(json!("de"));
+        assert_eq!(film_language(&german).unwrap(), "de");
+        assert_eq!(spec_value(&german, "de", vec![])["language"], "de");
+        assert!(film_language(&with(json!("en"))).is_ok() && film_language(&with(Value::Null)).is_ok());
+        for bad in ["fr", "DE", ""] {
+            assert!(film_language(&with(json!(bad))).is_err(), "{bad}");
+        }
+        let args: Vec<String> = brief_args(Path::new("C:/run")).iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(args, ["-m", "engine.dubflow.docu", "brief", "--run-dir", "C:/run"]);
+        // The editor's Phụ đề track follows the spec.
+        let base = std::env::temp_dir().join(format!("dubflow-docu-language-{}", std::process::id()));
+        fs::create_dir_all(base.join(".dubflow-work")).unwrap();
+        assert!(captions_file(&base).ends_with("captions_en.srt"), "no spec: English");
+        fs::write(base.join(".dubflow-work/spec.json"), json!({"schema_version": 1, "sources": [], "language": "de"}).to_string()).unwrap();
+        assert!(captions_file(&base).ends_with("captions_de.srt"));
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

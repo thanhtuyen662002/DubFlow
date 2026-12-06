@@ -721,8 +721,8 @@ fn shaped_target(video: &Path) -> Option<Target> {
     } else if name == "compilation.mp4" && is_compilation_run(&dir) {
         (Kind::Compilation, work_dir(&dir), None)
     } else if name == "documentary.mp4" && crate::docu::is_run(&dir) {
-        // Its English captions are the Phụ đề track.
-        (Kind::Docu, work_dir(&dir), Some(dir.join("captions_en.srt")))
+        // Its captions are the Phụ đề track: English, or German for a German film (#1185).
+        (Kind::Docu, work_dir(&dir), Some(crate::docu::captions_file(&dir)))
     } else {
         return None;
     };
@@ -6160,6 +6160,13 @@ anullsrc=r=48000:cl=stereo,atrim=duration=4,{af}[a1];
         let film = open(&docu.join("documentary.mp4"), "docu").unwrap();
         assert_eq!(film.kind, Kind::Docu);
         assert!(film.captions.as_ref().unwrap().ends_with("captions_en.srt") && film.work.ends_with(".dubflow-work/edit"));
+        // A German film's Phụ đề track is its German captions (#1185).
+        fs::write(docu.join(".dubflow-work/spec.json"), json!({"schema_version": 1, "sources": [], "language": "de"}).to_string()).unwrap();
+        let german = open(&docu.join("documentary.mp4"), "docu").unwrap();
+        assert!(german.captions.as_ref().unwrap().ends_with("captions_de.srt"), "a German film's captions");
+        fs::write(docu.join(".dubflow-work/spec.json"), json!({"schema_version": 1, "sources": [], "language": "fr"}).to_string()).unwrap();
+        assert!(open(&docu.join("documentary.mp4"), "docu").unwrap().captions.unwrap().ends_with("captions_en.srt"), "unknown: English");
+        fs::write(docu.join(".dubflow-work/spec.json"), b"{\"schema_version\":1}").unwrap();
         fs::write(compilation.join("documentary.mp4"), b"video").unwrap();
         let elsewhere = compilation.join("documentary.mp4").canonicalize().unwrap();
         assert!(shaped_target(&elsewhere).is_none());

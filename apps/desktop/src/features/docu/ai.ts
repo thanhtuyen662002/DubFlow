@@ -4,9 +4,14 @@ import {
   normalizeScene, quantityLines, renumberScenes, sourceLines,
   type ChapterType, type DocuChapter, type DocuScript, type Mood, type SourceContext,
 } from "./model.ts";
+import { fitsFilm } from "./language.ts";
 
 type Ask = typeof askJson;
-export type ScriptProject = { title: string; topic: string; targetMinutes: number };
+/** `brief` is the engine's script brief (intake.script_brief, MCP get_script_brief): a German film is written from it. */
+export type ScriptProject = { title: string; topic: string; targetMinutes: number; brief?: ScriptBrief | null };
+export type BriefChapter = { chapter_type: ChapterType; purpose: string; target_seconds: number; word_budget: number };
+/** What the page's AI needs of the brief: the film's rules, each act's purpose and budget, the source lines and facts. */
+export type ScriptBrief = { language: "en" | "de"; rules: string; chapters: BriefChapter[]; source_lines: string; quantity_facts: string };
 export type ChapterProgress = (chapter: ChapterType, index: number, total: number) => void;
 export type WrittenChapter = DocuChapter & { project_title?: string; target_Coordinates_3D?: DocuScript["target_Coordinates_3D"] };
 export const MAX_CHAPTER_SCENES = 40;
@@ -69,8 +74,48 @@ function chapterSchema(chapter: ChapterType): Record<string, unknown> {
 }
 
 const record = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+const written = (previous: readonly DocuChapter[]): string =>
+  previous.flatMap(done => done.scenes.map(scene => `${done.chapter_type}: ${scene.narration_text}`)).join("\n") || "(none)";
+
+/** The engine's brief (docu_brief) as the page uses it, or null when it is not one. */
+export function parseBrief(value: unknown): ScriptBrief | null {
+  const brief = record(value), project = record(brief.project);
+  const chapters = Array.isArray(brief.chapters) ? brief.chapters.map(record).flatMap(chapter => {
+    const type = chapter.chapter_type as ChapterType, seconds = Number(chapter.target_seconds), words = Number(chapter.word_budget);
+    return CHAPTER_ORDER.includes(type) && typeof chapter.purpose === "string" && Number.isFinite(seconds) && Number.isFinite(words)
+      ? [{ chapter_type: type, purpose: chapter.purpose, target_seconds: seconds, word_budget: words }] : [];
+  }) : [];
+  if (typeof brief.rules !== "string" || !brief.rules.trim() || chapters.length !== CHAPTER_ORDER.length
+    || typeof brief.source_lines !== "string" || typeof brief.quantity_facts !== "string") return null;
+  return { language: project.language === "de" ? "de" : "en", rules: brief.rules, chapters,
+    source_lines: brief.source_lines, quantity_facts: brief.quantity_facts };
+}
+
+/** One act of a German film (#1185): the same rules, purposes, budgets, lines and facts MCP's get_script_brief gives
+ * Claude, so the page and Claude write the same film. The instructions stay English (the model reads them). */
+function germanRequest(project: ScriptProject, brief: ScriptBrief, chapter: ChapterType, previous: readonly DocuChapter[]): JsonRequest {
+  const act = brief.chapters.find(item => item.chapter_type === chapter)!;
+  return {
+    system: `You write one act of a documentary in natural spoken standard German (Hochdeutsch), always in German whatever the language of the sources.
+${brief.rules}
+narration_text, project_title and the on_screen_graphic texts are German; visual_search_tags stay English.
+Continue from chapters_already_written without repeating them: its last line is where this act's first scene picks up. Stay close to word_budget.`,
+    // Not Vietnamese: "en" only turns off the Vietnamese-diacritics guard (provider.ts).
+    schema: chapterSchema(chapter), effort: "medium", language: "en",
+    parts: [{ text: JSON.stringify({
+      project: { title: cleanString(project.title, 120), topic: cleanString(project.topic, 600), language: "de" },
+      chapter: { type: chapter, purpose: act.purpose, target_seconds: act.target_seconds, word_budget: act.word_budget },
+      ...(chapter === "HOOK" ? { also_return: "project_title: a YouTube-style German title (at most 100 characters); target_Coordinates_3D: the exact site's coordinates (the building or plant itself, 4 decimal places, not the city centre) only when the sources name the place, else null" } : {}),
+      moods: MOODS, ambient_sfx_tags: AMBIENT_SFX,
+      source_lines: brief.source_lines,
+      quantity_facts: brief.quantity_facts || "(none found)",
+      chapters_already_written: written(previous),
+    }) }],
+  };
+}
 
 export function chapterRequest(project: ScriptProject, chapter: ChapterType, contexts: readonly SourceContext[], previous: readonly DocuChapter[]): JsonRequest {
+  if (project.brief?.language === "de") return germanRequest(project, project.brief, chapter, previous);
   return {
     system: SYSTEM, schema: chapterSchema(chapter), effort: "medium", language: "en",
     parts: [{ text: JSON.stringify({
@@ -81,7 +126,7 @@ export function chapterRequest(project: ScriptProject, chapter: ChapterType, con
       moods: MOODS, ambient_sfx_tags: AMBIENT_SFX,
       source_lines: sourceLines(contexts).join("\n"),
       quantity_facts: quantityLines(contexts).join("\n") || "(none found)",
-      chapters_already_written: previous.flatMap(done => done.scenes.map(scene => `${done.chapter_type}: ${scene.narration_text}`)).join("\n") || "(none)",
+      chapters_already_written: written(previous),
     }) }],
   };
 }
@@ -95,13 +140,17 @@ export async function writeChapter(provider: Provider, key: string, input: {
     .map(scene => normalizeScene(scene, known)).filter(scene => scene !== null);
   let reply = record(await ask(provider, key, request));
   let scenes = read(reply);
-  // Sources in Chinese or Vietnamese sometimes pull the answer into that language: ask once more, saying so.
-  if (scenes.filter(scene => !isEnglish(scene.narration_text)).length * 2 > scenes.length) {
-    reply = record(await ask(provider, key, { ...request, parts: [...request.parts,
-      { text: "Your previous answer was not in English. Write every narration_text, title and tag in English." }] }));
+  // Sources in Chinese or Vietnamese sometimes pull the answer into that language (and a German act into English):
+  // ask once more, saying so.
+  const german = input.project.brief?.language === "de";
+  const fits = (text: string) => german ? fitsFilm(text, "de") : isEnglish(text);
+  if (scenes.filter(scene => !fits(scene.narration_text)).length * 2 > scenes.length) {
+    reply = record(await ask(provider, key, { ...request, parts: [...request.parts, { text: german
+      ? "Your previous answer was not in German. Write every narration_text, title and on-screen text in German; visual_search_tags stay English."
+      : "Your previous answer was not in English. Write every narration_text, title and tag in English." }] }));
     scenes = read(reply);
-    if (scenes.filter(scene => !isEnglish(scene.narration_text)).length * 2 > scenes.length) {
-      throw new Error(`${CHAPTER_NAMES[input.chapter]}: AI chưa viết lời đọc bằng tiếng Anh; hãy thử lại hoặc đổi nhà cung cấp AI.`);
+    if (scenes.filter(scene => !fits(scene.narration_text)).length * 2 > scenes.length) {
+      throw new Error(`${CHAPTER_NAMES[input.chapter]}: AI chưa viết lời đọc bằng ${german ? "tiếng Đức" : "tiếng Anh"}; hãy thử lại hoặc đổi nhà cung cấp AI.`);
     }
   }
   if (!scenes.length) throw new Error(`${CHAPTER_NAMES[input.chapter]}: AI chưa trả về cảnh nào có lời đọc; hãy thử lại.`);

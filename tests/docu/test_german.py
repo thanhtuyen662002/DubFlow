@@ -118,6 +118,26 @@ class BriefAndCheckTests(unittest.TestCase):
         self.assertIn("Kölner Doms", facts)
         self.assertNotIn("feet", facts)
 
+    def test_the_cli_brief_is_the_mcp_brief(self):
+        # #1185: the page's AI writes from the same brief MCP's get_script_brief gives Claude.
+        from contextlib import redirect_stdout
+        import io
+
+        from engine.dubflow.docu import __main__ as cli
+        for language in ("en", "de"):
+            set_language(self.run, language)
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(cli.main(["brief", "--run-dir", str(self.run)]), 0)
+            printed = json.loads(out.getvalue().splitlines()[-1])
+            self.assertEqual(printed["state"], "COMPLETED")
+            self.assertEqual(printed["brief"], json.loads(json.dumps(intake.script_brief(self.run), ensure_ascii=False)))
+            self.assertEqual(printed["brief"]["project"].get("language", "en"), language)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main(["brief", "--run-dir", str(Path(self.temp.name) / "missing")]), 1)
+        self.assertEqual(json.loads(out.getvalue().splitlines()[-1])["state"], "FAILED")
+
     def test_german_checks(self):
         set_language(self.run, "de")
         saved = intake.save_script(self.run, german_draft())

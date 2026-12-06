@@ -8,7 +8,8 @@ import {
   calloutTexts, midrollHint, renumberScenes, sourceTitle, wordCount, type CapcutExport, type DocuLabel, type NarrationInfo, type NarrationVoice, type RenderInfo, type VisualInfo,
   type DocuJob, type DocuRequest, type DocuRun, type DocuScene, type DocuScript, type FramingPreset, type McpActivity, type GraphicType, type Mood, type OpenDocuRun, type PlanSlice, type SourceForm,
 } from "./model.ts";
-import { writeScript } from "./ai.ts";
+import { parseBrief, writeScript } from "./ai.ts";
+import { FILM_LANGUAGES, GERMAN_NEEDS_CLOUD, filmLanguage, filmVoice, type FilmLanguage } from "./language.ts";
 import { closeDrawerOutside } from "../../shell/drawer.ts";
 import { wireCopyButton } from "../../shell/copy.ts";
 import { addText, type Edit } from "../edit/model.ts";
@@ -103,6 +104,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
                 <label>Chủ đề hoặc ghi chú<textarea id="docu-topic" rows="3" maxlength="600"></textarea></label>
                 <label>Thời lượng mục tiêu<select id="docu-minutes">${Array.from({ length: 18 }, (_, i) => `<option value="${i + 3}" ${i === 8 ? "selected" : ""}>${i + 3} phút</option>`).join("")}</select></label>
                 <p id="docu-minutes-hint" class="hint" role="status" hidden></p>
+                <label>Ngôn ngữ phim<select id="docu-film-language">${Object.entries(FILM_LANGUAGES).map(([value, name]) => `<option value="${value}" ${value === "en" ? "selected" : ""}>${name}</option>`).join("")}</select></label>
+                <p id="docu-film-language-hint" class="hint" hidden>Phim tiếng Đức cho khán giả Đức, Áo, Thụy Sĩ: đơn vị mét, euro, số viết kiểu Đức. Cần giọng đọc đám mây đọc được tiếng Đức (ElevenLabs hoặc Vibi.pro); giọng trên máy chỉ đọc tiếng Anh.</p>
               </section>
               <section class="docu-card docu-source-picker" aria-labelledby="docu-source-title">
                 <h3 id="docu-source-title">Nguồn (2–15)</h3>
@@ -173,7 +176,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
               <p class="hint">Dựng hình theo kế hoạch với lời đọc thành <code>documentary.mp4</code> (1080p, 30 fps, bỏ tiếng gốc), kèm <code>description.txt</code> có chương và nguồn.</p>
               <div class="docu-render-options" role="group" aria-label="Trong bản nháp">
                 <label><input id="docu-opt-graphics" type="checkbox" checked /> Thẻ số liệu và tên địa điểm</label>
-                <label><input id="docu-opt-captions" type="checkbox" /> In phụ đề tiếng Anh lên hình</label>
+                <label><input id="docu-opt-captions" type="checkbox" /><span id="docu-opt-captions-text"> In phụ đề tiếng Anh lên hình</span></label>
                 <label>Nhạc nền<select id="docu-opt-music"><option value="generated">Tự tạo theo không khí từng chương</option><option value="none">Không có</option><option value="file" hidden>File nhạc đã chọn</option></select></label>
                 <button id="docu-opt-music-file" class="btn" type="button">Chọn file nhạc…</button>
                 <label title="Tiếng gió, máy móc, nước… theo thẻ âm thanh của từng cảnh, và tiếng nhấn khi sang hồi mới"><input id="docu-opt-sfx" type="checkbox" checked /> Âm thanh môi trường theo cảnh</label>
@@ -225,6 +228,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
   const editor = $("#docu-editor");
   let runs: DocuRun[] = [];
   let selected: OpenDocuRun | null = null;
+  /** The open project's language (#1185): "de" for a German film. */
+  const film = (): FilmLanguage => filmLanguage(selected?.spec);
   let currentScript: DocuScript | null = null;
   let sourceForms: SourceForm[] = [];
   let shown = false;
@@ -344,7 +349,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     if (!script || !selected) { $("#docu-summary").innerHTML = ""; $("#docu-script-notes").innerHTML = ""; return; }
     const scenes = flattenScenes(script.chapters).map(item => item.scene);
     const words = scenes.reduce((sum, scene) => sum + wordCount(scene.narration_text), 0);
-    const seconds = scenes.reduce((sum, scene) => sum + estimatedSeconds(scene.narration_text), 0);
+    const seconds = scenes.reduce((sum, scene) => sum + estimatedSeconds(scene.narration_text, film()), 0);
     const target = selected.spec.target_minutes * 60;
     const reviewCount = scenes.filter(scene => scene.needs_review).length;
     const spoken = narration.timeline && !narrationStale(script, narration.timeline)
@@ -360,8 +365,13 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     $("#docu-project-fields").hidden = Boolean(spec);
     const framing = FRAMING_NAMES;
     $("#docu-project-info").innerHTML = spec ? `<dt>Nguồn</dt><dd>${spec.sources.map(source => `${escapeHtml(sourceName(source.id))} · ${escapeHtml(source.title)}`).join("<br>")}</dd>
-      <dt>Mục tiêu</dt><dd>${spec.target_minutes} phút</dd><dt>Khung hình</dt><dd><select id="docu-framing-change" aria-label="Đổi khung hình">${Object.entries(framing).map(([value, name]) => `<option value="${value}" ${spec.cinematic_framing_preset === value ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select><small id="docu-framing-state" class="hint" role="status"></small></dd>
+      <dt>Mục tiêu</dt><dd>${spec.target_minutes} phút</dd><dt>Ngôn ngữ phim</dt><dd>${FILM_LANGUAGES[film()]}</dd><dt>Khung hình</dt><dd><select id="docu-framing-change" aria-label="Đổi khung hình">${Object.entries(framing).map(([value, name]) => `<option value="${value}" ${spec.cinematic_framing_preset === value ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select><small id="docu-framing-state" class="hint" role="status"></small></dd>
       <dt>Ghi nguồn cuối video</dt><dd>${spec.burn_end_credits ? "Có" : "Không (chỉ ghi trong mô tả)"}</dd>` : "";
+    // The narration, captions and editor speak the film's language.
+    const spoken = film() === "de" ? "tiếng Đức" : "tiếng Anh";
+    $("#docu-narration-title").textContent = `Lời đọc ${spoken}`;
+    $("#docu-opt-captions-text").textContent = ` In phụ đề ${spoken} lên hình`;
+    $("#docu-render-edit").title = `Cắt ghép, chèn, chữ, âm thanh và phụ đề ${spoken}`;
   }
 
   /** Change the framing look in place: slices, hand edits and caption scans stay; re-render to see it. */
@@ -419,7 +429,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     return `<article class="docu-scene" data-scene-card="${escapeHtml(scene.scene_id)}" data-chapter="${chapterIndex}" data-scene="${sceneIndex}">
       <header><strong>${escapeHtml(sceneName(scene.scene_id))}</strong><span class="docu-scene-time">${sceneTime(scene)}</span><button type="button" class="quiet-btn" data-add-scene="${chapterIndex}" data-after="${sceneIndex}">Thêm sau</button><button type="button" class="quiet-btn" data-delete-scene="${chapterIndex}" data-scene="${sceneIndex}">Xóa cảnh</button></header>
       <label>Lời dẫn<textarea data-field="narration_text" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" maxlength="${MAX_NARRATION}" rows="4">${escapeHtml(scene.narration_text)}</textarea></label>
-      <p class="docu-word-count"><span>${wordCount(scene.narration_text)} từ</span><span>Ước tính ${estimatedSeconds(scene.narration_text)} giây</span></p>
+      <p class="docu-word-count"><span>${wordCount(scene.narration_text)} từ</span><span>Ước tính ${estimatedSeconds(scene.narration_text, film())} giây</span></p>
       <div class="docu-refs" aria-label="Nguồn dẫn">${refsHtml(scene, chapterIndex, sceneIndex)}</div>
       <div class="docu-slices" data-slices="${escapeHtml(scene.scene_id)}">${slicesHtml(scene)}</div>
       <label>Đồ họa trên màn hình<select data-field="graphic_type" data-chapter="${chapterIndex}" data-scene="${sceneIndex}"><option value="">Không có</option>${GRAPHIC_TYPES.map(type => `<option value="${type}" ${graphic?.type === type ? "selected" : ""}>${GRAPHIC_NAMES[type]}</option>`).join("")}</select></label>
@@ -525,7 +535,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     badge("#docu-capcut-badge", capcut ? "done" : "optional");
     $("#docu-capcut-open").hidden = !capcut;
     $("#docu-capcut-state").textContent = message ?? (capcut
-      ? `Đã có dự án “${capcut.name}” trong CapCut (${capcut.clips} clip). Phụ đề tiếng Anh: nhập captions_en.srt trong CapCut.`
+      ? `Đã có dự án “${capcut.name}” trong CapCut (${capcut.clips} clip). Phụ đề ${film() === "de" ? "tiếng Đức" : "tiếng Anh"}: nhập captions_${film()}.srt trong CapCut.`
       : "Đóng CapCut trước khi xuất; dự án mới hiện ở đầu danh sách dự án (Projects) của CapCut.");
   }
 
@@ -590,20 +600,23 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
   /** The narrated length when the narration matches the script, else the estimate. */
   function sceneTime(scene: DocuScene): string {
     const timed = !narrationStale(currentScript, narration.timeline) ? narration.timeline?.scenes.find(item => item.scene_id === scene.scene_id) : undefined;
-    return timed ? `${(timed.exact_duration_ms / 1000).toFixed(1).replace(".", ",")} giây đã đọc` : `${estimatedSeconds(scene.narration_text)} giây (ước tính)`;
+    return timed ? `${(timed.exact_duration_ms / 1000).toFixed(1).replace(".", ",")} giây đã đọc` : `${estimatedSeconds(scene.narration_text, film())} giây (ước tính)`;
   }
 
   function renderNarration(): void {
     const info = narration, running = info.status?.state === "RUNNING";
     const cloud = settings.vibi ? loadVibiChoice() : null;
     const onVibi = Boolean(cloud?.use.documentary && cloud.settings);
-    // On Vibi the on-device voice and speed do not apply: hide them.
-    $("#docu-voice").closest("label")!.hidden = onVibi;
-    $("#docu-speed").closest("label")!.hidden = onVibi;
+    // On Vibi the on-device voice and speed do not apply: hide them. A German film needs a cloud voice: Kokoro on this
+    // PC reads English only (#1185), so its voices are not offered either.
+    const needsCloud = film() === "de" && !onVibi;
+    $("#docu-voice").closest("label")!.hidden = onVibi || needsCloud;
+    $("#docu-speed").closest("label")!.hidden = onVibi || needsCloud;
     $("#docu-narration-note").textContent = onVibi
-      ? `Đọc bằng giọng ${cloud?.settings?.service === "elevenlabs" ? "ElevenLabs" : "Vibi.pro"} với thông số đã chọn (tốc độ chỉnh trong “Đổi giọng…”). Lời đọc được chuẩn hóa ở -16 LUFS; câu đã đọc được lưu lại, tạo lại không tốn thêm credit.`
+      ? `Đọc bằng giọng ${cloud?.settings?.service === "elevenlabs" ? "ElevenLabs" : "Vibi.pro"} với thông số đã chọn (tốc độ chỉnh trong “Đổi giọng…”)${film() === "de" ? ", bằng tiếng Đức, số được đọc thành chữ" : ""}. Lời đọc được chuẩn hóa ở -16 LUFS; câu đã đọc được lưu lại, tạo lại không tốn thêm credit.`
+      : needsCloud ? GERMAN_NEEDS_CLOUD
       : "Lần đầu DubFlow tải giọng đọc tiếng Anh (khoảng 370 MB). Lời đọc được chuẩn hóa ở -16 LUFS; câu nào không đổi sẽ không phải đọc lại.";
-    $<HTMLButtonElement>("#docu-narrate").disabled = running || !selected || (!voices.length && !onVibi);
+    $<HTMLButtonElement>("#docu-narrate").disabled = running || !selected || needsCloud || (!voices.length && !onVibi);
     $<HTMLButtonElement>("#docu-narrate").textContent = info.timeline ? "Tạo lại lời đọc" : "Tạo lời đọc";
     $("#docu-narration-progress").hidden = !running;
     const total = info.status?.total ?? 0;
@@ -661,7 +674,10 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     if (!currentScript.script_sha256) return;
     try {
       const cloud = loadVibiChoice();
-      const vibi = settings.vibi && cloud.use.documentary && cloud.settings ? vibiSettingsFor(cloud.settings, "documentary") : null;
+      const voice = settings.vibi && cloud.use.documentary && cloud.settings ? vibiSettingsFor(cloud.settings, "documentary") : null;
+      if (film() === "de" && !voice) { $("#docu-narration-state").textContent = GERMAN_NEEDS_CLOUD; return; }
+      // A German film is read in German whatever the voice's own language (#1185).
+      const vibi = voice && film() === "de" ? filmVoice(voice, "de") : voice;
       // The saved key that covers the whole script reads it (Issue #1146).
       const vibiPlan = vibi ? vibiKeyPlan(cloud) : null;
       await invoke("docu_narrate", { dir: selected.dir, voice: $<HTMLSelectElement>("#docu-voice").value, speed: Number($<HTMLSelectElement>("#docu-speed").value), vibi, vibiPlan });
@@ -673,7 +689,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
   function updateSceneMetrics(text: HTMLTextAreaElement): void {
     const card = text.closest<HTMLElement>("[data-scene-card]");
     if (!card) return;
-    const words = wordCount(text.value), seconds = estimatedSeconds(text.value);
+    const words = wordCount(text.value), seconds = estimatedSeconds(text.value, film());
     card.querySelector(".docu-word-count")!.innerHTML = `<span>${words} từ</span><span>Ước tính ${seconds} giây</span>`;
     const scene = sceneAt(Number(card.dataset.chapter), Number(card.dataset.scene));
     if (scene) card.querySelector(".docu-scene-time")!.textContent = sceneTime(scene);
@@ -719,7 +735,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
   function readForm(): DocuRequest | string {
     return buildRequest({ title: $("#docu-title").value, topic: $("#docu-topic").value,
       targetMinutes: $("#docu-minutes").value, cinematicFramingPreset: $("#docu-framing").value,
-      burnEndCredits: $("#docu-credits").checked, sources: sourceForms, outputRoot: settings.outputRoot() });
+      burnEndCredits: $("#docu-credits").checked, sources: sourceForms, outputRoot: settings.outputRoot(),
+      filmLanguage: $<HTMLSelectElement>("#docu-film-language").value });
   }
 
   async function createProject(): Promise<void> {
@@ -750,8 +767,11 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     const button = $("#docu-write") as HTMLButtonElement;
     button.disabled = true;
     try {
+      // A German film is written from the engine's brief, the one MCP's get_script_brief gives Claude (#1185).
+      const brief = film() === "de" ? parseBrief(await invoke("docu_brief", { dir: selected.dir })) : null;
+      if (film() === "de" && !brief) throw new Error("Không đọc được hướng dẫn viết kịch bản tiếng Đức của dự án.");
       currentScript = await writeScript(session.provider(), session.read(), { title: selected.spec.title, topic: selected.spec.topic,
-        targetMinutes: selected.spec.target_minutes }, selected.contexts, undefined, (chapter, index, total) => {
+        targetMinutes: selected.spec.target_minutes, brief }, selected.contexts, undefined, (chapter, index, total) => {
         $("#docu-ai-state").textContent = `Đang viết phần ${index}/${total}: ${CHAPTER_NAMES[chapter]}…`;
       });
       renderEditor(); renderNarration();
@@ -846,7 +866,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     visual = { plan: null, status: null }; clearInterval(visualTimer);
     render = { video: null, status: null, options: parseRenderOptions(null) }; clearInterval(renderTimer); capcut = null; labels = [];
     $("#docu-project-name").textContent = "Tạo dự án mới";
-    $("#docu-title").value = ""; $("#docu-topic").value = ""; $("#docu-minutes").value = "11"; showMidrollHint();
+    $("#docu-title").value = ""; $("#docu-topic").value = ""; $("#docu-minutes").value = "11"; showMidrollHint(); $("#docu-film-language").value = "en"; $("#docu-film-language-hint").hidden = true;
     $("#docu-framing").value = "none"; $("#docu-credits").checked = false; $("#docu-setup-state").textContent = "";
     $("#docu-output-root").value = settings.outputRoot() ?? "%USERPROFILE%\\Videos";
     renderSourcePicker(); renderRuns(); renderContexts(); renderEditor(); renderProjectInfo(); renderNarration(); setTab("setup");
@@ -874,6 +894,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
 
   $("#docu-refresh").addEventListener("click", () => void refreshRuns());
   $("#docu-minutes").addEventListener("change", showMidrollHint);
+  $("#docu-film-language").addEventListener("change", () => { $("#docu-film-language-hint").hidden = $("#docu-film-language").value !== "de"; });
   $("#docu-mcp-open").addEventListener("click", () => { const dir = $("#docu-mcp-open").dataset.dir; if (dir) void openRun(dir); });
   $("#docu-new").addEventListener("click", () => { setListOpen(false); newProject(); $<HTMLInputElement>("#docu-title").focus(); });
   const setListOpen = (open: boolean) => {

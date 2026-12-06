@@ -22,6 +22,7 @@ export const LATIN_LANGUAGES: readonly NarrationLanguage[] = [
 ];
 
 export const ENGLISH: NarrationLanguage = LATIN_LANGUAGES[0]!;
+export const GERMAN: NarrationLanguage = LATIN_LANGUAGES[1]!;
 export const ANY_LATIN: NarrationLanguage = { code: "", english: "", name: "tiếng Anh hoặc một tiếng viết bằng chữ Latinh (Đức, Pháp…)" };
 
 /** ElevenLabs models that take no language_code: they read the text's own language. */
@@ -53,3 +54,49 @@ export function fitsLanguage(text: string, language: NarrationLanguage = ENGLISH
   const own = letters.filter(char => language.code === ENGLISH.code ? char <= "\u007f" : latin(char)).length;
   return own / letters.length >= 0.95;
 }
+
+/** A film's own language (#1183, ADR-0069): spec.json's "language", "de" for a German film; English when absent. */
+export type FilmLanguage = "en" | "de";
+export const FILM_LANGUAGES: Readonly<Record<FilmLanguage, string>> = { en: "Tiếng Anh", de: "Tiếng Đức" };
+
+export function filmLanguage(spec: unknown): FilmLanguage {
+  return spec && typeof spec === "object" && (spec as { language?: unknown }).language === "de" ? "de" : "en";
+}
+
+/** The narration language a film asks for (script.py film_language). */
+export function filmNarration(film: FilmLanguage): NarrationLanguage {
+  return film === "de" ? GERMAN : ENGLISH;
+}
+
+const ENGLISH_WORDS = new Set("the and of is are were with that this which from into their they have has had been would could not but for at by on it to its".split(" "));
+const GERMAN_WORDS = new Set(("der die das und ist sind war waren mit ein eine einen einem einer nicht sich zu von den dem des "
+  + "auf im für als auch wie bei nach wird wurde noch nur über").split(" "));
+
+/** English written where German was asked for (script.py looks_english): both are plain Latin letters, so fitsLanguage
+ * cannot tell them apart; English function words outnumbering German ones can. "One World Trade Center" stays German. */
+export function looksEnglish(text: string): boolean {
+  const words = text.toLowerCase().match(/[a-zäöüß]+/g) ?? [];
+  const english = words.filter(word => ENGLISH_WORDS.has(word)).length;
+  const german = words.filter(word => GERMAN_WORDS.has(word)).length;
+  return english >= 3 && english > 2 * german;
+}
+
+/** Narration a film can speak: its own language's letters and, for a German film, not English. */
+export function fitsFilm(text: string, film: FilmLanguage): boolean {
+  return film === "de" ? fitsLanguage(text, GERMAN) && !looksEnglish(text) : fitsLanguage(text, ENGLISH);
+}
+
+/** Kokoro on this PC speaks English only: a German film needs a cloud voice (the engine refuses with the same words,
+ * engine/dubflow/docu/__main__.py GERMAN_NEEDS_CLOUD). */
+export const GERMAN_NEEDS_CLOUD = "Phim tiếng Đức cần giọng đọc đám mây đọc được tiếng Đức (ElevenLabs hoặc Vibi.pro, language_code de); "
+  + "giọng Kokoro trên máy chỉ đọc tiếng Anh";
+
+/** A cloud voice's settings as a film narrates with them: a German film is read in German whatever the voice's own
+ * language_code (de for ElevenLabs, German for MiniMax), an English one as the voice says (#1175). */
+export function filmVoice(settings: Record<string, unknown>, film: FilmLanguage): Record<string, unknown> {
+  if (film === "en") return settings;
+  return { ...settings, language_code: settings.provider === "minimax" ? GERMAN.english : GERMAN.code };
+}
+
+/** Words a minute a narrator speaks (intake.py WORDS_PER_MINUTE): German runs longer words, so fewer of them. */
+export const WORDS_PER_MINUTE: Readonly<Record<FilmLanguage, number>> = { en: 150, de: 122 };

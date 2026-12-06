@@ -84,13 +84,30 @@ from the timeline, a hand-kept euro rate and DACH landmarks in a profile note. T
        Auftakt, Das Problem, Die Technik, Die Bilanz) and a German closing line.
      - `description.txt` and the end card say "Bildmaterial".
 
+9. **The desktop page** (#1185).
+   - **Tạo dự án** has a "Ngôn ngữ phim" select: Tiếng Anh (default) or Tiếng Đức. `docu_create` takes
+     `filmLanguage` ("en" or "de", anything else is refused) and writes `"language": "de"` into spec.json only for
+     German. The open project shows its language.
+   - **Viết kịch bản bằng AI:** a German project is written from the engine's script brief: the new `brief` command
+     of `python -m engine.dubflow.docu`, through `docu_brief`, is `intake.script_brief`, the brief MCP's
+     `get_script_brief` gives Claude. Its rules, each act's purpose, target seconds and word budget, the source lines
+     and the German quantity facts go into each act's request. An act is German when it fits German letters and does
+     not look English (`looksEnglish`, the same rule as `script.looks_english`). Otherwise it is asked once more in
+     German, then refused with "AI chưa viết lời đọc bằng tiếng Đức". English projects keep their prompt unchanged.
+   - **Length estimates** use 122 words a minute for German and 150 for English (`WORDS_PER_MINUTE`).
+   - **Narration:** a German project needs a cloud voice. With Kokoro the button is off and the note gives the
+     engine's message (`GERMAN_NEEDS_CLOUD`). With a cloud voice, `language_code` is sent as de for ElevenLabs or
+     German for MiniMax, whatever the voice's own language.
+   - **Editor and CapCut:** the editor (`edit.rs`) opens the film's captions file (`docu::captions_file`, which reads
+     spec.json). The CapCut note names `captions_de.srt` for a German film.
+
 ## Compatibility
 
 - No durable schema version changes: `"language"` is an optional key that only a German project has. A German spec
   is refused by an earlier DubFlow (`load_spec` checks its fields exactly), which is right: an earlier version would
   check and narrate it as English.
 - English projects, briefs, checks, narration cache keys and `captions_en.srt` are byte-for-byte as before.
-- The desktop page's language choice and its AI prompt are #1185.
+- An earlier page sends no `filmLanguage`. `docu_create` reads a missing value as English.
 
 ## Consequences
 
