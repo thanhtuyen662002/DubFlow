@@ -92,19 +92,36 @@ def ease(value: float) -> float:
     return value * value * value * (value * (value * 6 - 15) + 10)
 
 
-def count_up(start: float, end: float, final: str, x: int, y: int, style: str, tags: str = "", seconds: float = 0.9) -> list[str]:
-    """``final`` (a figure such as "$238" or "1,323 tons") counting up from zero, then held to ``end``."""
+def _shown(value: float, decimals: int, grouped: bool, german: bool) -> str:
+    text = f"{value:,.{decimals}f}" if grouped else f"{value:.{decimals}f}"
+    # German: 12.000 and 2,8 (#1184).
+    return text.replace(",", "\u0000").replace(".", ",").replace("\u0000", ".") if german else text
+
+
+def count_up(start: float, end: float, final: str, x: int, y: int, style: str, tags: str = "", seconds: float = 0.9,
+             *, german: bool = False) -> list[str]:
+    """``final`` (a figure such as "$238" or "1,323 tons", or with ``german`` "2,8 Mrd. €" or "12.000 Tonnen")
+    counting up from zero, then held to ``end``."""
     import re
-    match = re.search(r"\d[\d,]*(?:\.\d+)?", final)
+    if german:
+        match = re.search(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?", final)
+    else:
+        match = re.search(r"\d[\d,]*(?:\.\d+)?", final)
     rows = []
     if match:
-        number = float(match.group(0).replace(",", ""))
-        decimals = len(match.group(0).split(".")[1]) if "." in match.group(0) else 0
-        commas = "," in match.group(0)
+        raw = match.group(0)
+        if german:
+            number = float(raw.replace(".", "").replace(",", "."))
+            decimals = len(raw.split(",")[1]) if "," in raw else 0
+            grouped = "." in raw
+        else:
+            number = float(raw.replace(",", ""))
+            decimals = len(raw.split(".")[1]) if "." in raw else 0
+            grouped = "," in raw
         steps = max(1, int(seconds * FPS / 2))
         for step in range(steps):
             value = number * ease((step + 1) / steps)
-            shown = f"{value:,.{decimals}f}" if commas else f"{value:.{decimals}f}"
+            shown = _shown(value, decimals, grouped, german)
             text = final[:match.start()] + shown + final[match.end():]
             a, b = start + step * 2 / FPS, start + (step + 1) * 2 / FPS
             rows.append(event(a, b, f"{{\\an7\\pos({x},{y}){tags}}}{escape(text)}", style, 4))

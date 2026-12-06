@@ -710,8 +710,9 @@ def _hold(timed: list[dict[str, Any]], index: int) -> str:
 
 
 def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: dict[str, Any], place: dict[str, Any] | None,
-                 ) -> tuple[list[matcher.Scene], dict[str, dict[str, Any]]]:
-    """Reserve the satellite fly-in and up to four data slides in the scenes' slots (Tier-3); {ref: what to draw}."""
+                 *, language: str = "en") -> tuple[list[matcher.Scene], dict[str, dict[str, Any]]]:
+    """Reserve the satellite fly-in and up to four data slides in the scenes' slots (Tier-3); {ref: what to draw}.
+    A German film's map and slides carry ``"language": "de"`` (#1184), so they are drawn in German."""
     by_id = {scene["scene_id"]: (chapter.get("chapter_type"), scene) for chapter in script["chapters"] for scene in chapter["scenes"]}
     rows = []
     for planned in scenes:
@@ -720,15 +721,16 @@ def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: 
                      "narration_text": scene.get("narration_text"), "slot": planned.end - planned.start})
     graphics: dict[str, dict[str, Any]] = {}
     inserts: dict[int, list[matcher.Insert]] = {}
-    map_index = mapgen.scene_for(rows) if place else None
+    map_index = mapgen.scene_for(rows, language) if place else None
     if map_index is not None:
         spot = mapgen.placement(rows[map_index]["slot"], matcher.shortest(scenes[map_index].max_slice))
         if spot is not None:
-            graphics["map_01"] = {"kind": "map", **place, "scene_id": scenes[map_index].scene_id}
+            graphics["map_01"] = {"kind": "map", **place, "scene_id": scenes[map_index].scene_id,
+                                  **({"language": language} if language != "en" else {})}
             inserts.setdefault(map_index, []).append(matcher.Insert("map", spot[0], spot[1], "map_01"))
         else:
             map_index = None
-    for number, (index, slide) in enumerate(infographic.select(rows, () if map_index is None else (map_index,)).items(), 1):
+    for number, (index, slide) in enumerate(infographic.select(rows, () if map_index is None else (map_index,), language).items(), 1):
         spot = infographic.placement(rows[index]["slot"], matcher.shortest(scenes[index].max_slice))
         if spot is None:
             continue
@@ -915,7 +917,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         status.write(done=done, message="Đang ghép lát cắt cho từng cảnh…")
         subjects = subjects_of(run_dir, spec, script)
         scenes, graphics = add_graphics(_scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects,
-                                                tuple(source.id for source in sources)), script, timeline, place)
+                                                tuple(source.id for source in sources)), script, timeline, place,
+                                      language=spec.language)
         try:
             planned = matcher.plan(scenes, sources)
         except ValueError as error:

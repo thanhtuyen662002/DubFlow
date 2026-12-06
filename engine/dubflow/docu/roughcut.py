@@ -62,6 +62,13 @@ BT709_TAGS = graphics.BT709_TAGS
 VIDEO = "documentary.mp4"
 CHAPTER_TITLES = {"HOOK": "The Hook", "PROBLEM": "The Problem", "ENGINEERING_SOLUTION": "The Engineering",
                   "CRITICAL_EVALUATION": "The Verdict"}
+# A German film's chapter names and credit headings (#1184).
+CHAPTER_TITLES_DE = {"HOOK": "Der Auftakt", "PROBLEM": "Das Problem", "ENGINEERING_SOLUTION": "Die Technik",
+                     "CRITICAL_EVALUATION": "Die Bilanz"}
+
+
+def chapter_titles(language: str = "en") -> dict[str, str]:
+    return CHAPTER_TITLES_DE if language == "de" else CHAPTER_TITLES
 
 
 class Display(NamedTuple):
@@ -452,9 +459,14 @@ def credit_line(item: dict[str, Any]) -> str:
 def description(script: dict[str, Any], timeline: dict[str, Any], spec: Spec) -> str:
     lines = [str(script.get("project_title") or spec.title), ""]
     chapters = [chapter for chapter in timeline.get("chapters", []) if chapter.get("chapter_type") in CHAPTERS]
+    titles = chapter_titles(spec.language)
     for index, chapter in enumerate(chapters):
         # YouTube reads chapters only when the first one starts at 0:00.
-        lines.append(f"{_clock(0 if index == 0 else chapter['start'])} {CHAPTER_TITLES[chapter['chapter_type']]}")
+        lines.append(f"{_clock(0 if index == 0 else chapter['start'])} {titles[chapter['chapter_type']]}")
+    if spec.language == "de":
+        lines += ["", "Bildmaterial:"] + [f"- {credit_line(item)}" for item in credits(spec)]
+        lines += ["", "Zahlen in metrische Einheiten und Euro umgerechnet und mit den Quellen abgeglichen."]
+        return "\n".join(lines) + "\n"
     lines += ["", "Footage:"] + [f"- {credit_line(item)}" for item in credits(spec)]
     lines += ["", "Narration: synthetic voice (Kokoro). Figures converted to US units and checked against the sources."]
     return "\n".join(lines) + "\n"
@@ -471,7 +483,7 @@ def end_card(spec: Spec) -> str:
             "Style: Title,Arial,64,&H00FFFFFF,&H00000000,&H00000000,1,0,1,0,0,8,120,120,300\n"
             "Style: Body,Arial,38,&H00DDDDDD,&H00000000,&H00000000,0,0,1,0,0,8,120,120,420\n\n[Events]\n"
             "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
-            f"Dialogue: 0,0:00:00.00,0:00:{END_CARD:05.2f},Title,,0,0,0,,Footage\n"
+            f"Dialogue: 0,0:00:00.00,0:00:{END_CARD:05.2f},Title,,0,0,0,,{'Bildmaterial' if spec.language == 'de' else 'Footage'}\n"
             f"Dialogue: 0,0:00:00.00,0:00:{END_CARD:05.2f},Body,,0,0,0,,{rows}\n")
 
 
@@ -613,7 +625,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                   default=0)
         drawn = _drawn(plan)
         # A scene shown as a data slide does not also get its number card (Tier-3).
-        events = overlays.clear_spans(overlays.all_events(run_dir, script, timeline, options, bar, slide_scenes(plan)), generated_spans(plan))
+        events = overlays.clear_spans(overlays.all_events(run_dir, script, timeline, options, bar, slide_scenes(plan), spec.language),
+                                      generated_spans(plan))
         scene_of = {id(piece): (scene["scene_id"], index) for scene in plan["scenes"] for index, piece in enumerate(scene["slices"])}
         encoder = encoders[0]
         parts: list[str] = []

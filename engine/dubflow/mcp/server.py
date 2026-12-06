@@ -254,7 +254,8 @@ TOOLS = [
           "caption band blurred and darkened in place. Re-render to see it.",
           {"project": _PROJECT, "preset": {"type": "string", "enum": ["none", "letterbox_235", "overscan_108", "clean"]}}, ["project", "preset"]),
     _tool("set_render_options", "What the next render_rough_cut draws and plays: the script's number cards and lower-thirds "
-          "(graphics, on by default), English captions burned in (captions, off by default: YouTube takes captions_en.srt), "
+          "(graphics, on by default), the film's captions burned in (captions, off by default: YouTube takes captions_en.srt, "
+          "captions_de.srt for a German film), "
           "the music bed (music: generated per chapter mood, file with music_path, or none), ducked under the narration, "
           "each scene's ambient sound with a hit between acts (sfx, on by default), and the mix: auto (default) sets the music, "
           "ambience, transition hits and UI sounds from the narrator's loudness, the act and the pauses, with the real-audio "
@@ -274,7 +275,7 @@ TOOLS = [
           "(graphics, music and sfx on, mix auto) and a picture+voice render (graphics, captions and sfx off, music none), both "
           "kept with render_rough_cut save_as. Puts back as editable items over the clean film: the auto mix's music per act "
           "(same tracks, engine EQ, its levels and cross-fades), every ambience stretch, transition and UI cue at the auto-mix "
-          "levels, the number cards, hero card and lower thirds as Chữ texts, the English captions as a Phụ đề track that is "
+          "levels, the number cards, hero card and lower thirds as Chữ texts, the film's captions (English, or German for a German film) as a Phụ đề track that is "
           "never burned, and act and scene markers. documentary.mp4 becomes the picture+voice render. The draft's mixdown is "
           "measured with the editor's export chain and trimmed into -16 to -15.5 LUFS (loudness in the result). The previous "
           "draft is kept in Phiên bản; an open Chỉnh sửa loads the new one by itself. Takes a minute or two.",
@@ -326,7 +327,8 @@ TOOLS = [
           ["project"]),
     _tool("export_upload_package", "Build the YouTube upload folder (youtube_upload next to the run): 00_video.mp4, titles (A/B), "
           "description (intro paragraphs, chapters, key numbers, question, footage credits of the sources the film shows, "
-          "hashtags), tags and English captions. Always built for any credits: a source without a recorded creator is listed by "
+          "hashtags), tags and the film's captions (04_captions_en.srt, 04_captions_de.srt with German headings for a German "
+          "film). Always built for any credits: a source without a recorded creator is listed by "
           "its title, platform and link (no name) and returned in credit_missing as a warning; a source the render shows that "
           "the project no longer lists is credited by its kept title and returned in sources_not_in_project. Refused only when "
           "the text names "

@@ -7,6 +7,8 @@ Conflict-Domains: docu-picture-text, docu-upload-package, docu-edit-draft, mcp-d
 Expected-Paths:
 - .claims/issue-1184-docu-german-picture-text.md
 - engine/dubflow/docu/mapgen.py
+- engine/dubflow/docu/graphics.py
+- engine/dubflow/docu/project.py
 - engine/dubflow/docu/infographic.py
 - engine/dubflow/docu/overlays.py
 - engine/dubflow/docu/roughcut.py
@@ -17,4 +19,5 @@ Expected-Paths:
 - engine/dubflow/docu/units.py
 - engine/dubflow/mcp/server.py
 - tests/docu/
+- docs/adr/ADR-0069-german-documentaries.md
 Required-CI: PR Fast + PR Integration
