@@ -25,7 +25,8 @@ from typing import Any, Callable, Iterable, Protocol, Sequence
 import wave
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from .project import DocuError, work_dir, write_json
+from . import german
+from .project import LANGUAGE_NAMES, DocuError, captions_name, work_dir, write_json
 from .script import CHAPTERS, ENGLISH, NarrationLanguage, fits_language, script_sha256
 
 SENTENCE_PAUSE = 0.22
@@ -47,6 +48,10 @@ CAPTION_LINE = 42
 # A period after these does not end a sentence.
 _ABBREVIATIONS = frozenset({"mr", "mrs", "ms", "dr", "st", "mt", "vs", "approx", "no", "e.g", "i.e", "u.s", "u.k", "jr", "sr", "inc", "co", "corp", "ft", "lb"})
 _BOUNDARY = re.compile(r"[.!?…][\"'”’)\]]*(\s+)(?=[\"'“‘(\[]?[A-Z0-9$])")
+# German (#1183): a sentence may open with Ä, Ö or Ü (or „ and €), and ends neither after an abbreviation (z. B., ca.,
+# Mio.) nor after an ordinal before its noun ("am 3. Mai", "im 21. Jahrhundert").
+_BOUNDARY_DE = re.compile(r"[.!?…][\"'”’“)\]]*(\s+)(?=[\"'“„‘‚(\[]?[A-ZÄÖÜ0-9$€])")
+_ORDINAL_DE = re.compile(r"(?:^|\s)\d{1,2}\.$")
 
 
 class Speaker(Protocol):
@@ -59,19 +64,40 @@ class Speaker(Protocol):
 
 @dataclass(frozen=True)
 class Piece:
-    """One synthesis request and the pause after it."""
+    """One synthesis request and the pause after it: ``text`` as written (the timeline and the captions), ``spoken``
+    as the voice reads it (German numbers spelled out, #1183; the same text in English)."""
 
     chapter: str
     scene_id: str
     sentence: int
     text: str
     pause: float
+    spoken: str = ""
+
+    @property
+    def said(self) -> str:
+        return self.spoken or self.text
 
 
-def sentences(text: str) -> list[str]:
-    """English sentences; "U.S." and "Dr." do not end one."""
+def sentences(text: str, language: str = "en") -> list[str]:
+    """English sentences; "U.S." and "Dr." do not end one. German ones (``language`` "de") may open with Ä/Ö/Ü and do
+    not end after "z. B.", "ca.", "Mio." or an ordinal before its noun ("am 3. Mai")."""
     text = re.sub(r"\s+", " ", text).strip()
     found, start = [], 0
+    if language == "de":
+        nouns = tuple(german.ORDINAL_NOUNS)
+        for match in _BOUNDARY_DE.finditer(text):
+            end = match.start(1)
+            before, after = text[start:end], text[match.end():]
+            word = re.search(r"([A-Za-zÄÖÜäöüß.]+)[.!?…][\"'”’“)\]]*$", before)
+            if word and word.group(1).casefold().replace(".", "") in german.ABBREVIATIONS:
+                continue
+            if _ORDINAL_DE.search(before) and after.startswith(nouns):
+                continue
+            found.append(before.strip())
+            start = match.end()
+        found.append(text[start:].strip())
+        return [sentence for sentence in found if sentence]
     for match in _BOUNDARY.finditer(text):
         end = match.start(1)
         word = re.search(r"([A-Za-z.]+)[.!?…][\"'”’)\]]*$", text[start:end])
@@ -125,14 +151,15 @@ def fade_tail(frames: bytes, rate: int, seconds: float = TAIL_FADE) -> bytes:
     return samples.tobytes()
 
 
-def plan(script: dict[str, Any], language: NarrationLanguage = ENGLISH) -> list[Piece]:
-    """The synthesis requests, refused when a scene is not written in the voice's language (#1175)."""
+def plan(script: dict[str, Any], language: NarrationLanguage = ENGLISH, film: str = "en") -> list[Piece]:
+    """The synthesis requests, refused when a scene is not written in the voice's language (#1175). ``film`` is the
+    project's language (#1183): a German film is split into German sentences and spoken with its numbers in words."""
     pieces: list[Piece] = []
     chapters = [chapter for chapter in script.get("chapters", []) if chapter.get("chapter_type") in CHAPTERS]
     for chapter_index, chapter in enumerate(chapters):
         scenes = [scene for scene in chapter.get("scenes", []) if str(scene.get("narration_text", "")).strip()]
         for scene_index, scene in enumerate(scenes):
-            spoken = sentences(scene["narration_text"])
+            spoken = sentences(scene["narration_text"], film)
             for sentence_index, sentence in enumerate(spoken):
                 parts = _pieces_of(sentence)
                 for part_index, part in enumerate(parts):
@@ -146,7 +173,8 @@ def plan(script: dict[str, Any], language: NarrationLanguage = ENGLISH) -> list[
                         pause = CHAPTER_PAUSE
                     else:
                         pause = 0.0
-                    pieces.append(Piece(chapter["chapter_type"], scene["scene_id"], sentence_index, part, pause))
+                    pieces.append(Piece(chapter["chapter_type"], scene["scene_id"], sentence_index, part, pause,
+                                        german.spoken(part) if film == "de" else ""))
     if not pieces:
         raise DocuError("Kịch bản chưa có lời đọc")
     foreign = [scene["scene_id"] for chapter in chapters for scene in chapter.get("scenes", [])
@@ -181,22 +209,56 @@ def _srt_time(seconds: float) -> str:
     return f"{ms // 3_600_000:02d}:{ms // 60_000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
 
 
-def _wrap(text: str) -> str:
+def _wrap(text: str, language: str = "en") -> str:
     if len(text) <= CAPTION_LINE:
         return text
     cut = text.rfind(" ", 0, len(text) // 2 + 8)
     cut = cut if cut > 0 else text.find(" ")
+    if language == "de" and cut > 0:
+        # The first line does not end on an article, preposition or auxiliary: break before it instead (#1183).
+        moved = cut
+        while moved > 0 and german.weak(text[:moved].rsplit(" ", 1)[-1]) and len(text) - moved <= CAPTION_LINE + 8:
+            previous = text.rfind(" ", 0, moved)
+            if previous <= 0:
+                break
+            moved = previous
+        cut = moved
     return text if cut < 0 else f"{text[:cut]}\n{text[cut + 1:]}"
 
 
-def captions(scenes: Sequence[dict[str, Any]]) -> str:
-    """Sentence captions of at most two 42-character lines, timed by their share of the sentence."""
+def _chunks_de(words: list[str], size: int) -> list[str]:
+    """German caption chunks: a chunk never ends on a weak word (it moves to the next chunk), unless it is the last."""
+    chunks: list[list[str]] = [[]]
+    for word in words:
+        current = chunks[-1]
+        if current and len(" ".join(current)) + 1 + len(word) > size + 8:
+            carried = []
+            while len(current) > 1 and german.weak(current[-1]):
+                carried.insert(0, current.pop())
+            chunks.append(carried + [word])
+        else:
+            current.append(word)
+    return [" ".join(chunk) for chunk in chunks if chunk]
+
+
+def captions(scenes: Sequence[dict[str, Any]], language: str = "en") -> str:
+    """Sentence captions of at most two 42-character lines, timed by their share of the sentence. In German no line or
+    cue ends on an article, preposition, conjunction or auxiliary."""
     cues: list[tuple[float, float, str]] = []
     for scene in scenes:
         for sentence in scene["sentences"]:
             words = sentence["text"].split()
             # Balanced chunks, so no caption is a lone trailing word.
             size = math.ceil(len(sentence["text"]) / math.ceil(len(sentence["text"]) / CAPTION_CHARS))
+            if language == "de":
+                chunks = _chunks_de(words, size)
+                total = sum(len(chunk) for chunk in chunks) or 1
+                start, span = sentence["start"], sentence["end"] - sentence["start"]
+                for chunk in chunks:
+                    end = start + span * len(chunk) / total
+                    cues.append((start, end, _wrap(chunk, language)))
+                    start = end
+                continue
             chunks, current = [], ""
             for word in words:
                 if current and len(current) + 1 + len(word) > size + 8:
@@ -227,19 +289,20 @@ def _loudness(ffmpeg: Path, source: Path, work: Path, cancelled: Callable[[], bo
 
 def run(run_dir: Path, script: dict[str, Any], *, speaker: Callable[[Callable[[str], None]], Speaker], voice_id: str, speed: float,
         ffmpeg: Path, producer: str = "", now: Callable[[], float] = time.monotonic,
-        language: NarrationLanguage = ENGLISH) -> dict[str, Any]:
-    """Speak the script into ``narration.wav``, ``master_audio_timeline.json`` and ``captions_en.srt``; ``language`` is
-    the voice's (``script.narration_language``), English for Kokoro."""
+        language: NarrationLanguage = ENGLISH, film: str = "en") -> dict[str, Any]:
+    """Speak the script into ``narration.wav``, ``master_audio_timeline.json`` and the captions (``captions_en.srt``,
+    ``captions_de.srt`` for a German film); ``language`` is the voice's (``script.narration_language``), English for
+    Kokoro, and ``film`` the project's (#1183)."""
     work = work_dir(run_dir) / "narration"
     cache = work / "cache"
     cache.mkdir(parents=True, exist_ok=True)
     cancel = work / "cancel"
     cancel.unlink(missing_ok=True)
     try:
-        pieces = plan(script, language)
+        pieces = plan(script, language, film)
     except DocuError as error:
         return _Status(work / "status.json", 0, state="FAILED", message=error.message).value
-    status = _Status(work / "status.json", len(pieces))
+    status = _Status(work / "status.json", len(pieces), message=f"Đang chuẩn bị giọng đọc {LANGUAGE_NAMES.get(film, 'tiếng Anh')}…")
     cancelled = cancel.exists
     voice: Speaker | None = None
     try:
@@ -248,12 +311,13 @@ def run(run_dir: Path, script: dict[str, Any], *, speaker: Callable[[Callable[[s
         for index, piece in enumerate(pieces):
             if cancelled():
                 raise Cancelled()
-            key = hashlib.sha256(json.dumps([producer, voice_id, speed, piece.text], ensure_ascii=False).encode("utf-8")).hexdigest()
+            # Keyed by what the voice says: the same as the text in English, so earlier caches stay valid.
+            key = hashlib.sha256(json.dumps([producer, voice_id, speed, piece.said], ensure_ascii=False).encode("utf-8")).hexdigest()
             path = cache / f"{key}.wav"
             if not path.is_file():
                 if voice is None:
                     voice = speaker(lambda message: status.write(message=message))
-                samples = voice.speak(piece.text)
+                samples = voice.speak(piece.said)
                 if not samples:
                     raise DocuError(f"Không đọc được câu: {piece.text[:60]}")
                 partial = path.with_suffix(".partial")
@@ -289,7 +353,7 @@ def run(run_dir: Path, script: dict[str, Any], *, speaker: Callable[[Callable[[s
                                "tail_fade_ms": round(TAIL_FADE * 1000)},
                     "chapters": chapters, "scenes": scenes}
         write_json(run_dir / "master_audio_timeline.json", timeline)
-        (run_dir / "captions_en.srt").write_text(captions(scenes), encoding="utf-8", newline="\n")
+        (run_dir / captions_name(film)).write_text(captions(scenes, film), encoding="utf-8", newline="\n")
         raw.unlink(missing_ok=True)
         status.write(state="COMPLETED", done=len(pieces), message="Đã tạo lời đọc", duration=timeline["duration"])
         return status.value
