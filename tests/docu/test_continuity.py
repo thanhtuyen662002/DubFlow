@@ -96,6 +96,27 @@ class ContinuityTests(unittest.TestCase):
             self.assertNotIn("continuity", filmqa.check(Path("film.mp4"), ffmpeg=Path("ffmpeg"), duration=10.0, readers=None,
                                                          out=Path(temp), checks=("continuity",)))
 
+    def test_flashes_and_continuity_in_one_check_keep_the_source_cuts(self):
+        # 1.2.24, German Mega Project films (2026-12-06): the flash pass put the film's own picture cuts (a list) in
+        # ``cuts``, so the continuity check that ran after it crashed on ``list.get`` and no check.json was written.
+        plan = _plan(("src_a", 0.5, 3.5), ("src_b", 1.0, 4.0), ("src_a", 5.0, 8.0))
+        seen = []
+
+        def analyse(plan_arg, cuts_arg):
+            seen.append(cuts_arg)
+            return continuity_analyse(plan_arg, cuts_arg)
+
+        continuity_analyse = continuity.analyse
+        with TemporaryDirectory() as temp, mock.patch.object(filmqa.sheets, "build", return_value=[]), \
+                mock.patch.object(filmqa, "scene_cuts", return_value=[3.0, 3.1, 6.0]), \
+                mock.patch.object(filmqa.continuity, "analyse", side_effect=analyse):
+            result = filmqa.check(Path("film.mp4"), ffmpeg=Path("ffmpeg"), duration=10.0, readers=None, out=Path(temp),
+                                  checks=("flashes", "continuity"), plan=plan, cuts=CUTS)
+            self.assertTrue((Path(temp) / "check.json").is_file())
+        self.assertEqual(seen, [CUTS], "continuity reads each source's shot cuts, not the film's")
+        self.assertEqual(result["flashes"], [[3.0, 3.1]])
+        self.assertEqual(result["summary"]["splits"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
