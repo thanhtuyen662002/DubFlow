@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1184
 Lease-Owner: Claude/issue-1184-docu-german-picture-text
-Lease-Heartbeat: 2026-12-06T09:08:50Z
-Tested-Base-SHA: 95e4437483292f8d22931ace386793edc2c7bbc5
+Lease-Heartbeat: 2026-12-06T09:17:28Z
+Tested-Base-SHA: 9a07947fc7bea8199967a80c96867c7f63e027e0
 Conflict-Domains: docu-picture-text, docu-upload-package, docu-edit-draft, mcp-docu-tools
 Expected-Paths:
 - .claims/issue-1184-docu-german-picture-text.md
