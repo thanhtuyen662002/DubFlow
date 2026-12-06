@@ -60,14 +60,37 @@ from the timeline, a hand-kept euro rate and DACH landmarks in a profile note. T
    message to use a cloud voice (ElevenLabs or Vibi.pro, `language_code` de). With a cloud voice the script is checked
    against the film's language (German) instead of the voice's language code.
 
+8. **Words on the picture and in the package** (#1184).
+   - The plan marks a German film's map and data slides `"language": "de"`. English ones get no key, so their
+     render receipts are unchanged, and a switched project draws them again.
+   - **Map HUD:** SATELLITENBILD // ESRI WORLD IMAGERY, VEKTORKARTE // OFFLINE, ZIEL ERFASST, "Koordinaten laut
+     Quellen" and HÖHE 12,3 KM. The readout uses a decimal comma and O for east (`30,3907° N, 114,8946° O`). The Esri
+     credit stays as Esri asks for it. The map scene is also found from German words ("liegt", "Provinz", "Hektar").
+   - **Data slides:**
+     - `infographic.classify(..., "de")` reads German cards: "Kosten 238 €, Preis 168 €", "58 %", "etwa 112
+       Fußballfelder", "2,8 Mrd. €".
+     - The header reads DATEN // VERGLEICH, ANTEIL, GRÖSSENORDNUNG or KENNZAHL.
+     - Numbers count up in German format (`graphics.count_up(german=True)`).
+     - "etwa" and "rund" become "≈".
+     - Titles keep their German capitals.
+   - **Number cards:** a card naming a DACH landmark (Kölner Dom, Fußballfelder…) gets the hero callout, like a US
+     landmark.
+   - **Captions:** the burned captions, the edit draft's Phụ đề track (`t-de`, "Phụ đề tiếng Đức") and the CapCut
+     record all use the film's captions file (`project.captions_name`).
+   - **Upload package:**
+     - `04_captions_de.srt`; a captions file of the other language left from an earlier package is removed, so the
+       folder holds one track.
+     - The description reads KAPITEL, DIE WICHTIGSTEN ZAHLEN and BILDMATERIAL, with German chapter names (Der
+       Auftakt, Das Problem, Die Technik, Die Bilanz) and a German closing line.
+     - `description.txt` and the end card say "Bildmaterial".
+
 ## Compatibility
 
 - No durable schema version changes: `"language"` is an optional key that only a German project has. A German spec
   is refused by an earlier DubFlow (`load_spec` checks its fields exactly), which is right: an earlier version would
   check and narrate it as English.
 - English projects, briefs, checks, narration cache keys and `captions_en.srt` are byte-for-byte as before.
-- The map HUD, data slides, hero cards, edit draft and upload package still use English words and `captions_en.srt`;
-  #1184 moves them to the film's language. The desktop page's language choice is #1185.
+- The desktop page's language choice and its AI prompt are #1185.
 
 ## Consequences
 

@@ -4,14 +4,15 @@ Before this, ``documentary.mp4`` carried only B-roll and the voice: the script's
 number cards and lower-thirds, the English captions and the chapter moods were
 used only by the editor, so the "draft" had none of the things a documentary
 viewer expects. The options below are on by default except burned captions
-(YouTube takes ``captions_en.srt`` as a caption track, which viewers can turn off).
+(YouTube takes ``captions_en.srt``, ``captions_de.srt`` for a German film, as a caption track, which viewers can turn
+off).
 
 * graphics: METRIC_CALLOUT cards (top right, a yellow accent bar beside them,
   sliding in) and LOWER_THIRD bars (bottom left) while their scene is
   narrated. The hook's first number and any number compared with a US landmark
   ("≈ 150 American football fields") get the big "hero" callout instead: a
   large value at the left, after an accent bar, at most one per act;
-* captions: ``captions_en.srt`` burned at the bottom, above a letterbox bar;
+* captions: the film's captions (``captions_en.srt``, ``captions_de.srt``) burned at the bottom, above a letterbox bar;
 * music: a quiet synthesized bed per chapter mood (no third-party audio, so no
   licence to clear), or the user's own track, ducked under the narration;
 * sfx: each scene's ambient sound and a hit between acts (``soundscape``);
@@ -29,8 +30,8 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from .context import parse_srt
-from .project import DocuError, work_dir, write_json
-from .units import BENCHMARKS
+from .project import DocuError, captions_name, work_dir, write_json
+from .units import BENCHMARKS, BENCHMARKS_DE
 
 OPTIONS = "render_options.json"
 DEFAULTS: dict[str, Any] = {"graphics": True, "captions": False, "music": "generated", "music_path": None, "sfx": True,
@@ -120,12 +121,12 @@ SLIDE_MS = 350
 CARD_SLIDE = 70
 HERO_SLIDE = -90
 ACCENT_WIDTH = 8
-# Landmark names (any alias) that make a callout a hero.
-_LANDMARKS = tuple(alias.casefold() for benchmark in BENCHMARKS for alias in benchmark.aliases)
+# Landmark names (any alias) that make a callout a hero: the US ones and, for a German film, the DACH ones (#1184).
+_LANDMARKS = tuple(alias.casefold() for benchmark in BENCHMARKS + BENCHMARKS_DE for alias in benchmark.aliases)
 
 
 def is_hero(graphic: dict[str, Any], chapter_type: str, first_in_hook: bool) -> bool:
-    """The hook's first number card, or a card that compares its number with a US landmark."""
+    """The hook's first number card, or a card that compares its number with a US or DACH landmark ("Kölner Dom")."""
     if graphic.get("type") == "LOWER_THIRD":
         return False
     words = " ".join(str(graphic.get(key) or "") for key in ("title", "value", "subtext")).casefold()
@@ -220,11 +221,12 @@ def clear_spans(events: Sequence[Event], spans: Sequence[tuple[float, float]]) -
 
 
 def all_events(run_dir: Path, script: dict[str, Any], timeline: dict[str, Any], options: dict[str, Any], bar: int,
-               skip: frozenset[str] = frozenset()) -> list[Event]:
+               skip: frozenset[str] = frozenset(), language: str = "en") -> list[Event]:
+    """The cards and, when burned in, the captions of the film's language (``captions_de.srt`` for a German film)."""
     events = graphic_events(script, timeline, bar, skip) if options["graphics"] else []
     if options["captions"]:
         try:
-            events += caption_events((run_dir / "captions_en.srt").read_text(encoding="utf-8"))
+            events += caption_events((run_dir / captions_name(language)).read_text(encoding="utf-8"))
         except OSError:
             pass
     return events

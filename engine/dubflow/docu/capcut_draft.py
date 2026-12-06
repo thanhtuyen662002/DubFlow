@@ -21,7 +21,7 @@ import time
 from typing import Any, Callable
 import uuid
 
-from .project import DocuError, Spec, script_path, work_dir, write_json
+from .project import DocuError, Spec, captions_name, script_path, work_dir, write_json
 from .script import load_draft
 
 TEMPLATE = Path(__file__).with_name("capcut") / "capcut_9_template.json"
@@ -262,6 +262,6 @@ def export(run_dir: Path, spec: Spec, *, root: Path, running: Callable[[], bool]
     backup = register(root, entry)
     result = {"schema_version": 1, "folder": str(folder), "name": folder.name, "clips": len(clips),
               "duration": round(content["duration"] / MICRO, 3), "backup": str(backup), "exported_at": int(now),
-              "captions": str(run_dir / "captions_en.srt")}
+              "captions": str(run_dir / captions_name(spec.language))}
     write_json(work_dir(run_dir) / "capcut.json", result)
     return result
