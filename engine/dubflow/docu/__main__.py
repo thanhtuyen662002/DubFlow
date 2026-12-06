@@ -12,15 +12,21 @@ from engine.dubflow.product.job import probe_duration_ms
 from . import capcut_draft, context, narration, overlays, roughcut, script, transcribe, visual
 from .project import DocuError, load_spec, script_path, spec_path, write_json
 
+# Kokoro speaks English only (#1183).
+GERMAN_NEEDS_CLOUD = ("Phim tiếng Đức cần giọng đọc đám mây đọc được tiếng Đức (ElevenLabs hoặc Vibi.pro, language_code de); "
+                      "giọng Kokoro trên máy chỉ đọc tiếng Anh")
+
 
 def _narrate(args: argparse.Namespace) -> dict[str, object]:
     from engine.dubflow.tts import kokoro
 
     run_dir = args.run_dir
-    load_spec(spec_path(run_dir))
+    spec = load_spec(spec_path(run_dir))
     script_value = script.load_draft(script_path(run_dir))
     if args.vibi is not None:
-        return _narrate_vibi(args, run_dir, script_value)
+        return _narrate_vibi(args, run_dir, script_value, spec.language)
+    if spec.language != "en":
+        raise DocuError(GERMAN_NEEDS_CLOUD)
     profile = args.app_root / kokoro.PROFILE_PATH
     producer = hashlib.sha256(profile.read_bytes()).hexdigest() if profile.is_file() else ""
 
@@ -35,10 +41,11 @@ def _narrate(args: argparse.Namespace) -> dict[str, object]:
                          ffmpeg=args.ffmpeg, producer=producer)
 
 
-def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict) -> dict[str, object]:
+def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict, film: str = "en") -> dict[str, object]:
     """The narration in a Vibi.pro voice (#632), or an ElevenLabs voice with the user's ElevenLabs key: settings in a JSON
     file (with the key ``plan``, Issue #1146), the keys in DUBFLOW_VIBI_KEY and DUBFLOW_ELEVENLABS_KEY. The saved key that
-    covers the whole script reads it. The script must be in the voice's language (#1175)."""
+    covers the whole script reads it. The script must be in the voice's language (#1175), or in the film's own when it
+    is German (#1183), whose numbers the voice gets in words."""
     from engine.dubflow.tts import vibi, voice_plan
 
     keys = vibi.take_keys()
@@ -52,13 +59,13 @@ def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict) -
         raise DocuError(f"Không đọc được cài đặt giọng Vibi.pro ({type(error).__name__}: {str(error)[:120]})") from error
     except vibi.VibiError as error:
         raise DocuError(error.message) from error
-    language = script.narration_language(settings.language_code, settings.model_id)
+    language = script.film_language(film) if film != "en" else script.narration_language(settings.language_code, settings.model_id)
     cancel = run_dir / ".dubflow-work" / "narration" / "cancel"
     cache_root = args.model_root / "vibi-cache"
 
     def speaker(report):
         try:
-            texts = [piece.text for piece in narration.plan(script_value, language)]
+            texts = [piece.said for piece in narration.plan(script_value, language, film)]
             planned = voice_plan.plan(settings, keys, texts, cache=vibi.AudioCache(cache_root), **options, on_switch=report)
             report(" ".join(planned.notes))
             print(json.dumps({"voice_plan": planned.summary()}, ensure_ascii=True), file=sys.stderr)
@@ -83,7 +90,8 @@ def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict) -
         def close(self):
             self.inner.close()
     return narration.run(run_dir, script_value, speaker=lambda report: _Speaker(speaker(report)), voice_id=settings.label(),
-                         speed=settings.speed, ffmpeg=args.ffmpeg, producer="vibi:" + settings.identity(), language=language)
+                         speed=settings.speed, ffmpeg=args.ffmpeg, producer="vibi:" + settings.identity(), language=language,
+                         film=film)
 
 
 def _plan(args: argparse.Namespace) -> dict[str, object]:
