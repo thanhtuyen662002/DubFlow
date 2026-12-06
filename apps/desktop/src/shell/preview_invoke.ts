@@ -530,16 +530,32 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       return JSON.parse(JSON.stringify({ dir: project.dir, spec: project.spec, contexts: project.contexts, script: project.script, narration: previewNarration(project.dir), visual: previewVisual(project.dir), render: previewRender(project.dir) })) as T;
     }
     case "docu_create": {
-      const request = args.request as { title: string; topic: string; targetMinutes: number; cinematicFramingPreset: string; burnEndCredits: boolean; sources: Array<Record<string, string>> };
+      const request = args.request as { title: string; topic: string; targetMinutes: number; cinematicFramingPreset: string; burnEndCredits: boolean; sources: Array<Record<string, string>>; filmLanguage?: string };
       const dir = `D:\\Videos\\DubFlow Output\\Phim tai lieu - ${request.title.replace(/[<>:"/\\|?*]/g, " ").slice(0, 40)}\\run-${(docuProjects.size + 1).toString(16).padStart(12, "0")}`;
       const sources = request.sources.map((source, index) => ({ id: `src_${String(index + 1).padStart(2, "0")}`, title: source.title,
         video: source.video ?? source.outputPath ?? `D:\\Documentary\\source-${index + 1}.mp4`, transcript: source.subtitles ?? `D:\\Documentary\\source-${index + 1}.srt`, origin_url: null, credit: null }));
       const project: PreviewDocuProject = { dir, created: Math.floor(Date.now() / 1000), spec: { schema_version: 1, title: request.title, topic: request.topic,
-        target_minutes: request.targetMinutes, cinematic_framing_preset: request.cinematicFramingPreset, burn_end_credits: request.burnEndCredits, sources },
+        target_minutes: request.targetMinutes, cinematic_framing_preset: request.cinematicFramingPreset, burn_end_credits: request.burnEndCredits, sources,
+        ...(request.filmLanguage === "de" ? { language: "de" } : {}) },
         contexts: sources.map(source => ({ schema_version: 1, source_id: source.id, title: source.title, video_path: source.video, duration: 60,
           segments: [{ seg_id: `${source.id}_seg_001`, start: 0, end: 12, original_text: "工程师必须解决复杂的施工和环境问题。", extracted_keywords: ["工程"], quantities: [] }] })), script: null };
       docuProjects.set(dir, project);
       return { dir, sources: project.contexts.map(context => ({ id: context.source_id, duration: context.duration, segments: (context.segments as unknown[]).length })) } as T;
+    }
+    case "docu_brief": {
+      // engine/dubflow/docu/intake.py script_brief, the part the page reads (#1185).
+      const project = docuProjects.get(String(args.dir));
+      if (!project) throw new Error("Không tìm thấy dự án phim tài liệu");
+      const german = project.spec.language === "de", minutes = Number(project.spec.target_minutes), words = german ? 122 : 150;
+      const shares = { HOOK: 0.07, PROBLEM: 0.20, ENGINEERING_SOLUTION: 0.50, CRITICAL_EVALUATION: 0.23 };
+      return { project: { title: project.spec.title, topic: project.spec.topic, target_minutes: minutes, ...(german ? { language: "de" } : {}) },
+        rules: german ? "Investigative engineering documentary for a German-speaking (DACH) audience. Natural spoken standard German; metric units and euros."
+          : "Investigative engineering documentary for a US audience. Natural spoken English; imperial units and US dollars.",
+        chapters: Object.entries(shares).map(([chapter_type, share]) => ({ chapter_type, purpose: `Act ${chapter_type}.`,
+          target_seconds: Math.round(minutes * 60 * share), word_budget: Math.round(minutes * 60 * share * words / 60) })),
+        source_lines: project.contexts.flatMap(context => (context.segments as Array<Record<string, unknown>>).map(segment =>
+          `[${context.source_id}:${Number(segment.start).toFixed(1)}-${Number(segment.end).toFixed(1)}] ${segment.original_text}`)).join("\n"),
+        quantity_facts: "(none found)" } as T;
     }
     case "docu_check_script": {
       const project = docuProjects.get(String(args.dir));

@@ -184,6 +184,9 @@ def main(argv: list[str] | None = None) -> int:
     capcut = commands.add_parser("capcut", help="write the rough cut as a CapCut draft and list it in CapCut")
     capcut.add_argument("--run-dir", type=Path, required=True)
     capcut.add_argument("--root", type=Path, help="CapCut's draft folder (default: CapCut's own)")
+    # #1185: the page's AI writes a German film from the brief MCP's get_script_brief gives (rules, budgets, facts).
+    brief = commands.add_parser("brief", help="the script brief of a project (as MCP get_script_brief)")
+    brief.add_argument("--run-dir", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "context":
@@ -232,6 +235,9 @@ def main(argv: list[str] | None = None) -> int:
             from . import edit_layers
             result = {"state": "COMPLETED", "message": "", **edit_layers.build(args.run_dir, full=args.full, clean=args.clean,
                                                                                 ffmpeg=args.ffmpeg, ffprobe=args.ffprobe)}
+        elif args.command == "brief":
+            from . import intake
+            result = {"state": "COMPLETED", "message": "", "brief": intake.script_brief(args.run_dir)}
         elif args.command == "capcut":
             exported = capcut_draft.export(args.run_dir, load_spec(spec_path(args.run_dir)), root=args.root or capcut_draft.default_root())
             result = {"state": "COMPLETED", "message": "", **exported}

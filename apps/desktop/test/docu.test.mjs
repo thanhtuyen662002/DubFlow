@@ -13,7 +13,10 @@ const form = { title: "Three Gorges Dam", topic: "Engineering and community impa
   cinematicFramingPreset: "letterbox_235", burnEndCredits: false, outputRoot: null,
   sources: [{ kind: "job", outputPath: path("job\\final_vi.mp4"), title: "Build notes" },
     { kind: "file", video: path("tour.mp4"), subtitles: path("tour.srt"), title: "Dam tour" }] };
-assert.deepEqual(buildRequest(form), { ...form, title: form.title, targetMinutes: 11 });
+assert.deepEqual(buildRequest(form), { ...form, title: form.title, targetMinutes: 11, filmLanguage: "en" });
+// #1185: the film's language, English unless Tiếng Đức is chosen.
+assert.equal(buildRequest({ ...form, filmLanguage: "de" }).filmLanguage, "de");
+for (const bad of ["fr", "DE", ""]) assert.equal(typeof buildRequest({ ...form, filmLanguage: bad }), "string", bad);
 for (const change of [{ title: "" }, { title: "x".repeat(121) }, { topic: "x".repeat(601) }, { topic: "x\u0001" },
   { targetMinutes: 2 }, { targetMinutes: 21 }, { targetMinutes: 3.5 }, { cinematicFramingPreset: "bad" },
   { sources: [] }, { sources: [form.sources[0]] }, { sources: Array.from({ length: 16 }, (_, index) => form.sources[index % 2]) },
@@ -192,6 +195,72 @@ assert.match(retried[1].parts.at(-1).text, /not in English/);
 assert.equal(fixed.scenes[0].narration_text, "Every attempt to fix it failed.");
 await assert.rejects(writeChapter("gemini", "k", { project: { title: "T", topic: "", targetMinutes: 5 }, chapter: "PROBLEM", contexts, previous: [] },
   async () => vietnamese), /tiếng Anh/);
+
+// #1185: a German film. Its language comes from spec.json; English reads as before.
+{
+  const { FILM_LANGUAGES, GERMAN_NEEDS_CLOUD, WORDS_PER_MINUTE, filmLanguage, filmNarration, filmVoice, fitsFilm, looksEnglish } = await import("../src/features/docu/language.ts");
+  const { chapterRequest, parseBrief } = await import("../src/features/docu/ai.ts");
+  const { estimatedSeconds } = await import("../src/features/docu/model.ts");
+  assert.deepEqual(FILM_LANGUAGES, { en: "Tiếng Anh", de: "Tiếng Đức" });
+  assert.deepEqual([filmLanguage({ language: "de" }), filmLanguage({}), filmLanguage({ language: "fr" }), filmLanguage(null)], ["de", "en", "en", "en"]);
+  assert.equal(filmNarration("de"), germanVoice);
+  assert.equal(filmNarration("en"), ENGLISH);
+  // The same rule as script.py looks_english: English function words outnumbering German ones.
+  assert.equal(looksEnglish("The dam was built with concrete that has been poured into the canyon."), true);
+  assert.equal(looksEnglish(GERMAN), false, "One World Trade Center in a German line");
+  assert.equal(looksEnglish("Die Brücke ist das höchste Bauwerk der Welt."), false);
+  assert.equal(fitsFilm(GERMAN, "de"), true);
+  assert.equal(fitsFilm("The dam was built with concrete that has been poured into the canyon.", "de"), false);
+  assert.equal(fitsFilm(VIETNAMESE, "de"), false);
+  assert.equal(fitsFilm(GERMAN, "en"), false, "an English film keeps its rule");
+  // German narration runs about 122 words a minute (intake.py WORDS_PER_MINUTE).
+  assert.deepEqual(WORDS_PER_MINUTE, { en: 150, de: 122 });
+  assert.deepEqual(CHAPTER_ORDER.map(chapter => chapterWordBudget(10, chapter, "de")), [85, 244, 610, 281]);
+  assert.equal(estimatedSeconds("wort ".repeat(122), "de"), 60);
+  assert.equal(estimatedSeconds("word ".repeat(150)), 60);
+  // A German film is read in German by a cloud voice, whatever the voice's own language; Kokoro is refused.
+  assert.deepEqual(filmVoice({ provider: "elevenlabs", voice_id: "v", language_code: "en" }, "de"), { provider: "elevenlabs", voice_id: "v", language_code: "de" });
+  assert.equal(filmVoice({ provider: "minimax", voice_id: "v", language_code: "English" }, "de").language_code, "German");
+  const english = { provider: "elevenlabs", language_code: "en" };
+  assert.equal(filmVoice(english, "en"), english);
+  assert.match(GERMAN_NEEDS_CLOUD, /Kokoro/);
+
+  // The brief as the engine gives it (intake.script_brief): the page writes a German act from it.
+  const engineBrief = { project: { title: "Brücke", topic: "", target_minutes: 10, language: "de" }, rules: "Neutral German documentary for a DACH audience.",
+    story_rules: [], chapters: CHAPTER_ORDER.map(chapter_type => ({ chapter_type, purpose: `Purpose ${chapter_type}`, target_seconds: 60, word_budget: 122 })),
+    source_lines: "[src_01:0.0-12.0] 桥高625米", quantity_facts: "625 m = 625 Meter; etwa 4-mal so hoch wie der Kölner Dom" };
+  const brief = parseBrief(engineBrief);
+  assert.equal(brief.language, "de");
+  assert.equal(parseBrief({ ...engineBrief, project: { title: "x" } }).language, "en");
+  for (const broken of [null, {}, { ...engineBrief, rules: "" }, { ...engineBrief, chapters: engineBrief.chapters.slice(1) }, { ...engineBrief, source_lines: 3 }]) {
+    assert.equal(parseBrief(broken), null);
+  }
+  const germanProject = { title: "Brücke", topic: "", targetMinutes: 10, brief };
+  const request = chapterRequest(germanProject, "HOOK", contexts, []);
+  const body = JSON.parse(request.parts[0].text);
+  assert.match(request.system, /Neutral German documentary/);
+  assert.match(request.system, /spoken standard German/);
+  assert.doesNotMatch(request.system, /imperial units/);
+  assert.equal(request.language, "en", "no Vietnamese-diacritics guard");
+  assert.deepEqual(body.chapter, { type: "HOOK", purpose: "Purpose HOOK", target_seconds: 60, word_budget: 122 });
+  assert.equal(body.project.language, "de");
+  assert.equal(body.source_lines, engineBrief.source_lines);
+  assert.equal(body.quantity_facts, engineBrief.quantity_facts);
+  assert.match(body.also_return, /German title/);
+  assert.equal(chapterRequest({ ...germanProject, brief: null }, "HOOK", contexts, []).system.includes("spoken English"), true, "no brief: English as before");
+  // An act written in English is asked again in German, then refused.
+  const germanReply = { recommended_bgm_mood: "epic_build", scenes: [{ narration_text: "Doch die Brücke hängt 625 Meter über dem Fluss.",
+    matched_source_refs: [], visual_search_tags: ["bridge aerial"], on_screen_graphic: null, ambient_sfx_tag: null }] };
+  const englishAct = { recommended_bgm_mood: "epic_build", scenes: [{ narration_text: "But the bridge is the highest in the world and it has been built from steel.",
+    matched_source_refs: [], visual_search_tags: [], on_screen_graphic: null, ambient_sfx_tag: null }] };
+  const asked = [];
+  const german = await writeChapter("gemini", "k", { project: germanProject, chapter: "PROBLEM", contexts, previous: [] },
+    async (_provider, _key, sent) => { asked.push(sent); return asked.length === 1 ? englishAct : germanReply; });
+  assert.equal(asked.length, 2);
+  assert.match(asked[1].parts.at(-1).text, /not in German/);
+  assert.equal(german.scenes[0].narration_text, "Doch die Brücke hängt 625 Meter über dem Fluss.");
+  await assert.rejects(writeChapter("gemini", "k", { project: germanProject, chapter: "PROBLEM", contexts, previous: [] }, async () => englishAct), /tiếng Đức/);
+}
 
 // Visual plan (phase 2b-1): parsing and staleness against the script and its narration.
 const visualInfo = parseVisual({ status: { state: "COMPLETED", done: 5, total: 5, message: "ok" }, plan: { script_sha256: "abc", duration: 24.1, warnings: ["w", 5],
