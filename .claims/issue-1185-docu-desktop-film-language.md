@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1185
 Lease-Owner: Claude/issue-1185-docu-desktop-film-language
-Lease-Heartbeat: 2026-12-06T09:18:22Z
-Tested-Base-SHA: 9a07947fc7bea8199967a80c96867c7f63e027e0
+Lease-Heartbeat: 2026-12-06T09:28:06Z
+Tested-Base-SHA: 04c47e66019e4b8b43d08d362da8576a7df1f087
 Conflict-Domains: desktop-docu-page, desktop-edit-host, docu-cli
 Expected-Paths:
 - .claims/issue-1185-docu-desktop-film-language.md
@@ -16,6 +16,6 @@ Expected-Paths:
 - apps/desktop/src/features/docu/view.ts
 - apps/desktop/src/shell/preview_invoke.ts
 - apps/desktop/test/docu.test.mjs
-- tests/docu/
+- tests/docu/test_german.py
 - docs/adr/ADR-0069-german-documentaries.md
 Required-CI: PR Fast + PR Integration + PR Desktop Editor Windows

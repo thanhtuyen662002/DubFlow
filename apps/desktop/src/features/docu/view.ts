@@ -607,11 +607,11 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     const info = narration, running = info.status?.state === "RUNNING";
     const cloud = settings.vibi ? loadVibiChoice() : null;
     const onVibi = Boolean(cloud?.use.documentary && cloud.settings);
-    // On Vibi the on-device voice and speed do not apply: hide them.
-    $("#docu-voice").closest("label")!.hidden = onVibi;
-    $("#docu-speed").closest("label")!.hidden = onVibi;
-    // A German film needs a cloud voice: Kokoro on this PC reads English only (#1185).
+    // On Vibi the on-device voice and speed do not apply: hide them. A German film needs a cloud voice: Kokoro on this
+    // PC reads English only (#1185), so its voices are not offered either.
     const needsCloud = film() === "de" && !onVibi;
+    $("#docu-voice").closest("label")!.hidden = onVibi || needsCloud;
+    $("#docu-speed").closest("label")!.hidden = onVibi || needsCloud;
     $("#docu-narration-note").textContent = onVibi
       ? `Đọc bằng giọng ${cloud?.settings?.service === "elevenlabs" ? "ElevenLabs" : "Vibi.pro"} với thông số đã chọn (tốc độ chỉnh trong “Đổi giọng…”)${film() === "de" ? ", bằng tiếng Đức, số được đọc thành chữ" : ""}. Lời đọc được chuẩn hóa ở -16 LUFS; câu đã đọc được lưu lại, tạo lại không tốn thêm credit.`
       : needsCloud ? GERMAN_NEEDS_CLOUD

@@ -162,6 +162,7 @@ let picked = 0;
 const sourceCredits = new Map<string, SourceCredit>();
 const packages = new Map<string, { started: number; cancelled: boolean }>();
 const compilations = new Map<string, { started: number; cancelled: boolean; total: number }>();
+let docuPicks = 0;
 type PreviewDocuProject = { dir: string; created: number; spec: Record<string, unknown>; contexts: Array<Record<string, unknown>>; script: Record<string, unknown> | null };
 const PREVIEW_DOCU_DIR = "D:\\Videos\\DubFlow Output\\Phim tai lieu - Three Gorges\\run-00000000d049";
 const previewDocuProject: PreviewDocuProject = {
@@ -643,7 +644,12 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
     case "docu_render_cancel": { const run = docuRenders.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }
     case "docu_plan_cancel": { const run = docuPlans.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }
     case "docu_narration_cancel": { const run = docuNarration.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }
-    case "docu_pick_file": return (args.kind === "video" ? "D:\\Documentary\\local-source.mp4" : "D:\\Documentary\\local-source.srt") as T;
+    case "docu_pick_file": {
+      // Each video picked is another file, so a project can be made from picked files alone (2 sources at least).
+      if (args.kind === "video") docuPicks++;
+      const name = docuPicks > 1 ? `local-source-${docuPicks}` : "local-source";
+      return (args.kind === "video" ? `D:\\Documentary\\${name}.mp4` : `D:\\Documentary\\${name}.srt`) as T;
+    }
     // No agent installs a layered draft in the preview.
     case "edit_draft_mark": return { mark: null } as T;
     case "edit_project_load": {
