@@ -47,18 +47,30 @@ _CLICHES = re.compile(r"\b(delv(?:e|es|ed|ing)|testament|marvel(?:s|ed|ous)?|tap
 _SIGNPOST = re.compile(r"(^|[.!?]\s+)(?:the |final |my )?(?:verdict|bottom line)\s*[:\u2014\u2013-]\s*", re.IGNORECASE)
 
 
-def cliches(text: str) -> list[str]:
+# The same for a German film (#1183): stock phrasing, and "Fazit:" / "Unterm Strich:" announcing the end. The DACH
+# channel's tone rules ban one-sided verdicts on whole countries as well.
+_CLICHES_DE = re.compile(r"(?<![\wäöüß])(zusammenfassend|abschließend|alles in allem|unterm strich|am ende des tages"
+                         r"|lassen sie uns eintauchen|tauchen wir ein|schnallen sie sich an|game-?changer|wahres wunderwerk"
+                         r"|meisterwerk der ingenieurskunst|ein zeugnis|ist unaufhaltsam|der westen hat verloren"
+                         r"|kann es nicht mehr)(?![\wäöüß])", re.IGNORECASE)
+_SIGNPOST_DE = re.compile(r"(^|[.!?]\s+)(?:das |mein |unser )?(?:fazit|urteil|unterm strich)\s*[:—–-]\s*",
+                          re.IGNORECASE)
+
+
+def cliches(text: str, language: str = "en") -> list[str]:
     """The banned stock phrases in a narration, lower-cased, each once, in order."""
-    return list(dict.fromkeys(match.group(1).casefold() for match in _CLICHES.finditer(text)))
+    pattern = _CLICHES_DE if language == "de" else _CLICHES
+    return list(dict.fromkeys(match.group(1).casefold() for match in pattern.finditer(text)))
 
 
-def strip_signposts(text: str) -> str:
+def strip_signposts(text: str, language: str = "en") -> str:
     """The narration without an ending label opening any of its sentences; the next word starts with a capital."""
-    return _SIGNPOST.sub(lambda match: match.group(1), text).strip() if _SIGNPOST.search(text) else text
+    pattern = _SIGNPOST_DE if language == "de" else _SIGNPOST
+    return pattern.sub(lambda match: match.group(1), text).strip() if pattern.search(text) else text
 
 
 def _capitalise(text: str) -> str:
-    return re.sub(r"(^|[.!?]\s+)([a-z])", lambda match: match.group(1) + match.group(2).upper(), text)
+    return re.sub(r"(^|[.!?]\s+)([a-zäöü])", lambda match: match.group(1) + match.group(2).upper(), text)
 
 
 def _text(value: Any, limit: int) -> str:
@@ -144,6 +156,9 @@ def check(draft: Any, spec: Spec, contexts: dict[str, dict[str, Any]]) -> dict[s
         raise DocuError("Kịch bản không đúng định dạng")
     durations = {source_id: float(context.get("duration") or 0) for source_id, context in contexts.items()}
     quantities = source_quantities(contexts)
+    # A German film (#1183) is checked in German: its numbers, its letters, its stock phrases, and US units noted.
+    language = spec.language
+    german = language == "de"
     notes: list[str] = []
     grouped: dict[str, list[Any]] = {chapter: [] for chapter in CHAPTERS}
     moods: dict[str, str] = {}
@@ -171,7 +186,7 @@ def check(draft: Any, spec: Spec, contexts: dict[str, dict[str, Any]]) -> dict[s
                 continue
             narration = _text(raw.get("narration_text"), MAX_NARRATION + 1)
             if kind == "CRITICAL_EVALUATION":
-                stripped = strip_signposts(narration)
+                stripped = strip_signposts(narration, language)
                 if stripped != narration:
                     signposts += 1
                     narration = _capitalise(stripped)
@@ -197,17 +212,25 @@ def check(draft: Any, spec: Spec, contexts: dict[str, dict[str, Any]]) -> dict[s
                             if type(value) is str and _text(value, 60)][:MAX_ACKNOWLEDGED] \
                 if type(raw.get("acknowledged_numbers")) is list else []
             spoken = " ".join([narration] + ([graphic["title"], graphic["value"], graphic["subtext"]] if graphic else []))
-            flagged = units.unverified(spoken, quantities, acknowledged)
+            flagged = units.unverified(spoken, quantities, acknowledged, language)
             for number in flagged:
                 scene_notes.append(f"Số liệu “{number}” không thấy trong nguồn hay bảng quy đổi; hãy kiểm tra")
-            if not is_english(narration):
+            if german:
+                if not fits_language(narration, GERMAN) or looks_english(narration):
+                    scene_notes.append("Lời đọc không phải tiếng Đức; hãy viết lại cảnh này bằng tiếng Đức")
+            elif not is_english(narration):
                 scene_notes.append("Lời đọc không phải tiếng Anh; hãy viết lại cảnh này bằng tiếng Anh")
-            stock = cliches(narration)
+            stock = cliches(narration, language)
             if stock:
                 scene_notes.append("Lời đọc có từ sáo rỗng (" + ", ".join(stock) + "); hãy viết lại tự nhiên hơn")
-            metric = units.metric_units(narration)
-            if metric:
-                scene_notes.append("Còn đơn vị hệ mét (" + ", ".join(metric) + "); khán giả Mỹ quen feet, miles, pounds")
+            if german:
+                us = units.us_units(narration)
+                if us:
+                    scene_notes.append("Còn đơn vị Mỹ (" + ", ".join(us) + "); khán giả Đức dùng mét, km, kg, tấn và °C")
+            else:
+                metric = units.metric_units(narration)
+                if metric:
+                    scene_notes.append("Còn đơn vị hệ mét (" + ", ".join(metric) + "); khán giả Mỹ quen feet, miles, pounds")
             tags = [_text(tag, 60) for tag in raw.get("visual_search_tags", []) if type(tag) is str and _text(tag, 60)] \
                 if type(raw.get("visual_search_tags")) is list else []
             scenes.append({"scene_id": f"sc_{total:03d}", "narration_text": narration, "matched_source_refs": refs,
@@ -240,6 +263,7 @@ class NarrationLanguage:
 
 
 ENGLISH = NarrationLanguage("en", "tiếng Anh")
+GERMAN = NarrationLanguage("de", "tiếng Đức")
 ANY_LATIN = NarrationLanguage("", "tiếng Anh hoặc một tiếng viết bằng chữ Latinh (Đức, Pháp…)")
 # The Latin-script languages a voice's language_code may name: (ISO 639-1 code as ElevenLabs takes it, English name as
 # MiniMax takes it, Vietnamese name). The page has the same list (apps/desktop/src/features/docu/language.ts).
@@ -269,6 +293,11 @@ def latin_language(language_code: Any) -> NarrationLanguage | None:
     return None
 
 
+def film_language(language: str) -> NarrationLanguage:
+    """The narration language a film's own language asks for (#1183): German for a ``de`` project, else English."""
+    return GERMAN if language == "de" else ENGLISH
+
+
 def narration_language(language_code: Any = "en", model_id: Any = "") -> NarrationLanguage:
     """The language a voice narrates in: its language_code when that names a Latin-script language other than English,
     else the text's own for a model that takes no language code (ElevenLabs Multilingual), else English (Kokoro, and a
@@ -293,6 +322,23 @@ def fits_language(text: str, language: NarrationLanguage = ENGLISH) -> bool:
         return True
     own = sum(1 for char in letters if (char.isascii() if language.code == ENGLISH.code else _latin(char)))
     return own / len(letters) >= 0.95
+
+
+# Function words only one of the two languages has ("was", "in", "an", "so" are both, so they count for neither).
+_ENGLISH_WORDS = frozenset("the and of is are were with that this which from into their they have has had been would "
+                           "could not but for at by on it to its".split())
+_GERMAN_WORDS = frozenset("der die das und ist sind war waren mit ein eine einen einem einer nicht sich zu von den dem des "
+                          "auf im für als auch wie bei nach wird wurde noch nur über".split())
+
+
+def looks_english(text: str) -> bool:
+    """English written where German was asked for (#1183): both are plain Latin letters, so fits_language cannot tell
+    them apart; English function words outnumbering German ones can. A German line naming "One World Trade Center"
+    or "The Line" stays German."""
+    words = re.findall(r"[a-zäöüß]+", text.casefold())
+    english = sum(1 for word in words if word in _ENGLISH_WORDS)
+    german = sum(1 for word in words if word in _GERMAN_WORDS)
+    return english >= 3 and english > 2 * german
 
 
 def is_english(text: str) -> bool:

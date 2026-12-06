@@ -18,6 +18,10 @@ FRAMING_PRESETS = ("none", "letterbox_235", "overscan_108", "clean")
 # film cut from text-free windows needs more footage than one that covers captions.
 MIN_SOURCES, MAX_SOURCES, MAX_POOL = 2, 15, 40
 MIN_MINUTES, MAX_MINUTES = 3, 20
+# The film's language (#1183, ADR-0069): what the script, the checks, the narration and the captions are written in.
+# A spec without "language" is English, so every earlier project reads as before.
+LANGUAGES = ("en", "de")
+LANGUAGE_NAMES = {"en": "tiếng Anh", "de": "tiếng Đức"}
 TRANSCRIPT_SUFFIXES = frozenset({".json", ".srt"})
 _SOURCE_ID = re.compile(r"src_\d{2}")
 
@@ -46,6 +50,7 @@ class Spec:
     cinematic_framing_preset: str
     burn_end_credits: bool
     sources: tuple[Source, ...]
+    language: str = "en"
 
 
 def clean_text(value: Any, label: str, limit: int, *, required: bool = False, lines: bool = True) -> str:
@@ -72,9 +77,12 @@ def load_spec(path: Path) -> Spec:
     except (OSError, ValueError) as error:
         raise DocuError("Không đọc được yêu cầu phim tài liệu") from error
     fields = {"schema_version", "title", "topic", "target_minutes", "cinematic_framing_preset", "burn_end_credits", "sources"}
-    if type(value) is not dict or set(value) != fields or value["schema_version"] != SCHEMA_VERSION \
+    if type(value) is not dict or set(value) - {"language"} != fields or value["schema_version"] != SCHEMA_VERSION \
             or type(value["schema_version"]) is not int:
         raise DocuError("Yêu cầu phim tài liệu không đúng phiên bản hoặc trường dữ liệu")
+    language = value.get("language", "en")
+    if language not in LANGUAGES:
+        raise DocuError("Ngôn ngữ phim phải là en (tiếng Anh) hoặc de (tiếng Đức)")
     minutes = value["target_minutes"]
     if type(minutes) is not int or not MIN_MINUTES <= minutes <= MAX_MINUTES:
         raise DocuError(f"Độ dài mục tiêu phải từ {MIN_MINUTES} đến {MAX_MINUTES} phút")
@@ -102,7 +110,7 @@ def load_spec(path: Path) -> Spec:
                              _path(item["video"], f"Video của nguồn {index}"), transcript, url, credit))
     return Spec(clean_text(value["title"], "Tên phim", 120, required=True, lines=False),
                 clean_text(value["topic"], "Chủ đề", 600), minutes, value["cinematic_framing_preset"],
-                value["burn_end_credits"], tuple(parsed))
+                value["burn_end_credits"], tuple(parsed), language)
 
 
 def work_dir(run_dir: Path) -> Path:
@@ -119,6 +127,30 @@ def context_path(run_dir: Path, source_id: str) -> Path:
 
 def script_path(run_dir: Path) -> Path:
     return run_dir / "documentary_script.json"
+
+
+def captions_name(language: str) -> str:
+    """The film's caption file: ``captions_en.srt``, ``captions_de.srt``."""
+    return f"captions_{language if language in LANGUAGES else 'en'}.srt"
+
+
+def set_language(run_dir: Path, language: Any) -> dict[str, Any]:
+    """Switch a project's film language (#1183), e.g. for a German version made from an English project. English drops
+    the key, so the spec stays readable by earlier versions. The script and narration are not touched: the next
+    save_script checks and narrate speaks in the new language."""
+    if language not in LANGUAGES:
+        raise DocuError("language phải là en (tiếng Anh) hoặc de (tiếng Đức)")
+    path = spec_path(run_dir)
+    load_spec(path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    before = raw.get("language", "en")
+    if language == "en":
+        raw.pop("language", None)
+    else:
+        raw["language"] = language
+    write_json(path, raw)
+    load_spec(path)
+    return {"language": language, "before": before, "captions": captions_name(language)}
 
 
 def write_json(path: Path, value: Any) -> None:

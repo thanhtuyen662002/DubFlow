@@ -4,6 +4,10 @@ Code computes every conversion and comparison; the AI only phrases them. The
 same tables check the finished narration: a number is accepted when it matches
 a source quantity, a benchmark ratio of one, or a benchmark constant named in
 the same sentence (ADR-0049).
+
+A German film (language ``de``, #1183, ADR-0069) has its own half: German numbers, units and scale words in the
+narration (``extract_de``), metric and euro wording for the brief (``metric_de``) and DACH landmarks
+(``BENCHMARKS_DE``). Money stays in US dollars inside; euros are converted at ``EUR_PER_CNY``.
 """
 from __future__ import annotations
 
@@ -15,6 +19,11 @@ from typing import Iterable, Sequence
 # Approximate; the narration check allows ±10 % for amounts converted from yuan.
 USD_PER_CNY = 0.14
 USD_PER_CNY_DATE = "2026-11"
+# About 8.2 yuan to the euro (the Mega Project DE profile, 2026-12); euros in a German narration are converted to
+# dollars with the same two rates, so a euro figure checks against a yuan or dollar source within ±10 %.
+EUR_PER_CNY = 1 / 8.2
+EUR_PER_CNY_DATE = "2026-12"
+EUR_PER_USD = EUR_PER_CNY / USD_PER_CNY
 
 SOURCE_TOLERANCE = 0.06
 MONEY_TOLERANCE = 0.10
@@ -46,8 +55,9 @@ class Benchmark:
     key: str
     name: str
     aliases: tuple[str, ...]
-    # dimension -> (SI value, phrase used in comparisons)
-    values: dict[str, tuple[float, str]]
+    # dimension -> (SI value, phrase used in comparisons); a German benchmark's phrase is followed by its genitive
+    # and, for a countable thing, its plural ("Fußballfelder").
+    values: dict[str, tuple]
 
 
 BENCHMARKS: tuple[Benchmark, ...] = (
@@ -99,7 +109,52 @@ BENCHMARKS: tuple[Benchmark, ...] = (
         "mass": (6_000.0, "an African elephant"),
     }),
 )
-_BENCHMARK = {benchmark.key: benchmark for benchmark in BENCHMARKS}
+# DACH landmarks for a German film: (SI value, nominative, genitive, plural or None). Heights and areas from the
+# landmarks' own published figures; a football pitch is the DFB's 105 × 68 m.
+BENCHMARKS_DE: tuple[Benchmark, ...] = (
+    Benchmark("koelner_dom", "der Kölner Dom", ("Kölner Domes", "Kölner Doms", "Kölner Dome", "Kölner Dom"), {
+        "length": (157.0, "die Höhe des Kölner Doms", "der Höhe des Kölner Doms", None),
+    }),
+    Benchmark("fernsehturm", "der Berliner Fernsehturm", (
+        "Berliner Fernsehturms", "Berliner Fernsehturm", "Fernsehtürme", "Fernsehturms", "Fernsehturm"), {
+        "length": (368.0, "die Höhe des Berliner Fernsehturms", "der Höhe des Berliner Fernsehturms", None),
+    }),
+    Benchmark("zugspitze", "die Zugspitze", ("Zugspitze",), {
+        "length": (2_962.0, "die Höhe der Zugspitze", "der Höhe der Zugspitze", None),
+    }),
+    Benchmark("fussballfeld", "ein Fußballfeld", (
+        "Fußballfeldern", "Fußballfeldes", "Fußballfelder", "Fußballfelds", "Fußballfeld", "Fussballfeldern",
+        "Fussballfelder", "Fussballfeld", "Fußballplätzen", "Fußballplätze", "Fußballplatz"), {
+        "area": (7_140.0, "ein Fußballfeld", "eines Fußballfelds", "Fußballfelder"),
+        "length": (105.0, "die Länge eines Fußballfelds", "der Länge eines Fußballfelds", None),
+    }),
+    Benchmark("saarland", "das Saarland", ("Saarlandes", "Saarlands", "Saarland"), {
+        "area": (2_570_000_000.0, "die Fläche des Saarlands", "der Fläche des Saarlands", None),
+    }),
+    Benchmark("bodensee", "der Bodensee", ("Bodensees", "Bodensee"), {
+        "area": (536_000_000.0, "die Fläche des Bodensees", "der Fläche des Bodensees", None),
+    }),
+    Benchmark("gotthard", "der Gotthard-Basistunnel", ("Gotthard-Basistunnels", "Gotthard-Basistunnel"), {
+        "length": (57_104.0, "die Länge des Gotthard-Basistunnels", "der Länge des Gotthard-Basistunnels", None),
+    }),
+    Benchmark("olympiabecken", "ein olympisches Schwimmbecken", (
+        "olympischen Schwimmbecken", "olympische Schwimmbecken", "olympisches Schwimmbecken", "Olympia-Schwimmbecken",
+        "Olympiabecken"), {
+        "volume": (2_500.0, "ein olympisches Schwimmbecken", "eines olympischen Schwimmbeckens", "olympische Schwimmbecken"),
+    }),
+    Benchmark("eiffelturm", "der Eiffelturm", ("Eiffeltürmen", "Eiffeltürme", "Eiffelturms", "Eiffelturm"), {
+        "length": (330.0, "die Höhe des Eiffelturms", "der Höhe des Eiffelturms", None),
+        "mass": (10_100_000.0, "das Gewicht des Eiffelturms", "des Gewichts des Eiffelturms", "Eiffeltürme"),
+    }),
+    Benchmark("blauwal", "ein Blauwal", ("Blauwalen", "Blauwale", "Blauwals", "Blauwal"), {
+        "mass": (150_000.0, "ein Blauwal", "eines Blauwals", "Blauwale"),
+        "length": (30.0, "die Länge eines Blauwals", "der Länge eines Blauwals", None),
+    }),
+    Benchmark("elefant", "ein Afrikanischer Elefant", ("Afrikanische Elefanten", "Afrikanischer Elefant", "Elefanten", "Elefant"), {
+        "mass": (6_000.0, "ein Afrikanischer Elefant", "eines Afrikanischen Elefanten", "Afrikanische Elefanten"),
+    }),
+)
+_BENCHMARK = {benchmark.key: benchmark for benchmark in BENCHMARKS + BENCHMARKS_DE}
 
 # (dimension, factor to SI); "temperature_f" converts with an offset.
 _ZH_UNITS: dict[str, tuple[str, float]] = {
@@ -233,11 +288,12 @@ def _scale_of(chars: str) -> float:
     return scale
 
 
-def _mask_benchmarks(text: str) -> str:
+def _mask_benchmarks(text: str, benchmarks: Sequence[Benchmark] = BENCHMARKS) -> str:
     """Benchmark names become placeholders so "Boeing 747" is not a number."""
-    for benchmark in BENCHMARKS:
+    for benchmark in benchmarks:
         for alias in sorted(benchmark.aliases, key=len, reverse=True):
-            text = re.sub(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", f"⟦B:{benchmark.key}⟧", text, flags=re.IGNORECASE)
+            # Not inside a placeholder already made: "⟦B:manhattan⟧" holds the alias "Manhattan".
+            text = re.sub(r"(?<![\w:])" + re.escape(alias) + r"(?!\w)", f"⟦B:{benchmark.key}⟧", text, flags=re.IGNORECASE)
     return text
 
 
@@ -465,7 +521,11 @@ def comparisons(quantity: Quantity, limit: int = 2) -> list[str]:
     return [phrase for _, phrase in sorted(found)[:limit]]
 
 
-def describe(quantity: Quantity) -> dict[str, object]:
+def describe(quantity: Quantity, language: str = "en") -> dict[str, object]:
+    """The brief's fact for one source quantity: US units for an English film, metric and euros for a German one."""
+    if language == "de":
+        return {"text": quantity.text, "dimension": quantity.dimension, "si": round(quantity.value, 6),
+                "metric": metric_de(quantity), "comparisons": comparisons_de(quantity)}
     return {"text": quantity.text, "dimension": quantity.dimension, "si": round(quantity.value, 6),
             "imperial": imperial(quantity), "comparisons": comparisons(quantity)}
 
@@ -507,14 +567,16 @@ def _matches(quantity: Quantity, sources: Sequence[Quantity], sentence_benchmark
     return False
 
 
-def unverified(text: str, sources: Sequence[Quantity], acknowledged: Iterable[str] = ()) -> list[str]:
-    """Numbers in narration that no source quantity, benchmark ratio or benchmark constant explains."""
+def unverified(text: str, sources: Sequence[Quantity], acknowledged: Iterable[str] = (), language: str = "en") -> list[str]:
+    """Numbers in narration that no source quantity, benchmark ratio or benchmark constant explains; ``language`` is
+    the film's, so a German narration is read with German numbers, units and landmarks."""
+    german = language == "de"
     skipped = {value.casefold().strip() for value in acknowledged}
     flagged: list[str] = []
-    for sentence in filter(None, _SENTENCE.split(text)):
-        masked = _mask_benchmarks(sentence)
+    for sentence in filter(None, (_SENTENCE_DE if german else _SENTENCE).split(text)):
+        masked = _mask_benchmarks(sentence, BENCHMARKS_DE if german else BENCHMARKS)
         benchmarks = _PLACEHOLDER.findall(masked)
-        for quantity in extract(sentence):
+        for quantity in (extract_de(sentence) if german else extract(sentence)):
             label = _PLACEHOLDER.sub(lambda m: _BENCHMARK[m.group(1)].name, quantity.text).strip()
             if quantity.dimension == "count" and not quantity.benchmark and quantity.value <= 10 and quantity.value == int(quantity.value):
                 continue
@@ -537,3 +599,207 @@ def metric_units(text: str) -> list[str]:
                     labels.append(label)
                 break
     return labels
+
+
+# ---- German films (#1183) ----------------------------------------------------------------------------------------
+
+# (unit, dimension, factor to SI); matched case-sensitively, longest first, so "km²" wins over "km" and "m".
+_DE_UNITS: tuple[tuple[str, str, float], ...] = tuple(sorted((
+    ("Quadratkilometern", "area", 1e6), ("Quadratkilometer", "area", 1e6), ("km²", "area", 1e6),
+    ("Quadratmetern", "area", 1.0), ("Quadratmeter", "area", 1.0), ("m²", "area", 1.0), ("Hektar", "area", 1e4),
+    ("ha", "area", 1e4), ("Kubikmetern", "volume", 1.0), ("Kubikmeter", "volume", 1.0), ("m³", "volume", 1.0),
+    ("Litern", "volume", 0.001), ("Liter", "volume", 0.001),
+    ("Kilometern", "length", 1000.0), ("Kilometer", "length", 1000.0), ("km", "length", 1000.0),
+    ("Zentimetern", "length", 0.01), ("Zentimeter", "length", 0.01), ("cm", "length", 0.01),
+    ("Millimetern", "length", 0.001), ("Millimeter", "length", 0.001), ("mm", "length", 0.001),
+    ("Metern", "length", 1.0), ("Meter", "length", 1.0), ("m", "length", 1.0),
+    ("Tonnen", "mass", 1000.0), ("Tonne", "mass", 1000.0), ("t", "mass", 1000.0), ("Kilogramm", "mass", 1.0),
+    ("kg", "mass", 1.0),
+    ("Gigawatt", "power", 1e9), ("GW", "power", 1e9), ("Megawatt", "power", 1e6), ("MW", "power", 1e6),
+    ("Kilowatt", "power", 1e3), ("kW", "power", 1e3), ("Watt", "power", 1.0), ("PS", "power", 735.49875),
+    ("Terawattstunden", "energy", 1e12), ("TWh", "energy", 1e12), ("Gigawattstunden", "energy", 1e9),
+    ("GWh", "energy", 1e9), ("Megawattstunden", "energy", 1e6), ("MWh", "energy", 1e6),
+    ("Kilowattstunden", "energy", 1e3), ("kWh", "energy", 1e3),
+    ("Kilometer pro Stunde", "speed", 1 / 3.6), ("Stundenkilometern", "speed", 1 / 3.6),
+    ("Stundenkilometer", "speed", 1 / 3.6), ("km/h", "speed", 1 / 3.6), ("Knoten", "speed", 0.514444),
+    ("Grad Celsius", "temperature", 1.0), ("°C", "temperature", 1.0), ("Grad Fahrenheit", "temperature_f", 1.0),
+    ("°F", "temperature_f", 1.0), ("Grad", "temperature", 1.0),
+    ("Prozentpunkte", "percent", 1.0), ("Prozent", "percent", 1.0), ("%", "percent", 1.0),
+    ("Euro", "money_eur", 1.0), ("EUR", "money_eur", 1.0), ("€", "money_eur", 1.0),
+    ("US-Dollar", "money", 1.0), ("Dollar", "money", 1.0), ("USD", "money", 1.0),
+    ("Yuan", "money_cny", 1.0), ("Renminbi", "money_cny", 1.0), ("RMB", "money_cny", 1.0), ("CNY", "money_cny", 1.0),
+    # US units a German audience does not use: read so the number can be checked, and noted (us_units).
+    ("Fuß", "length", 0.3048), ("Meilen", "length", 1_609.344), ("Meile", "length", 1_609.344),
+    ("Kubikfuß", "volume", 0.028316846592), ("Quadratfuß", "area", 0.09290304), ("Quadratmeilen", "area", 2_589_988.110336),
+    ("Yards", "length", 0.9144), ("Pfund", "mass", 0.45359237), ("Gallonen", "volume", 0.003785411784),
+    ("Acres", "area", 4_046.8564224),
+), key=lambda unit: len(unit[0]), reverse=True))
+_US_UNITS_DE = ("Kubikfuß", "Quadratfuß", "Quadratmeilen", "Fuß", "Meilen", "Meile", "Yards", "Pfund", "Gallonen", "Acres",
+                "Grad Fahrenheit", "°F")
+_DE_SCALE = {"tausend": 1e3, "tsd.": 1e3, "million": 1e6, "millionen": 1e6, "mio.": 1e6, "milliarde": 1e9,
+             "milliarden": 1e9, "mrd.": 1e9, "billion": 1e12, "billionen": 1e12, "bio.": 1e12}
+_DE_NUMBER = re.compile(r"(?P<dollar>\$\s?)?(?<![\w.,])(?P<num>\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+,\d+|\d+)(?![\d])")
+_DE_SCALE_WORD = re.compile(r"\s*(Tausend|Tsd\.|Millionen|Million|Mio\.|Milliarden|Milliarde|Mrd\.|Billionen|Billion|Bio\.)"
+                            r"(?![\wäöüß])", re.IGNORECASE)
+_DE_LETTERS = "A-Za-zÄÖÜäöüß"
+# A sentence ends at . ! ? before a capital or a digit, not after a German abbreviation or an ordinal ("am 3. Mai").
+_SENTENCE_DE = re.compile(r"(?<=[.!?])(?<!\b[zZdDuUvVsS]\.)(?<!\bca\.)(?<!\bNr\.)(?<!Mio\.)(?<!Mrd\.)(?<!Bio\.)(?<!Tsd\.)"
+                          r"(?<!bzw\.)(?<!\b\d\.)(?<!\b\d\d\.)\s+(?=[\"„‚(]?[A-ZÄÖÜ0-9])")
+
+
+def _german_unit(rest: str) -> tuple[str, str, float, int] | None:
+    stripped = rest.lstrip(" ")
+    offset = len(rest) - len(stripped)
+    for name, dimension, factor in _DE_UNITS:
+        if stripped.startswith(name):
+            after = stripped[len(name):len(name) + 1]
+            if after and (after.isalpha() or after in "²³/"):
+                continue
+            return name, dimension, factor, offset + len(name)
+    return None
+
+
+def _make_de(text: str, value: float, dimension: str, start: int, end: int) -> Quantity:
+    if dimension == "money_eur":
+        return Quantity(text, value / EUR_PER_USD, "money", start, end, None, True)
+    return _make(text, value, dimension, start, end)
+
+
+def extract_de(text: str) -> list[Quantity]:
+    """Every number in a German narration with its unit, scale and dimension: 12.000; 7,5 km; 2,8 Milliarden Euro;
+    2,8 Mrd. €; 58 %; rund 3.200 Fußballfelder; 4,2-mal (so hoch wie der Kölner Dom). Money is converted to US dollars
+    and marked converted, so it checks within ±10 %."""
+    masked = _mask_benchmarks(text, BENCHMARKS_DE)
+    found: list[Quantity] = []
+    consumed = 0
+    for match in _DE_NUMBER.finditer(masked):
+        start, end = match.span()
+        if start < consumed:
+            continue
+        raw = match.group("num")
+        number = float(raw.replace(".", "").replace(",", "."))
+        cursor = end
+        rest = masked[cursor:]
+        # An ordinal ("am 3. Mai", "im 21. Jahrhundert") or a decade ("1990er-Jahre") is no quantity.
+        if re.match(r"\.\s+[A-ZÄÖÜ]", rest) and len(raw) <= 2 and not re.match(r"\.\s+⟦", rest):
+            consumed = cursor + 1
+            continue
+        if rest.startswith("er"):
+            consumed = cursor + 2
+            continue
+        scale = _DE_SCALE_WORD.match(rest)
+        if scale:
+            number *= _DE_SCALE[scale.group(1).casefold()]
+            cursor += scale.end()
+            rest = masked[cursor:]
+        if match.group("dollar"):
+            found.append(Quantity(masked[start:cursor].strip(), number, "money", start, cursor))
+            consumed = cursor
+            continue
+        # A minus sign or "minus" before it: "-10 °C", "minus 40 Grad".
+        if re.search(r"(?:^|[\s(])(?:[-−]|minus\s+)$", masked[:start], re.IGNORECASE):
+            number = -number
+        times = re.match(r"\s*-?\s*mal\b", rest, re.IGNORECASE)
+        if times:
+            found.append(Quantity(masked[start:cursor + times.end()].strip(), number, "ratio", start, cursor + times.end()))
+            consumed = cursor + times.end()
+            continue
+        benchmark = re.match(r"\s*(?:(?:der|des|dem|den|die|das|eines|einem)\s+)?⟦B:([a-z_0-9]+)⟧", rest)
+        if benchmark:
+            named = _BENCHMARK[benchmark.group(1)]
+            plural = next((entry[3] for entry in named.values.values() if len(entry) > 3 and entry[3]), None)
+            label = f"{masked[start:cursor].strip()} {plural or named.aliases[0]}"
+            found.append(Quantity(label, number, "count", start, cursor + benchmark.end(), benchmark.group(1)))
+            consumed = cursor + benchmark.end()
+            continue
+        unit = _german_unit(rest)
+        if unit:
+            name, dimension, factor, length = unit
+            # Money after a scale word: "2,8 Mrd. Euro"; a temperature in plain "Grad" only with a sign or small value.
+            found.append(_make_de(masked[start:cursor + length].strip(), number * factor, dimension, start, cursor + length))
+            consumed = cursor + length
+            continue
+        if not scale and "." not in raw and "," not in raw and re.fullmatch(r"(1[89]|20)\d\d", raw):
+            found.append(Quantity(raw, number, "year", start, cursor))
+        else:
+            found.append(Quantity(masked[start:cursor].strip(), number, "count", start, cursor))
+        consumed = cursor
+    return found
+
+
+def metric_de(quantity: Quantity) -> str | None:
+    """The German way to say a source quantity: "10.000 Tonnen", "2,8 Milliarden Euro", "350 km/h"."""
+    from . import german
+
+    value, dimension = quantity.value, quantity.dimension
+    if dimension == "length":
+        if value < 0.01:
+            return f"{german.figure(value * 1000)} Millimeter"
+        if value < 1:
+            return f"{german.figure(value * 100)} Zentimeter"
+        return f"{german.big(value)} Meter" if value < 10_000 else f"{german.big(value / 1000)} Kilometer"
+    if dimension == "area":
+        if value < 10_000:
+            return f"{german.big(value)} Quadratmeter"
+        if value < 1e6:
+            return f"{german.big(value / 1e4)} Hektar"
+        return f"{german.big(value / 1e6)} Quadratkilometer"
+    if dimension == "volume":
+        return f"{german.big(value)} Kubikmeter"
+    if dimension == "mass":
+        return f"{german.big(value)} Kilogramm" if value < 1000 else f"{german.big(value / 1000)} Tonnen"
+    if dimension == "power":
+        for scale, unit in ((1e9, "Gigawatt"), (1e6, "Megawatt"), (1e3, "Kilowatt")):
+            if value >= scale:
+                return f"{german.big(value / scale)} {unit}"
+        return f"{german.figure(value)} Watt"
+    if dimension == "energy":
+        for scale, unit in ((1e12, "Terawattstunden"), (1e9, "Gigawattstunden"), (1e6, "Megawattstunden")):
+            if value >= scale:
+                return f"{german.big(value / scale)} {unit}"
+        return f"{german.big(value / 1e3)} Kilowattstunden"
+    if dimension == "speed":
+        return f"{german.figure(value * 3.6)} km/h"
+    if dimension == "temperature":
+        return f"{german.figure(value)} °C"
+    if dimension == "money":
+        euros = f"{german.big(value * EUR_PER_USD)} Euro"
+        return euros + (f" (1 € ≈ 8,2 Yuan, Stand {EUR_PER_CNY_DATE})" if quantity.from_cny else "")
+    if dimension == "percent":
+        return f"{german.figure(value)} %"
+    return None
+
+
+def comparisons_de(quantity: Quantity, limit: int = 2) -> list[str]:
+    """DACH landmark comparisons of one quantity in German, the most graspable ratios first."""
+    from . import german
+
+    found: list[tuple[float, str]] = []
+    if quantity.rate:
+        return []
+    for benchmark in BENCHMARKS_DE:
+        entry = benchmark.values.get(quantity.dimension)
+        if not entry or quantity.value <= 0:
+            continue
+        ratio = quantity.value / entry[0]
+        if not 0.2 <= ratio <= 100_000:
+            continue
+        si, nominative, genitive, plural = entry
+        times = _times(ratio).replace(",", "\u0000").replace(".", ",").replace("\u0000", ".")
+        if ratio >= 1.5:
+            phrase = f"etwa {times} {plural}" if plural else f"etwa {times}-mal {nominative}"
+        elif ratio >= 0.95:
+            phrase = f"etwa {nominative}"
+        else:
+            phrase = f"etwa {german.figure(round(ratio * 100))} % {genitive}"
+        found.append((abs(math.log10(max(ratio, 1e-9)) - 0.6), phrase))
+    return [phrase for _, phrase in sorted(found)[:limit]]
+
+
+def us_units(text: str) -> list[str]:
+    """US units left in a German narration (Fuß, Meilen, Pfund, °F): a DACH audience uses metres, kilos and °C."""
+    found: list[str] = []
+    for name in _US_UNITS_DE:
+        if re.search(rf"(?<![{_DE_LETTERS}]){re.escape(name)}(?![{_DE_LETTERS}])", text) and name not in found:
+            found.append(name)
+    return found

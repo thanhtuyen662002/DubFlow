@@ -66,6 +66,7 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "create_project": lambda: f"Tạo dự án “{arg('title', 100)}” ({len(args.get('sources') or [])} nguồn)",
         "get_script_brief": lambda: "Đọc lời gốc và số liệu của các nguồn",
         "save_script": lambda: "Lưu kịch bản",
+        "set_film_language": lambda: "Đổi ngôn ngữ phim sang " + ("tiếng Đức" if args.get("language") == "de" else "tiếng Anh"),
         "list_voices": lambda: "Xem danh sách giọng đọc",
         "narrate": lambda: f"Tạo lời đọc (giọng {arg('voice', 30)})",
         "plan_visuals": lambda: "Lập kế hoạch hình ảnh",

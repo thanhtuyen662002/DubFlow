@@ -15,7 +15,7 @@ from typing import Any, Callable, TextIO
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, default_path
 from engine.dubflow.docu import capcut_draft, clean_tools, edit_layers, intake, mcp_tools, overlays, roughcut, visual
-from engine.dubflow.docu.project import DocuError, load_spec, spec_path
+from engine.dubflow.docu.project import DocuError, load_spec, set_language, spec_path
 
 PROTOCOL = "2025-06-18"
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -45,6 +45,8 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "create_project (speech is recognised when a source has no .srt; music-only B-roll is fine) -> get_script_brief -> "
                 "write the script yourself and "
                 "save_script -> narrate -> plan_visuals -> render_rough_cut. An existing one: list_projects, then inspect_timeline_state. "
+                "A German film (create_project language de, or set_film_language) gets a German brief and number checks and is "
+                "narrated with a cloud voice. "
                 "Clean picture (no burned-in text, no blur covers): framing clean crops every slice to its own text-free window "
                 "(zoom up to 1.3x, 1.5x on 4K); find_clean_windows shows a source's windows, check_clean_window reads what a crop "
                 "shows at source resolution, verify_clean_plan reads every slice and re-plans around text, add_sources grows the "
@@ -133,19 +135,31 @@ TOOLS = [
            "burn_end_credits": {"type": "boolean", "description": "Burn an end-credits card into the film; default false, like "
                                 "the page (sources are credited in the description either way)"},
            "source_language": {"type": "string", "enum": ["zh", "en"]},
+           "language": {"type": "string", "enum": ["en", "de"],
+                        "description": "The film's language (#1183): en (default) or de, a German film for a DACH audience: "
+                                       "German brief (122 words a minute, metric units, euros, DACH comparisons), number "
+                                       "checks on German text, narration with a cloud voice and captions_de.srt"},
            "sources": {"type": "array", "minItems": 2, "maxItems": 15, "items": _SOURCE},
            "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output' (absolute, existing). Default: the "
                            "active profile's output_folder (Thư mục kết quả), else the user's Videos"}},
           ["title", "target_minutes", "sources"]),
     _tool("get_script_brief", "What to write the script from: the rules, each chapter's purpose and word budget, the timed source lines "
-          "and the quantity facts with US conversions. A source with speech false has no lines; plan_visuals still uses its "
-          "pictures as B-roll.", {"project": _PROJECT}, ["project"], read_only=True),
+          "and the quantity facts with US conversions (a German film: metric, euros and DACH comparisons, German rules). A source "
+          "with speech false has no lines; plan_visuals still uses its pictures as B-roll.", {"project": _PROJECT}, ["project"],
+          read_only=True),
     _tool("save_script", "Check and save a script you wrote (format in get_script_brief). Numbers the sources do not support are "
-          "flagged, not removed; add them to a scene's acknowledged_numbers once checked.",
+          "flagged, not removed; add them to a scene's acknowledged_numbers once checked. A German film's numbers are read in "
+          "German format (1.200 Meter, 2,8 Milliarden Euro).",
           {"project": _PROJECT, "script": {"type": "object"}}, ["project", "script"]),
-    _tool("list_voices", "The English narration voices (Kokoro, on this computer).", {}, [], read_only=True),
-    _tool("narrate", "Speak the saved script into narration.wav (-16 LUFS), captions_en.srt and the timeline. The first run downloads "
-          "the voice (about 370 MB). Unchanged lines are not spoken again.",
+    _tool("set_film_language", "Switch a project's film language (#1183): de makes a German version for a DACH audience (German "
+          "brief, checks, narration with a cloud voice, captions_de.srt), en goes back to English. The script is kept: rewrite "
+          "it from get_script_brief, save_script, then narrate.",
+          {"project": _PROJECT, "language": {"type": "string", "enum": ["en", "de"]}}, ["project", "language"]),
+    _tool("list_voices", "The English narration voices (Kokoro, on this computer). A German film is narrated with a cloud voice "
+          "(narrate with voice_service, e.g. a German voice and language_code de in the profile).", {}, [], read_only=True),
+    _tool("narrate", "Speak the saved script into narration.wav (-16 LUFS), the captions (captions_en.srt, captions_de.srt for a "
+          "German film) and the timeline. The first Kokoro run downloads the voice (about 370 MB); a German film needs a cloud "
+          "voice, and its numbers are spoken as German words. Unchanged lines are not spoken again.",
           {"project": _PROJECT, "voice": {"type": "string", "description": "voice_id from list_voices, e.g. am_michael"},
            "speed": {"type": "number", "minimum": 0.8, "maximum": 1.2},
            # Issue #1147: the profile's cloud voice (documentary switch, or a service named here) is read by the open app
@@ -603,7 +617,8 @@ class Server:
                                             burn_end_credits=bool(args.get("burn_end_credits", False)), sources=args.get("sources"),
                                             app_root=install.app_root, model_root=install.model_root, ffmpeg=install.ffmpeg,
                                             ffprobe=install.ffprobe, base=self.results_base(args.get("output_root")),
-                                            language=args.get("source_language") or "zh")
+                                            language=args.get("source_language") or "zh",
+                                            film_language=args.get("language") or "en")
             run = Path(created["project"])
             intake.record_run(install.model_root.parent, run)
             self._remember(run)
@@ -621,6 +636,8 @@ class Server:
             return _text(intake.script_brief(run))
         if name == "save_script":
             return _text(intake.save_script(run, args.get("script")))
+        if name == "set_film_language":
+            return _text({**set_language(run, args.get("language")), "next": "get_script_brief, then save_script and narrate"})
         if name == "narrate":
             data_root = install.model_root.parent
             if args.get("request") is not None:  # Issue #1147: a narration the app reads with the cloud voice
