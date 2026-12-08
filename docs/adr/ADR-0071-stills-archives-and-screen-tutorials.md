@@ -85,9 +85,44 @@ once for the whole project. MCP could choose a slice's footage and crop, but not
    - **Unchanged films.** A slice without a motion is drawn exactly as before, with the same graph and the same receipt,
      so a film without stills or hand motions is not drawn again.
 
+8. **Licensed archives** (`archives.py`, #1200).
+   - **Official APIs only.** Wikimedia Commons is searched through the MediaWiki Action API (`generator=search` in the
+     File namespace, `prop=imageinfo` with the file's `extmetadata`). The Internet Archive is searched through
+     `advancedsearch.php`, and an item's files and licence come from `/metadata/<id>`. No key is used. The User-Agent
+     names DubFlow and nothing about the user. There is no scraping and no hidden endpoint.
+   - **Reusable licences only.** A result is kept only under public domain, CC0, CC BY or CC BY-SA, ported versions
+     included. A Commons licence is read from its `License` code, else its short name. An Internet Archive licence is
+     read from its `licenseurl`. NC, ND, GFDL-only and unknown licences are dropped, both from searches and from
+     downloads.
+   - **Download.** `download_archive_item` reads the item again from the archive, so the licence never comes from the
+     caller.
+     - It fetches only over https, and only from `commons.wikimedia.org`, `upload.wikimedia.org`, `archive.org` and the
+       Internet Archive's own servers under `archive.org`. Every redirect hop is checked.
+     - A busy answer (HTTP 429 or 503) is tried once more, after the wait it asks for, up to 30 s.
+     - Size caps apply: 100 MB for a picture, 4 GB for a film, 8 MB for an API answer.
+     - The first bytes must match the file's type, and the file is written as `.partial` and then replaced. A folder
+       or file that is a link (symlink or junction) is refused.
+     - The Internet Archive's best file is the one with the most pixels, an original before a derivative.
+       Thumbnails, GIFs and text files are never sources.
+   - **The attribution travels with the file.** `info.json` holds the title, author, platform, licence (name, URL,
+     kind), description, date and page. `create_project` and `add_sources` fill a source's title, description and
+     licence from it, and the licence is kept in the source's `credit`.
+   - **TASL credits.** A licensed source is credited by title, author (platform), licence and link:
+     - on the end card, by the licence's name;
+     - in `description.txt` and the upload package, with the licence's link too.
+
+     Public domain reads "Gemeinfrei" in a German film. `set_source_credit` sets or removes a licence by hand. Only
+     a CC or public-domain licence that a download recorded is credited, so a site's own terms (SkyPixel's) are kept
+     in `info.json` but never named as a licence.
+   - **Restrictions.** A Commons file with personality or trademark restrictions comes back with them, and its
+     download carries a warning.
+
 ## Consequences
 
-- An archive-photo film can be made from pictures alone. Its stills are credited like any source (`creator`, `url`).
+- An archive-photo film can be made from pictures alone. Its stills are credited like any source (`creator`, `url`),
+  and an archive file also by its licence.
+- Searching and downloading need the archives online. Tests use recorded answers, and a film never needs the
+  network once its files are downloaded.
 - The writers' numbers come from the code (`stills.MIN_SIDE`, `MAX_PIXELS`, `motion.PRESETS`, `STILL_AMOUNT`,
   `MAX_AMOUNT`, `MAX_ZOOM`), and tests compare them with the MCP's descriptions.
 - The CapCut hand-off places a still's clip, without its motion. The rough cut and the layered Chỉnh sửa draft, which

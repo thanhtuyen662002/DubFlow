@@ -21,7 +21,7 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
-from . import clean, filmqa, look, overlays, roughcut, sheets, shots, textcheck, visual
+from . import archives, clean, filmqa, look, overlays, roughcut, sheets, shots, textcheck, visual
 from .project import DocuError, captions_name, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
 RENDERS = "renders"
@@ -166,7 +166,7 @@ def _intended(run: Path) -> list[str]:
                 words += [str(graphic.get(key) or "") for key in ("title", "value", "subtext")]
     words += [str(label.get("text") or "") for label in roughcut.load_labels(run)]
     spec = load_spec(spec_path(run))
-    words += [roughcut.credit_line(item) for item in roughcut.credits(spec)] + ["Footage"]
+    words += [roughcut.credit_line(item, language=spec.language) for item in roughcut.credits(spec)] + ["Footage", "Bildmaterial"]
     return [word for word in words if word.strip()]
 
 
@@ -309,13 +309,19 @@ def _platform(link: str) -> str:
     return known.get(host) or host.split(".")[0].capitalize()
 
 
-def footage_line(source: Any) -> str:
+def footage_line(source: Any, language: str = "en") -> str:
     """One FOOTAGE line: the creator (platform) and link, or, when no creator is recorded, the source's own title,
-    platform and link. Never a placeholder name such as "Unknown"."""
+    platform and link. Never a placeholder name such as "Unknown". A licensed source (an archive picture, ADR-0071)
+    is credited title, author, licence with its link, and source: the TASL attribution its licence asks for."""
     credit = source.credit if isinstance(source.credit, dict) else {}
     creator = str(credit.get("creator") or "").strip()
     url = str(credit.get("url") or source.origin_url or "").strip()
     site = str(credit.get("platform") or "").strip() or (_platform(url) if url else "")
+    licence = archives.licence_line(credit.get("licence"), link=True, language=language)
+    if creator and licence:
+        title = " ".join(str(source.title or "").split())[:120]
+        head = f"\u201c{title}\u201d – {creator}" if title and title.casefold() != creator.casefold() else creator
+        return f"• {head} ({site or 'Web'}), {licence}" + (f": {url}" if url else "")
     if creator:
         return f"• {creator} ({site or 'Web'})" + (f": {url}" if url else "")
     title = " ".join(str(source.title or "").split())[:120]
@@ -384,7 +390,7 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     for (a, _), (b, label) in zip(lines, lines[1:]):
         if b - a < 10:
             problems.append(f"chương {label} chỉ cách chương trước {b - a:.1f} s (YouTube cần ≥ 10 s)")
-    footage = [line for line in (footage_line(by_id[source_id]) for source_id in used) if line != "• "]
+    footage = [line for line in (footage_line(by_id[source_id], spec.language) for source_id in used) if line != "• "]
     if gone:
         problems.append(f"Phim có cảnh từ {', '.join(gone)} nhưng dự án không còn nguồn đó: FOOTAGE ghi tên video đã lưu "
                         "(không có tác giả hay link). Thêm lại nguồn (add_sources) hoặc dựng lại phim rồi tạo gói lại")

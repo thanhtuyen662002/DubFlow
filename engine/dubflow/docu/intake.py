@@ -19,14 +19,14 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import context, script, stills, transcribe, units
+from . import archives, context, script, stills, transcribe, units
 from .project import (FRAMING_PRESETS, IMAGE_SUFFIXES, LANGUAGES, MAX_POOL, MAX_SOURCES, MIN_SOURCES, DocuError, load_spec,
                       script_path, spec_path, work_dir, write_json)
 from .script import CHAPTERS
 
 PREFIX = "Phim tai lieu - "
 NAME_CHARS = 40
-VIDEO_SUFFIXES = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv")
+VIDEO_SUFFIXES = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".flv", ".mpg", ".mpeg", ".ogv")
 CHAPTER_SHARES = {"HOOK": 0.07, "PROBLEM": 0.20, "ENGINEERING_SOLUTION": 0.50, "CRITICAL_EVALUATION": 0.23}
 # The page's AI prompt (features/docu/ai.ts), so a script written over MCP follows the same rules.
 PURPOSE = {
@@ -181,13 +181,24 @@ def _media(item: Any) -> Path:
 
 
 def _with_download(item: dict[str, Any]) -> dict[str, Any]:
-    """A source as given, its url, creator and platform filled from its download record when left out (ADR-0062)."""
+    """A source as given, its url, creator and platform filled from its download record when left out (ADR-0062); an
+    archive file's record also gives its title, description and licence (ADR-0071)."""
     info = downloaded_info(_media(item))
     filled = dict(item)
+    archived = info.get("provider") in archives.PLATFORMS.values()
     for key, saved in (("url", info.get("page_url") or info.get("url")), ("creator", info.get("creator")),
-                       ("platform", info.get("platform"))):
+                       ("platform", info.get("platform")), ("title", info.get("title") if archived else None),
+                       ("description", info.get("description") if archived else None)):
         if not filled.get(key) and isinstance(saved, str) and saved.strip():
             filled[key] = saved.strip()
+    if not filled.get("licence") and info.get("licence"):
+        try:
+            licence = archives.checked_licence(info["licence"])
+        except DocuError:
+            licence = None
+        # A Creative Commons or public-domain licence is credited; a site's own terms ("Standard License") are not one.
+        if licence and (licence.get("kind") or licence["name"].casefold().startswith("cc")):
+            filled["licence"] = licence
     return filled
 
 
@@ -198,8 +209,18 @@ def _credit(item: dict[str, Any]) -> dict[str, Any] | None:
     platform = item.get("platform")
     if not platform and url:
         platform = (urlsplit(url).hostname or "").removeprefix("www.").split(".")[0].capitalize()
-    return {"schema_version": 1, "creator": str(item.get("creator") or "")[:120], "platform": str(platform or "")[:40],
-            "url": str(url or "")[:500], "rights": "unknown", "note": ""}
+    credit = {"schema_version": 1, "creator": str(item.get("creator") or "")[:120], "platform": str(platform or "")[:40],
+              "url": str(url or "")[:500], "rights": "unknown", "note": ""}
+    licence = archives.checked_licence(item.get("licence"))
+    if licence:
+        # The licence goes with the credit: the film's credits and upload package name it (TASL, ADR-0071).
+        credit.update({"licence": licence, "rights": _rights(licence)})
+    return credit
+
+
+def _rights(licence: dict[str, Any]) -> str:
+    """How a credit's licence lets the film use the source: public domain, a reusable CC licence, or another one."""
+    return {"pd": "public_domain", None: "licensed"}.get(licence.get("kind"), "cc")
 
 
 def create_project(*, title: str, topic: str, target_minutes: int, framing: str, burn_end_credits: bool, sources: list[dict[str, Any]],
@@ -286,11 +307,15 @@ def _check_sources(sources: list[Any]) -> None:
         media = _media(item)
         if not media.is_absolute() or media.suffix.casefold() not in VIDEO_SUFFIXES + IMAGE_SUFFIXES or not media.is_file() \
                 or (isinstance(item, dict) and item.get("image") and item.get("video")):
-            raise DocuError(f"Nguồn {index}: cần đường dẫn đầy đủ tới một video MP4, MOV, MKV, WEBM, AVI, M4V, FLV hoặc một ảnh "
+            raise DocuError(f"Nguồn {index}: cần đường dẫn đầy đủ tới một video MP4, MOV, MKV, WEBM, AVI, M4V, FLV, MPG, OGV hoặc một ảnh "
                             "JPG, PNG, WEBP, BMP, TIFF có thật (video hoặc image, không cả hai)")
         description = item.get("description")
         if description is not None and (not isinstance(description, str) or len(description) > 2000):
             raise DocuError(f"Nguồn {index}: description tối đa 2000 ký tự")
+        try:
+            archives.checked_licence(item.get("licence"))
+        except DocuError as error:
+            raise DocuError(f"Nguồn {index}: {error.message}") from error
         subtitles = item.get("subtitles")
         if subtitles and (not Path(subtitles).is_absolute() or Path(subtitles).suffix.casefold() != ".srt" or not Path(subtitles).is_file()):
             raise DocuError(f"Nguồn {index}: phụ đề phải là file .srt có đường dẫn đầy đủ")
@@ -340,8 +365,10 @@ def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ff
     return result
 
 
-def set_source_credit(run: Path, source_id: Any, creator: Any, platform: Any = None, url: Any = None) -> dict[str, Any]:
-    """Who made a source (the uploader or channel), for the film's credits and its upload package."""
+def set_source_credit(run: Path, source_id: Any, creator: Any, platform: Any = None, url: Any = None,
+                      licence: Any = None) -> dict[str, Any]:
+    """Who made a source (the uploader or channel), for the film's credits and its upload package; ``licence`` (a
+    name such as CC BY-SA 4.0, or {name, url}) is written with it, and "" removes a recorded one."""
     name = str(creator or "").strip()
     if not name or len(name) > 120 or name.casefold() in ("unknown", "n/a", "none", "?"):
         raise DocuError("creator: tên kênh/tác giả thật, 1-120 ký tự")
@@ -358,6 +385,12 @@ def set_source_credit(run: Path, source_id: Any, creator: Any, platform: Any = N
     if not site and link:
         site = (urlsplit(link).hostname or "").removeprefix("www.").split(".")[0].capitalize()
     credit.update({"schema_version": 1, "creator": name, "url": link[:500], "platform": site[:40]})
+    if licence == "":
+        credit.pop("licence", None)
+        credit["rights"] = "unknown"
+    elif licence is not None:
+        checked = archives.checked_licence(licence)
+        credit.update({"licence": checked, "rights": _rights(checked)})
     credit.setdefault("rights", "unknown")
     credit.setdefault("note", "")
     item["credit"] = credit
