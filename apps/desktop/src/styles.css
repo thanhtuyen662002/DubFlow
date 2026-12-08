@@ -1840,6 +1840,12 @@ label.cover-docu-row { justify-content: flex-start; cursor: pointer; }
 .docu-ref, .docu-ref-remove { padding: 0; border: 0; background: transparent; color: var(--accent-text); font: inherit; font-size: 11.5px; cursor: pointer; }
 .docu-ref-remove { color: var(--text-3); font-size: 15px; line-height: 1; }
 .docu-graphic-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.docu-graphic-data { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.docu-graphic-data .docu-data-box, .docu-graphic-data .hint, .docu-data-bad { grid-column: 1 / -1; }
+.docu-graphic-data textarea { font-family: var(--mono); font-size: 12px; }
+.docu-graphic-data .hint { color: var(--text-3); font-size: 11.5px; line-height: 1.4; }
+.docu-data-bad:empty { display: none; }
+.docu-data-bad ul { display: grid; gap: 3px; margin: 0; padding: 7px 9px 7px 24px; border: 1px solid color-mix(in oklch, var(--warn) 35%, transparent); border-radius: 7px; background: var(--warn-bg); color: var(--warn); font-size: 11.5px; line-height: 1.4; }
 .docu-review { display: grid; gap: 5px; padding: 9px; border: 1px solid color-mix(in oklch, var(--warn) 35%, transparent); border-radius: 8px; background: var(--warn-bg); color: var(--warn); font-size: 12px; }
 .docu-review ul, .docu-script-notes { display: grid; gap: 4px; margin: 0; padding-left: 18px; color: var(--text-2); line-height: 1.4; }
 .docu-review .btn { justify-self: start; height: 28px; padding: 0 10px; font-size: 12px; }

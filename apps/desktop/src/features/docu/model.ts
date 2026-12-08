@@ -44,10 +44,24 @@ export type ContextSegment = {
 };
 export type SourceContext = { schema_version?: number; source_id: string; title: string; video_path: string; duration: number; segments: ContextSegment[] };
 export type SourceRef = { source_id: string; start: number; end: number };
-export const GRAPHIC_TYPES = ["METRIC_CALLOUT", "LOWER_THIRD", "LABEL"] as const;
+export const GRAPHIC_TYPES = ["METRIC_CALLOUT", "LOWER_THIRD", "LABEL", "CHART", "ROUTE"] as const;
 export type GraphicType = typeof GRAPHIC_TYPES[number];
-export const GRAPHIC_NAMES: Record<GraphicType, string> = { METRIC_CALLOUT: "Thẻ số liệu", LOWER_THIRD: "Dòng chú thích dưới", LABEL: "Nhãn" };
-export type OnScreenGraphic = { type: GraphicType; title: string; value: string; subtext: string } | null;
+export const GRAPHIC_NAMES: Record<GraphicType, string> = {
+  METRIC_CALLOUT: "Thẻ số liệu", LOWER_THIRD: "Dòng chú thích dưới", LABEL: "Nhãn", CHART: "Biểu đồ", ROUTE: "Bản đồ lộ trình",
+};
+/** A chart's or a route's data (ADR-0070; the engine's limits are in engine/dubflow/docu/charts.py). */
+export const CHART_STYLES = ["line", "bar", "table"] as const;
+export type ChartStyle = typeof CHART_STYLES[number];
+export const CHART_STYLE_NAMES: Record<ChartStyle, string> = { line: "Đường", bar: "Cột", table: "Bảng" };
+export const ROUTE_MODES = ["road", "rail", "ship", "flight", "walk"] as const;
+export type RouteMode = typeof ROUTE_MODES[number];
+export const ROUTE_MODE_NAMES: Record<RouteMode, string> = { road: "Đường bộ", rail: "Đường sắt", ship: "Đường biển", flight: "Đường bay", walk: "Đi bộ" };
+export const CHART_LIMITS = { points: { line: 12, bar: 8 }, minPoints: 2, columns: [2, 4], rows: [2, 6], stops: [2, 8], label: 24, unit: 24, cell: 32, stop: 40 } as const;
+export type ChartPoint = { label: string; value: number };
+export type ChartData = { style: "line" | "bar"; unit?: string; points: ChartPoint[] } | { style: "table"; columns: string[]; rows: string[][] };
+export type RouteStop = { name: string; lat: number; lng: number };
+export type RouteData = { mode: RouteMode; stops: RouteStop[] };
+export type OnScreenGraphic = { type: GraphicType; title: string; value: string; subtext: string; chart?: ChartData; route?: RouteData } | null;
 export type DocuScene = {
   scene_id: string; narration_text: string; matched_source_refs: SourceRef[]; visual_search_tags: string[];
   on_screen_graphic: OnScreenGraphic; ambient_sfx_tag: AmbientSfx | null;
@@ -115,10 +129,13 @@ export type NarrationTimeline = { script_sha256: string; voice_id: string; speed
 export type NarrationStatus = { state: "RUNNING" | "COMPLETED" | "FAILED" | "CANCELLED"; done: number; total: number; message: string };
 export type NarrationInfo = { audio: string | null; timeline: NarrationTimeline | null; status: NarrationStatus | null };
 export const NARRATION_SPEEDS = [0.9, 0.95, 1, 1.05, 1.1] as const;
-/** ``kind`` marks a generated picture (Tier-3): the satellite map or a data slide; footage has none. */
-export type PlanSlice = { source_id: string; start: number; end: number; at: number; duration: number; tier: number; kind?: "map" | "infographic" };
+/** ``kind`` marks a generated picture (Tier-3): a map (the satellite fly-in or a route) or a data slide; footage has
+ * none. ``ref`` names what it draws in the plan's ``graphics``. */
+export type PlanSlice = { source_id: string; start: number; end: number; at: number; duration: number; tier: number; kind?: "map" | "infographic"; ref?: string };
 export type PlanScene = { scene_id: string; start: number; end: number; warnings: string[]; slices: PlanSlice[] };
-export type VisualPlan = { script_sha256: string; duration: number; scenes: PlanScene[]; warnings: string[] };
+/** What a generated slice draws: ``kind`` map (the fly-in), route, a chart (line, bar, table) or a number card's slide. */
+export type PlanGraphic = { kind: string; scene_id: string };
+export type VisualPlan = { script_sha256: string; duration: number; scenes: PlanScene[]; warnings: string[]; graphics: Record<string, PlanGraphic> };
 export type VisualInfo = { plan: VisualPlan | null; status: NarrationStatus | null };
 /** mix "auto" (#1026, the default): every bus follows the narrator, the act and the pauses; "mega" (#632): voice compressor,
  * music bed -24 LUFS, effects capped at -15 dB; "standard": the earlier mix. */
@@ -224,6 +241,137 @@ export function cleanString(value: unknown, limit: number): string {
   return [...value.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").replace(/\s+/gu, " ").trim()].slice(0, limit).join("");
 }
 
+const finite = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null;
+const cellText = (value: unknown): string => cleanString(typeof value === "number" && Number.isFinite(value) ? String(value) : value, CHART_LIMITS.cell);
+
+/** A chart's data as the engine reads it: its style, labelled numeric points (line, bar) or a table of text cells;
+ * extra points, columns and rows cut. What is left too short is for the engine's check to flag. */
+export function normalizeChart(value: unknown): ChartData {
+  const chart = obj(value);
+  const style = (CHART_STYLES as readonly string[]).includes(string(chart?.style)) ? chart!.style as ChartStyle : "line";
+  if (style === "table") {
+    const columns = (Array.isArray(chart?.columns) ? chart!.columns : []).slice(0, CHART_LIMITS.columns[1]).map(column => cleanString(column, CHART_LIMITS.label));
+    const rows = (Array.isArray(chart?.rows) ? chart!.rows : []).filter(Array.isArray).slice(0, CHART_LIMITS.rows[1])
+      .map(row => (row as unknown[]).slice(0, columns.length).map(cellText));
+    return { style, columns, rows };
+  }
+  const points = (Array.isArray(chart?.points) ? chart!.points : []).flatMap(raw => {
+    const point = obj(raw), label = cleanString(point?.label, CHART_LIMITS.label), number = finite(point?.value);
+    return label && number !== null ? [{ label, value: number }] : [];
+  }).slice(0, CHART_LIMITS.points[style]);
+  const unit = cleanString(chart?.unit, CHART_LIMITS.unit);
+  return { style, ...(unit ? { unit } : {}), points };
+}
+
+/** A route's data as the engine reads it: a known mode (else road) and named stops with coordinates (``lon`` read
+ * too), at most 8. */
+export function normalizeRoute(value: unknown): RouteData {
+  const route = obj(value);
+  const mode = (ROUTE_MODES as readonly string[]).includes(string(route?.mode)) ? route!.mode as RouteMode : "road";
+  const stops = (Array.isArray(route?.stops) ? route!.stops : []).flatMap(raw => {
+    const stop = obj(raw), name = cleanString(stop?.name, CHART_LIMITS.stop);
+    const lat = finite(stop?.lat), lng = finite(stop?.lng ?? stop?.lon);
+    return name && lat !== null && lng !== null && Math.abs(lat) <= 85 && Math.abs(lng) <= 180 ? [{ name, lat, lng }] : [];
+  }).slice(0, CHART_LIMITS.stops[1]);
+  return { mode, stops };
+}
+
+export function normalizeGraphic(value: unknown): OnScreenGraphic {
+  const graphic = obj(value);
+  if (!graphic || !(GRAPHIC_TYPES as readonly string[]).includes(string(graphic.type))) return null;
+  const type = graphic.type as GraphicType;
+  return { type, title: cleanString(graphic.title, 60), value: cleanString(graphic.value, 60), subtext: cleanString(graphic.subtext, 120),
+    ...(type === "CHART" ? { chart: normalizeChart(graphic.chart) } : {}), ...(type === "ROUTE" ? { route: normalizeRoute(graphic.route) } : {}) };
+}
+
+/** A line of the editor's data box that could not be read, and why. */
+export type BadLine = { line: number; text: string; reason: string };
+const lines = (text: string) => text.split(/\r?\n/).map((raw, index) => ({ line: index + 1, text: raw.trim() })).filter(item => item.text);
+const PLAIN_NUMBER = /^[-−]?\d+(?:\.\d+)?$/;
+const plainNumber = (text: string): number | null => PLAIN_NUMBER.test(text) ? Number(text.replace("−", "-")) : null;
+const tooLong = (text: string, limit: number) => [...text].length > limit;
+
+/** The editor's data box for a chart: "label; value" per line, or a table's column names then one row per line. */
+export function chartText(chart: ChartData): string {
+  return chart.style === "table" ? [chart.columns, ...chart.rows].map(row => row.join("; ")).join("\n")
+    : chart.points.map(point => `${point.label}; ${point.value}`).join("\n");
+}
+
+/** Read the editor's data box as a chart of ``style``; every line it cannot use is in ``bad``, and ``notes`` say what
+ * the chart still needs. */
+export function parseChartText(style: ChartStyle, text: string, unit = ""): { chart: ChartData; bad: BadLine[]; notes: string[] } {
+  const bad: BadLine[] = [], notes: string[] = [];
+  const read = lines(text);
+  if (style === "table") {
+    const [head, ...body] = read;
+    const columns = head ? head.text.split(";").map(cell => cell.trim()) : [];
+    if (head && (columns.length < CHART_LIMITS.columns[0] || columns.length > CHART_LIMITS.columns[1] || columns.some(column => !column))) {
+      bad.push({ ...head, reason: `dòng đầu là ${CHART_LIMITS.columns[0]}–${CHART_LIMITS.columns[1]} tên cột, cách nhau bằng dấu ;` });
+    } else if (head && columns.some(column => tooLong(column, CHART_LIMITS.label))) {
+      bad.push({ ...head, reason: `tên cột dài quá ${CHART_LIMITS.label} ký tự sẽ bị cắt` });
+    }
+    const usable = columns.length >= CHART_LIMITS.columns[0] && columns.length <= CHART_LIMITS.columns[1] && columns.every(Boolean);
+    const rows: string[][] = [];
+    for (const item of body) {
+      const cells = item.text.split(";").map(cell => cell.trim());
+      if (!usable) continue;
+      if (cells.length !== columns.length || cells.some(cell => !cell)) bad.push({ ...item, reason: `cần đúng ${columns.length} ô, cách nhau bằng dấu ;` });
+      else if (rows.length >= CHART_LIMITS.rows[1]) bad.push({ ...item, reason: `bảng có tối đa ${CHART_LIMITS.rows[1]} hàng` });
+      else {
+        if (cells.some(cell => tooLong(cell, CHART_LIMITS.cell))) bad.push({ ...item, reason: `ô dài quá ${CHART_LIMITS.cell} ký tự sẽ bị cắt` });
+        rows.push(cells);
+      }
+    }
+    if (!head) notes.push("Dòng đầu là tên các cột, mỗi dòng sau là một hàng.");
+    else if (usable && rows.length < CHART_LIMITS.rows[0]) notes.push(`Bảng cần ít nhất ${CHART_LIMITS.rows[0]} hàng.`);
+    return { chart: normalizeChart({ style, columns: usable ? columns : [], rows }), bad, notes };
+  }
+  const points: ChartPoint[] = [];
+  const most = CHART_LIMITS.points[style];
+  for (const item of read) {
+    const split = item.text.lastIndexOf(";");
+    const label = split > 0 ? item.text.slice(0, split).trim() : "", raw = split > 0 ? item.text.slice(split + 1).trim() : "";
+    const number = plainNumber(raw);
+    if (!label || !raw) bad.push({ ...item, reason: "cần dạng: nhãn; giá trị" });
+    else if (number === null) bad.push({ ...item, reason: "giá trị là số thuần, dấu chấm thập phân (ví dụ 3.1), không có đơn vị" });
+    else if (style === "bar" && number < 0) bad.push({ ...item, reason: "biểu đồ cột không vẽ giá trị âm (hãy dùng biểu đồ đường)" });
+    else if (points.length >= most) bad.push({ ...item, reason: `biểu đồ ${style === "line" ? "đường" : "cột"} có tối đa ${most} điểm` });
+    else {
+      if (tooLong(label, CHART_LIMITS.label)) bad.push({ ...item, reason: `nhãn dài quá ${CHART_LIMITS.label} ký tự sẽ bị cắt` });
+      points.push({ label, value: number });
+    }
+  }
+  if (points.length < CHART_LIMITS.minPoints) notes.push(`Biểu đồ cần ít nhất ${CHART_LIMITS.minPoints} điểm.`);
+  return { chart: normalizeChart({ style, unit, points }), bad, notes };
+}
+
+/** The editor's stops box: "name; lat, lng" per line, in travel order. */
+export function routeText(route: RouteData): string {
+  return route.stops.map(stop => `${stop.name}; ${stop.lat}, ${stop.lng}`).join("\n");
+}
+
+/** Read the editor's stops box; every line it cannot use is in ``bad``. */
+export function parseRouteText(mode: RouteMode, text: string): { route: RouteData; bad: BadLine[]; notes: string[] } {
+  const bad: BadLine[] = [], notes: string[] = [], stops: RouteStop[] = [];
+  for (const item of lines(text)) {
+    const split = item.text.lastIndexOf(";");
+    const name = split > 0 ? item.text.slice(0, split).trim() : "";
+    const coords = split > 0 ? item.text.slice(split + 1).split(",").map(part => part.trim()) : [];
+    const [lat, lng] = coords.length === 2 ? coords.map(plainNumber) : [null, null];
+    if (!name || coords.length !== 2) bad.push({ ...item, reason: "cần dạng: tên; vĩ độ, kinh độ (ví dụ Berlin; 52.52, 13.405)" });
+    else if (lat === null || lng === null) bad.push({ ...item, reason: "tọa độ là số thuần, dấu chấm thập phân" });
+    else if (Math.abs(lat) > 85) bad.push({ ...item, reason: "vĩ độ nằm trong khoảng −85 đến 85" });
+    else if (Math.abs(lng) > 180) bad.push({ ...item, reason: "kinh độ nằm trong khoảng −180 đến 180" });
+    else if (stops.length >= CHART_LIMITS.stops[1]) bad.push({ ...item, reason: `lộ trình có tối đa ${CHART_LIMITS.stops[1]} điểm dừng` });
+    else {
+      if (tooLong(name, CHART_LIMITS.stop)) bad.push({ ...item, reason: `tên dài quá ${CHART_LIMITS.stop} ký tự sẽ bị cắt` });
+      stops.push({ name, lat, lng });
+    }
+  }
+  if (stops.length < CHART_LIMITS.stops[0]) notes.push(`Lộ trình cần ít nhất ${CHART_LIMITS.stops[0]} điểm dừng.`);
+  return { route: normalizeRoute({ mode, stops }), bad, notes };
+}
+
 export function normalizeScene(value: unknown, knownSources: ReadonlySet<string>, index = 0): DocuScene | null {
   const scene = obj(value);
   if (!scene) return null;
@@ -237,10 +385,7 @@ export function normalizeScene(value: unknown, knownSources: ReadonlySet<string>
     if (!knownSources.has(source_id) || !Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return [];
     return [{ source_id, start: Math.round(start * 1000) / 1000, end: Math.round(end * 1000) / 1000 }];
   }).slice(0, MAX_REFS);
-  const graphicValue = obj(scene.on_screen_graphic);
-  const graphic: OnScreenGraphic = graphicValue && (GRAPHIC_TYPES as readonly string[]).includes(string(graphicValue.type))
-    ? { type: graphicValue.type as GraphicType, title: cleanString(graphicValue.title, 60),
-      value: cleanString(graphicValue.value, 60), subtext: cleanString(graphicValue.subtext, 120) } : null;
+  const graphic = normalizeGraphic(scene.on_screen_graphic);
   const sfx = AMBIENT_SFX.includes(scene.ambient_sfx_tag as AmbientSfx) ? scene.ambient_sfx_tag as AmbientSfx : null;
   const extra = Array.isArray(scene.visual_search_tags) ? scene.visual_search_tags : [];
   const tags = extra.map(tag => cleanString(tag, 60)).filter(Boolean).slice(0, 6);
@@ -378,12 +523,17 @@ export function parseVisual(value: unknown): VisualInfo {
       return piece && typeof piece.source_id === "string" && [piece.start, piece.end, piece.at].every(v => Number.isFinite(Number(v)))
         ? [{ source_id: piece.source_id, start: Number(piece.start), end: Number(piece.end), at: Number(piece.at),
           duration: Number(piece.duration) || Number(piece.end) - Number(piece.start), tier: Number(piece.tier) || 0,
-          ...(piece.kind === "map" || piece.kind === "infographic" ? { kind: piece.kind as "map" | "infographic" } : {}) }] : [];
+          ...(piece.kind === "map" || piece.kind === "infographic" ? { kind: piece.kind as "map" | "infographic" } : {}),
+          ...(typeof piece.ref === "string" && piece.ref ? { ref: piece.ref } : {}) }] : [];
     });
     return [{ scene_id: scene.scene_id, start: Number(scene.start) || 0, end: Number(scene.end) || 0, warnings: strings(scene.warnings), slices }];
   });
+  const graphics = Object.fromEntries(Object.entries(obj(plan?.graphics) ?? {}).flatMap(([ref, raw]) => {
+    const item = obj(raw);
+    return item && typeof item.kind === "string" ? [[ref, { kind: item.kind, scene_id: string(item.scene_id) }]] : [];
+  }));
   return {
-    plan: plan && typeof plan.script_sha256 === "string" ? { script_sha256: plan.script_sha256, duration: Number(plan.duration) || 0, scenes, warnings: strings(plan.warnings) } : null,
+    plan: plan && typeof plan.script_sha256 === "string" ? { script_sha256: plan.script_sha256, duration: Number(plan.duration) || 0, scenes, warnings: strings(plan.warnings), graphics } : null,
     status: parseStatus(info?.status),
   };
 }
@@ -456,6 +606,24 @@ export function renderOptionsChanged(made: RenderOverlays | undefined, chosen: R
     || (made.music === "file" && chosen.music === "file" && made.music_path !== chosen.music_path);
 }
 
+/** The chart kinds of a data slide (engine/dubflow/docu/infographic.py CHART_KINDS). */
+export const CHART_KINDS: ReadonlySet<string> = new Set(CHART_STYLES);
+
+/** What a generated slice of the plan shows, as the page names it. */
+export function drawnName(piece: PlanSlice, plan: VisualPlan | null): string {
+  const kind = piece.ref ? plan?.graphics[piece.ref]?.kind : undefined;
+  if (piece.kind === "map") return kind === "route" ? "Bản đồ lộ trình" : "Bản đồ vệ tinh";
+  return kind && CHART_KINDS.has(kind) ? "Biểu đồ" : "Đồ họa số liệu";
+}
+
+/** The scenes whose graphic a slice of the plan draws full screen (a data slide or a route map), so the film shows no
+ * card for them (engine/dubflow/docu/roughcut.py slide_scenes): only graphics a slice still draws count. */
+export function drawnScenes(plan: VisualPlan | null): Set<string> {
+  if (!plan) return new Set();
+  const placed = new Set(plan.scenes.flatMap(scene => scene.slices.flatMap(piece => piece.kind && piece.ref ? [piece.ref] : [])));
+  return new Set(Object.entries(plan.graphics).flatMap(([ref, item]) => placed.has(ref) && item.kind !== "map" && item.scene_id ? [item.scene_id] : []));
+}
+
 /** A plan made before the script or its narration changed. */
 export function planStale(script: DocuScript | null, timeline: NarrationTimeline | null, plan: VisualPlan | null): boolean {
   return Boolean(plan && (!script || script.script_sha256 !== plan.script_sha256 || !timeline || Math.abs(timeline.duration - plan.duration) > 0.01));
@@ -516,19 +684,24 @@ export type Callout = { at: number; seconds: number; text: string; look: Partial
 /** Dark slate card (rgba(15, 23, 42, 0.9): the editor steps opacity by 0.05), neon accent; white words. */
 const CARD = { font: "Segoe UI", color: "#FFFFFF", outline: "#38BDF8", outline_width: 2, box: "#0F172A", box_opacity: 0.9,
   bold: true, italic: false, animation: "pop", anim_duration: 0.4 } as const satisfies Partial<TextLook>;
+const NUMBER_CARD: Partial<TextLook> = { ...CARD, size: 54, align: "center", x: 0.76, y: 0.2, w: 0.36 };
 const CALLOUT_LOOKS: Record<GraphicType, Partial<TextLook>> = {
-  METRIC_CALLOUT: { ...CARD, size: 54, align: "center", x: 0.76, y: 0.2, w: 0.36 },
+  METRIC_CALLOUT: NUMBER_CARD,
   LOWER_THIRD: { ...CARD, size: 46, align: "left", x: 0.3, y: 0.82, w: 0.5, animation: "slide-up" },
   LABEL: { ...CARD, size: 44, align: "center", x: 0.5, y: 0.5, w: 0.4, animation: "fade" },
+  // A chart or a route that no slide or map draws shows as a number card (ADR-0070).
+  CHART: NUMBER_CARD, ROUTE: NUMBER_CARD,
 };
 export const CALLOUT_SECONDS = 5;
 
 /**
  * The script's on-screen graphics as Chữ texts at their scene's narrated time
  * (a little after the scene starts, at most 5 s and never past the scene).
+ * Scenes in ``skip`` (``drawnScenes``) show their figure full screen, so only
+ * their lower third is a text, as in the film.
  */
 export function calloutTexts(script: DocuScript | null, timeline: NarrationTimeline | null, labels: readonly DocuLabel[] = [],
-  { graphics = true }: { graphics?: boolean } = {}): Callout[] {
+  { graphics = true, skip = new Set<string>() }: { graphics?: boolean; skip?: ReadonlySet<string> } = {}): Callout[] {
   if (!script || !timeline) return [];
   const slots = new Map(timeline.scenes.map(scene => [scene.scene_id, scene]));
   // Labels are burned into the rough cut already; in the editor they are Chữ texts to move or restyle.
@@ -537,15 +710,15 @@ export function calloutTexts(script: DocuScript | null, timeline: NarrationTimel
     return scene ? [{ at: Math.round(scene.start * 1000) / 1000, seconds: Math.max(1, scene.slot_end - scene.start), text: label.text,
       look: { ...CALLOUT_LOOKS.LABEL, x: label.x, y: label.y, w: label.w, animation: "none" } as Partial<TextLook> }] : [];
   });
-  return [...(graphics ? calloutsOf(script, timeline) : []), ...boxes];
+  return [...(graphics ? calloutsOf(script, timeline, skip) : []), ...boxes];
 }
 
-function calloutsOf(script: DocuScript, timeline: NarrationTimeline): Callout[] {
+function calloutsOf(script: DocuScript, timeline: NarrationTimeline, skip: ReadonlySet<string>): Callout[] {
   const times = new Map(timeline.scenes.map(scene => [scene.scene_id, scene]));
   return flattenScenes(script.chapters).flatMap(({ scene }) => {
     const graphic = scene.on_screen_graphic, timed = times.get(scene.scene_id);
-    if (!graphic || !timed) return [];
-    const lines = graphic.type === "METRIC_CALLOUT" ? [graphic.value, graphic.title, graphic.subtext]
+    if (!graphic || !timed || (skip.has(scene.scene_id) && graphic.type !== "LOWER_THIRD")) return [];
+    const lines = graphic.type === "METRIC_CALLOUT" || graphic.type === "CHART" || graphic.type === "ROUTE" ? [graphic.value, graphic.title, graphic.subtext]
       : [graphic.title, graphic.value, graphic.subtext];
     const text = lines.map(line => line.trim()).filter(Boolean).join("\n");
     const at = Math.round((timed.start + 0.3) * 1000) / 1000, seconds = Math.min(CALLOUT_SECONDS, Math.max(1, timed.slot_end - at));

@@ -5,7 +5,8 @@ import {
   AMBIENT_SFX, CHAPTER_NAMES, CHAPTER_ORDER, DEFAULT_MOODS, FRAMING_NAMES, GRAPHIC_NAMES, GRAPHIC_TYPES, MAX_NARRATION, MOODS, MOOD_NAMES, SFX_NAMES, readable, sceneName, sourceName, sourceNames,
   NARRATION_SPEEDS, acknowledge, applyFlags, buildRequest, chapterTargetSeconds, completedDocuJobs, estimatedSeconds, flattenScenes,
   hasNarration, moveItem, narrationStale, parseCapcut, parseMcp, parseNarration, parseOpen, parseMcpActivity, parseRender, parseRenderOptions, parseRuns, renderOptionsChanged, parseVisual, parseVoices, planStale,
-  calloutTexts, midrollHint, renumberScenes, sourceTitle, wordCount, type CapcutExport, type DocuLabel, type NarrationInfo, type NarrationVoice, type RenderInfo, type VisualInfo,
+  CHART_STYLES, CHART_STYLE_NAMES, ROUTE_MODES, ROUTE_MODE_NAMES, chartText, drawnName, drawnScenes, parseChartText, parseRouteText, routeText,
+  calloutTexts, midrollHint, renumberScenes, sourceTitle, wordCount, type BadLine, type CapcutExport, type ChartStyle, type RouteMode, type DocuLabel, type NarrationInfo, type NarrationVoice, type RenderInfo, type VisualInfo,
   type DocuJob, type DocuRequest, type DocuRun, type DocuScene, type DocuScript, type FramingPreset, type McpActivity, type GraphicType, type Mood, type OpenDocuRun, type PlanSlice, type SourceForm,
 } from "./model.ts";
 import { parseBrief, writeScript } from "./ai.ts";
@@ -238,6 +239,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
   let narrationTimer: ReturnType<typeof setInterval> | undefined;
   let narrationAudio: string | null = null;
   let visual: VisualInfo = { plan: null, status: null };
+  // What the user typed in a chart's or a route's data box, bad lines included, while the scene is being edited.
+  const drafts = new WeakMap<DocuScene, string>();
   let visualTimer: ReturnType<typeof setInterval> | undefined;
   let render: RenderInfo = { video: null, status: null, options: parseRenderOptions(null) };
   let capcut: CapcutExport | null = null;
@@ -434,9 +437,37 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
       <div class="docu-slices" data-slices="${escapeHtml(scene.scene_id)}">${slicesHtml(scene)}</div>
       <label>Đồ họa trên màn hình<select data-field="graphic_type" data-chapter="${chapterIndex}" data-scene="${sceneIndex}"><option value="">Không có</option>${GRAPHIC_TYPES.map(type => `<option value="${type}" ${graphic?.type === type ? "selected" : ""}>${GRAPHIC_NAMES[type]}</option>`).join("")}</select></label>
       <div class="docu-graphic-fields" ${graphic ? "" : "hidden"}><label>Tiêu đề<input data-field="graphic_title" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" value="${escapeHtml(graphic?.title ?? "")}" maxlength="60" /></label><label>Giá trị<input data-field="graphic_value" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" value="${escapeHtml(graphic?.value ?? "")}" maxlength="60" /></label><label>Chú thích<input data-field="graphic_subtext" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" value="${escapeHtml(graphic?.subtext ?? "")}" maxlength="120" /></label></div>
+      ${dataHtml(scene, chapterIndex, sceneIndex)}
       <label>Âm thanh nền<select data-field="ambient_sfx_tag" data-chapter="${chapterIndex}" data-scene="${sceneIndex}"><option value="">Không có</option>${AMBIENT_SFX.map(tag => `<option value="${tag}" ${scene.ambient_sfx_tag === tag ? "selected" : ""}>${SFX_NAMES[tag]}</option>`).join("")}</select></label>
       ${reviewHtml(scene, chapterIndex, sceneIndex)}
     </article>`;
+  }
+
+  /** The data box of a CHART (style, unit, "label; value" or table lines) or a ROUTE (mode, "name; lat, lng" lines). */
+  function dataHtml(scene: DocuScene, chapterIndex: number, sceneIndex: number): string {
+    const graphic = scene.on_screen_graphic, at = `data-chapter="${chapterIndex}" data-scene="${sceneIndex}"`;
+    if (graphic?.type === "CHART" && graphic.chart) {
+      const chart = graphic.chart, text = drafts.get(scene) ?? chartText(chart);
+      const unit = chart.style === "table" ? "" : chart.unit ?? "";
+      return `<div class="docu-graphic-data"><label>Kiểu biểu đồ<select data-field="chart_style" ${at}>${CHART_STYLES.map(style => `<option value="${style}" ${chart.style === style ? "selected" : ""}>${CHART_STYLE_NAMES[style]}</option>`).join("")}</select></label>
+        <label ${chart.style === "table" ? "hidden" : ""}>Đơn vị<input data-field="chart_unit" ${at} value="${escapeHtml(unit)}" maxlength="24" placeholder="million passengers" /></label>
+        <label class="docu-data-box">Dữ liệu<textarea data-field="chart_data" ${at} rows="5" spellcheck="false" placeholder="${chart.style === "table" ? "Bridge; Length; Opened\nHZMB; 55 km; 2018\nØresund; 7.8 km; 2000" : "2015; 3.1\n2016; 4.2\n2017; 5.0"}">${escapeHtml(text)}</textarea></label>
+        <small class="hint">${chart.style === "table" ? "Dòng đầu: 2–4 tên cột; mỗi dòng sau: một hàng (2–6 hàng), các ô cách nhau bằng dấu ;" : `Mỗi dòng: nhãn; giá trị (số thuần, dấu chấm thập phân; ${chart.style === "line" ? "2–12 điểm" : "2–8 cột, không âm"}). Đơn vị ghi một lần ở ô Đơn vị.`}</small>
+        <div class="docu-data-bad" data-bad>${badHtml(parseChartText(chart.style, text, unit))}</div></div>`;
+    }
+    if (graphic?.type === "ROUTE" && graphic.route) {
+      const route = graphic.route, text = drafts.get(scene) ?? routeText(route);
+      return `<div class="docu-graphic-data"><label>Phương tiện<select data-field="route_mode" ${at}>${ROUTE_MODES.map(mode => `<option value="${mode}" ${route.mode === mode ? "selected" : ""}>${ROUTE_MODE_NAMES[mode]}</option>`).join("")}</select></label>
+        <label class="docu-data-box">Điểm dừng<textarea data-field="route_stops" ${at} rows="4" spellcheck="false" placeholder="Berlin; 52.5200, 13.4050\nMünchen; 48.1372, 11.5755">${escapeHtml(text)}</textarea></label>
+        <small class="hint">Mỗi dòng một điểm dừng theo thứ tự đi: tên; vĩ độ, kinh độ (2–8 điểm, tọa độ thật, dấu chấm thập phân). Bản đồ dài 5,5–8 giây mở đầu cảnh nên cảnh cần ít nhất 5,5 giây lời đọc; tối đa 3 lộ trình mỗi phim.</small>
+        <div class="docu-data-bad" data-bad>${badHtml(parseRouteText(route.mode, text))}</div></div>`;
+    }
+    return "";
+  }
+
+  function badHtml(read: { bad: BadLine[]; notes: string[] }): string {
+    const items = [...read.bad.map(item => `Dòng ${item.line} (${item.text}): ${item.reason}`), ...read.notes];
+    return items.length ? `<ul>${items.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul>` : "";
   }
 
   /** The scene's B-roll slices from the visual plan, each a preview button. */
@@ -444,7 +475,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     const planned = visual.plan?.scenes.find(item => item.scene_id === scene.scene_id);
     if (!planned) return "";
     const seconds = (value: number) => value.toFixed(1).replace(".", ",");
-    const drawn = (piece: PlanSlice) => `<span class="docu-ref docu-slice docu-slice-drawn" title="Cảnh dựng tự động">${piece.kind === "map" ? "Bản đồ vệ tinh" : "Đồ họa số liệu"} · ${seconds(piece.duration)} s</span>`;
+    const drawn = (piece: PlanSlice) => `<span class="docu-ref docu-slice docu-slice-drawn" title="Cảnh dựng tự động">${drawnName(piece, visual.plan)} · ${seconds(piece.duration)} s</span>`;
     return `<span class="docu-slices-label">Hình:</span>${planned.slices.map(piece => piece.kind ? drawn(piece) : `<button type="button" class="docu-ref docu-slice ${piece.tier ? "far" : ""}" data-seek-source="${escapeHtml(piece.source_id)}" data-seek-start="${piece.start}" data-seek-end="${piece.end}" title="${piece.tier ? "Ngoài đoạn nguồn gợi ý" : "Trong đoạn nguồn gợi ý"}">${escapeHtml(sourceName(piece.source_id))} · ${seconds(piece.start)}–${seconds(piece.end)}</button>`).join("")}${planned.warnings.map(note => `<small class="docu-slice-note">${escapeHtml(sourceNames(note))}</small>`).join("")}`;
   }
 
@@ -950,7 +981,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     if (!render.video || !settings.edit) return;
     // The first draft gets the script's on-screen graphics; a saved draft is kept as it is.
     // A rough cut that already burns the number cards gets none again in the editor's first draft.
-    const callouts = calloutTexts(currentScript, narration.timeline, labels, { graphics: !render.status?.overlays?.graphics });
+    const callouts = calloutTexts(currentScript, narration.timeline, labels, { graphics: !render.status?.overlays?.graphics, skip: drawnScenes(visual.plan) });
     settings.edit({ outputPath: render.video, displayName: currentScript?.project_title || selected?.spec.title || "documentary.mp4" },
       edit => callouts.reduce((draft, callout) => addText(draft, callout.at, callout.text, callout.look, callout.seconds), edit));
   });
@@ -1009,6 +1040,21 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     else if (name === "graphic_title" || name === "graphic_value" || name === "graphic_subtext") {
       const current = scene.on_screen_graphic;
       if (current) current[name === "graphic_title" ? "title" : name === "graphic_value" ? "value" : "subtext"] = field.value;
+    } else if (name === "chart_data" || name === "chart_unit" || name === "route_stops") {
+      const graphic = scene.on_screen_graphic;
+      const card = field.closest<HTMLElement>(".docu-graphic-data");
+      if (graphic?.type === "CHART" && graphic.chart) {
+        const box = card?.querySelector<HTMLTextAreaElement>("[data-field=chart_data]"), unit = card?.querySelector<HTMLInputElement>("[data-field=chart_unit]");
+        const read = parseChartText(graphic.chart.style, box?.value ?? "", unit?.value ?? "");
+        graphic.chart = read.chart;
+        if (box) drafts.set(scene, box.value);
+        card!.querySelector("[data-bad]")!.innerHTML = badHtml(read);
+      } else if (graphic?.type === "ROUTE" && graphic.route) {
+        const read = parseRouteText(graphic.route.mode, field.value);
+        graphic.route = read.route;
+        drafts.set(scene, field.value);
+        card!.querySelector("[data-bad]")!.innerHTML = badHtml(read);
+      }
     }
     requestCheck();
   });
@@ -1020,9 +1066,24 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     const scene = sceneAt(Number(field.dataset.chapter), Number(field.dataset.scene));
     if (!scene) return;
     if (field.dataset.field === "graphic_type") {
-      const kept = scene.on_screen_graphic;
-      scene.on_screen_graphic = field.value ? { type: field.value as GraphicType, title: kept?.title ?? "", value: kept?.value ?? "", subtext: kept?.subtext ?? "" } : null;
+      const kept = scene.on_screen_graphic, type = field.value as GraphicType;
+      drafts.delete(scene);
+      scene.on_screen_graphic = field.value ? { type, title: kept?.title ?? "", value: kept?.value ?? "", subtext: kept?.subtext ?? "",
+        ...(type === "CHART" ? { chart: kept?.chart ?? { style: "line", points: [] } } : {}),
+        ...(type === "ROUTE" ? { route: kept?.route ?? { mode: "road", stops: [] } } : {}) } : null;
       renderEditor();
+    } else if (field.dataset.field === "chart_style") {
+      const graphic = scene.on_screen_graphic;
+      if (graphic?.chart) {
+        // The lines typed so far, read again in the new style: line and bars keep their points.
+        const text = drafts.get(scene) ?? chartText(graphic.chart), unit = graphic.chart.style === "table" ? "" : graphic.chart.unit ?? "";
+        graphic.chart = parseChartText(field.value as ChartStyle, text, unit).chart;
+        drafts.set(scene, text);
+        renderEditor();
+      }
+    } else if (field.dataset.field === "route_mode") {
+      const graphic = scene.on_screen_graphic;
+      if (graphic?.route) graphic.route = { ...graphic.route, mode: field.value as RouteMode };
     } else if (field.dataset.field === "ambient_sfx_tag") scene.ambient_sfx_tag = field.value as DocuScene["ambient_sfx_tag"];
     requestCheck();
   });
