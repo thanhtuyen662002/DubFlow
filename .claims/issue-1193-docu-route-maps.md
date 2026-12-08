@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1193
 Lease-Owner: Claude/issue-1193-docu-route-maps
-Lease-Heartbeat: 2026-12-08T12:05:21Z
-Tested-Base-SHA: 1d56dc230ba61809c14cf46e13c177e52df3125c
+Lease-Heartbeat: 2026-12-08T12:17:28Z
+Tested-Base-SHA: 8cc587da432f474773a4a65a1051194a963dba47
 Conflict-Domains: docu-route-maps, docu-visual-plan, docu-roughcut, mcp-docu-tools
 Expected-Paths:
 - .claims/issue-1193-docu-route-maps.md
