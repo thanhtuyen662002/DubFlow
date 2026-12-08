@@ -14,7 +14,7 @@ from typing import Any, Callable, TextIO
 
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, default_path
-from engine.dubflow.docu import capcut_draft, clean_tools, edit_layers, intake, mcp_tools, motion, overlays, roughcut, stills, visual
+from engine.dubflow.docu import archives, capcut_draft, clean_tools, edit_layers, intake, mcp_tools, motion, overlays, roughcut, stills, visual
 from engine.dubflow.docu.project import DocuError, load_spec, set_language, spec_path
 
 PROTOCOL = "2025-06-18"
@@ -41,7 +41,9 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "Editing a dubbed video in Chỉnh sửa: get_edit -> change the draft (parts, transitions, texts, overlays, sounds, "
                 "frame) -> save_edit with export true -> get_edit_job until COMPLETED (the app must be open). "
                 "Documentary projects (Phim tài liệu): "
-                "search_sources -> download_video (2-15 sources, 6-12 give the richest B-roll) -> "
+                "search_sources -> download_video (2-15 sources, 6-12 give the richest B-roll; search_archives -> "
+                "download_archive_item adds licensed archive photos and films from Wikimedia Commons and the Internet Archive, "
+                "credited with their licence; a picture becomes a still with Ken Burns motion) -> "
                 "create_project (speech is recognised when a source has no .srt; music-only B-roll is fine) -> get_script_brief -> "
                 "write the script yourself and "
                 "save_script -> narrate -> plan_visuals -> render_rough_cut. An existing one: list_projects, then inspect_timeline_state. "
@@ -134,7 +136,11 @@ _SOURCE = {"type": "object", "additionalProperties": False, "properties": {
     "description": {"type": "string", "maxLength": 2000, "description": "A still's caption (what, where, when): its one source line, "
                     "so the script can cite the photo and its facts; without it the still is speechless B-roll"},
     "subtitles": {"type": "string", "description": "Optional .srt of its speech; without it DubFlow recognises the speech (minutes)"},
-    "title": {"type": "string", "maxLength": 120}, "url": {"type": "string"}, "creator": {"type": "string"}}}
+    "title": {"type": "string", "maxLength": 120}, "url": {"type": "string"}, "creator": {"type": "string"},
+    "licence": {"type": ["string", "object"], "description": "Its licence for the credits, e.g. CC BY-SA 4.0, or {name, url}; "
+                "download_archive_item's file brings its own"}}}
+_ARCHIVE_SOURCE = {"type": "string", "enum": ["commons", "archive"],
+                   "description": "commons: Wikimedia Commons; archive: the Internet Archive"}
 
 TOOLS = [
     _tool("discover_videos", "Search one of Bilibili, Douyin or Kuaishou (Chinese keywords). Prefer search_sources, which searches "
@@ -147,6 +153,34 @@ TOOLS = [
           "with a saved session, direct media links. Returns the file and its width, height and quality. Only use footage you have the "
           "right to use.",
           {"url": {"type": "string"}}, ["url"]),
+    _tool("search_archives", "Search licensed archive pictures and films for a documentary: Wikimedia Commons (photos, maps, "
+          "scans, some films) and the Internet Archive (public-domain films, newsreels, photos), through their official public "
+          "APIs. Only public domain, CC0, CC BY and CC BY-SA come back (never NC, ND or GFDL-only); each result has its licence, "
+          "author, date, size, description and page. download_archive_item fetches one; its credit and licence then go into "
+          "the film's credits and upload package (title, author, source, licence).",
+          {"query": {"type": "string", "minLength": 2, "maxLength": 200,
+                     "description": "Words to search; English finds most (e.g. Berlin Wall 1989, Hoover Dam construction)"},
+           "source": {"type": "string", "enum": ["all", "commons", "archive"], "description": "Default all: both archives"},
+           "media": {"type": "string", "enum": ["image", "video"], "description": "Default image"},
+           "limit": {"type": "integer", "minimum": 1, "maximum": archives.MAX_LIMIT,
+                     "description": f"Results per archive, default {archives.DEFAULT_LIMIT}"},
+           "min_width": {"type": "integer", "minimum": 0, "maximum": 8000,
+                         "description": f"Commons pictures narrower than this are left out (default {archives.DEFAULT_MIN_WIDTH} px)"},
+           "with_files": {"type": "boolean", "description": "Internet Archive: also list each item's picture or video files, "
+                          f"the best first (the first {archives.MAX_FILES_LOOKUPS} items)"}},
+          ["query"], read_only=True),
+    _tool("download_archive_item", "Download one licensed picture or film found with search_archives into Videos\\DubFlow "
+          "Sources\\<source>-<id> (or folder), with info.json: title, author, licence, page. The licence is read again from the "
+          "archive, never taken from the caller. Returns source, ready for create_project / add_sources (a picture as image, "
+          f"with its description). Pictures up to {archives.MAX_IMAGE_BYTES // (1024 * 1024)} MB, films up to "
+          f"{archives.MAX_VIDEO_BYTES // (1024 ** 3)} GB.",
+          {"source": _ARCHIVE_SOURCE,
+           "id": {"type": "string", "maxLength": 250, "description": "search_archives' id: File:… on Commons, the item "
+                  "identifier on the Internet Archive"},
+           "file": {"type": "string", "maxLength": 300, "description": "Internet Archive: which file (a name from with_files); "
+                    "default the item's largest picture or film"},
+           "folder": {"type": "string", "description": "An existing folder to save into instead of Videos\\DubFlow Sources"}},
+          ["source", "id"]),
     _tool("create_project", "Create a documentary project from 2-15 local videos or still pictures (6-12 give a rich B-roll pool), like "
           "the page's Tạo dự án. A still (image, e.g. an archive photo) gets Ken Burns motion from its original picture; its "
           "description is its one source line. "
@@ -335,9 +369,12 @@ TOOLS = [
            "source_language": {"type": "string", "enum": ["zh", "en"]}}, ["project", "sources"]),
     _tool("set_source_credit", "Set who made a source (the original channel or uploader) for the film's credits; "
           "inspect_timeline_state marks sources with credit_missing (information only: export_upload_package still builds the "
-          "package and credits such a source by its title, platform and link).",
+          "package and credits such a source by its title, platform and link). licence adds the source's licence to its "
+          "credit (title, author, licence, link); \"\" removes it.",
           {"project": _PROJECT, "source_id": _CUT_SOURCE, "creator": {"type": "string", "maxLength": 120},
-           "platform": {"type": "string", "maxLength": 40}, "url": {"type": "string"}}, ["project", "source_id", "creator"]),
+           "platform": {"type": "string", "maxLength": 40}, "url": {"type": "string"},
+           "licence": {"type": ["string", "object"], "description": "e.g. CC BY-SA 4.0, Public domain, or {name, url}"}},
+          ["project", "source_id", "creator"]),
     _tool("find_clean_windows", "A source's clean windows: the stretches whose burned-in text, logos and black bars a crop of "
           "at most 1.3x (1.5x on 4K) keeps out, each with its crop, from a whole-frame text scan (cached; minutes the first "
           "time), and how each will look in the 1080p film (look: upscale, edge width, compression blocks; soft ones are "
@@ -431,6 +468,10 @@ def _summary(tool: str, content: list[dict[str, Any]]) -> str:
         return f"{len(value.get('items') or [])} video từ {len(answered)} nguồn"
     if tool == "download_video":
         return f"Đã tải: {value.get('title') or value.get('video')}"
+    if tool == "search_archives":
+        return f"{len(value.get('results') or [])} ảnh/phim có giấy phép dùng lại"
+    if tool == "download_archive_item":
+        return f"Đã tải: {(value.get('info') or {}).get('title') or value.get('path')} ({(value.get('licence') or {}).get('name')})"
     if tool == "save_script":
         return f"{value.get('scenes')} cảnh, {value.get('words')} từ, {len(value.get('needs_review') or [])} cảnh cần kiểm tra"
     return str(value.get("message") or value.get("note") or "Đã xong")
@@ -647,13 +688,24 @@ class Server:
             fetch, extra = sources.resolve_download_url(page)
             # Who made it, recorded with the file for the film's credits (ADR-0062).
             credit = {"creator": extra["creator"], "platform": extra.get("platform", "")} if extra.get("creator") else sources.creator_of(page)
+            # SkyPixel's licence goes with the file into the credits (ADR-0071).
+            licence = {"licence": extra["license"]} if isinstance(extra.get("license"), str) and extra["license"].strip() else {}
             got = intake.download(fetch, version_root=install.app_root.parent, data_root=install.model_root.parent,
-                                  folder=intake.default_base() / "DubFlow Sources", extra={"page_url": page, **credit})
+                                  folder=intake.default_base() / "DubFlow Sources", extra={"page_url": page, **credit, **licence})
             result = {**got, "page_url": page, **extra, **credit, **sources.probe_size(install.ffprobe, Path(got["video"]))}
             if not credit.get("creator"):
                 result["credit_missing"] = True
                 result["note"] = "Không tìm được tác giả gốc: truyền creator khi create_project/add_sources hoặc gọi set_source_credit"
             return _text(result)
+        if name == "search_archives":
+            return _text(archives.search(args.get("query"), source=args.get("source", "all"), media=args.get("media", "image"),
+                                         limit=args.get("limit", archives.DEFAULT_LIMIT),
+                                         min_width=args.get("min_width", archives.DEFAULT_MIN_WIDTH), with_files=args.get("with_files", False)))
+        if name == "download_archive_item":
+            data_root = install.model_root.parent
+            folder = intake.results_base(args["folder"], store=data_root / "source-media", what="folder") if args.get("folder") \
+                else intake.default_base() / "DubFlow Sources"
+            return _text(archives.download(args.get("source"), args.get("id"), folder=folder, file=args.get("file")))
         if name == "list_voices":
             return _text(intake.voices(install.app_root))
         if name == "create_project":
@@ -763,7 +815,8 @@ class Server:
             return _text(intake.add_sources(run, args.get("sources"), app_root=install.app_root, model_root=install.model_root,
                                             ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, language=args.get("source_language") or "zh"))
         if name == "set_source_credit":
-            return _text(intake.set_source_credit(run, args.get("source_id"), args.get("creator"), args.get("platform"), args.get("url")))
+            return _text(intake.set_source_credit(run, args.get("source_id"), args.get("creator"), args.get("platform"), args.get("url"),
+                                                  args.get("licence")))
         if name == "find_clean_windows":
             scanner, identity = self._scanner()
             if scanner is None or identity is None:

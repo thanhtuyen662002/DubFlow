@@ -21,7 +21,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import audiolib, automix, clean, graphics, infographic, mapgen, motion, overlays, routemap, safezone, soundscape, stills
+from . import archives, audiolib, automix, clean, graphics, infographic, mapgen, motion, overlays, routemap, safezone, soundscape, stills
 from .narration import _Status
 from .project import DocuError, Spec, replace, script_path, work_dir, write_json
 from .script import CHAPTERS, load_draft
@@ -488,12 +488,20 @@ def credits(spec: Spec) -> list[dict[str, Any]]:
             for source in spec.sources]
 
 
-def credit_line(item: dict[str, Any]) -> str:
+def credit_line(item: dict[str, Any], *, language: str = "en", licence_link: bool = False) -> str:
+    """A source's credit: its author (platform) and link; a licensed one (an archive picture, ADR-0071) also its title
+    and licence, the TASL attribution its licence asks for, with the licence's link when ``licence_link``."""
     credit = item.get("credit") if isinstance(item.get("credit"), dict) else {}
     creator = str(credit.get("creator") or "").strip()[:120]
     platform = str(credit.get("platform") or "").strip()[:40]
     url = str(credit.get("url") or item.get("origin_url") or "").strip()[:500]
     author = f"{creator} ({platform})" if creator and platform else creator or platform or str(item["title"])[:120]
+    licence = archives.licence_line(credit.get("licence"), link=licence_link, language=language)
+    if licence:
+        title = " ".join(str(item.get("title") or "").split())[:120]
+        if title and creator and title.casefold() != creator.casefold():
+            author = f"\u201c{title}\u201d – {author}"
+        return " – ".join(part for part in (author, licence, url) if part)
     return " – ".join(part for part in (author, url) if part)
 
 
@@ -505,10 +513,10 @@ def description(script: dict[str, Any], timeline: dict[str, Any], spec: Spec) ->
         # YouTube reads chapters only when the first one starts at 0:00.
         lines.append(f"{_clock(0 if index == 0 else chapter['start'])} {titles[chapter['chapter_type']]}")
     if spec.language == "de":
-        lines += ["", "Bildmaterial:"] + [f"- {credit_line(item)}" for item in credits(spec)]
+        lines += ["", "Bildmaterial:"] + [f"- {credit_line(item, language='de', licence_link=True)}" for item in credits(spec)]
         lines += ["", "Zahlen in metrische Einheiten und Euro umgerechnet und mit den Quellen abgeglichen."]
         return "\n".join(lines) + "\n"
-    lines += ["", "Footage:"] + [f"- {credit_line(item)}" for item in credits(spec)]
+    lines += ["", "Footage:"] + [f"- {credit_line(item, licence_link=True)}" for item in credits(spec)]
     lines += ["", "Narration: synthetic voice (Kokoro). Figures converted to US units and checked against the sources."]
     return "\n".join(lines) + "\n"
 
@@ -518,7 +526,7 @@ def _ass_text(text: str) -> str:
 
 
 def end_card(spec: Spec) -> str:
-    rows = "\\N".join(_ass_text(credit_line(item)) for item in credits(spec))
+    rows = "\\N".join(_ass_text(credit_line(item, language=spec.language)) for item in credits(spec))
     return ("[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\n\n[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV\n"
             "Style: Title,Arial,64,&H00FFFFFF,&H00000000,&H00000000,1,0,1,0,0,8,120,120,300\n"

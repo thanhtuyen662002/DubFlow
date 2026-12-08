@@ -63,6 +63,8 @@ def label(tool: str, args: dict[str, Any]) -> str:
     labels: dict[str, Callable[[], str]] = {
         "discover_videos": lambda: f"Tìm video trên {arg('platform')}: {arg('query', 60)}",
         "download_video": lambda: f"Tải video {arg('url', 120)}",
+        "search_archives": lambda: f"Tìm ảnh/phim có giấy phép: {arg('query', 80)}",
+        "download_archive_item": lambda: f"Tải {arg('id', 100)} từ {arg('source', 10)}",
         "create_project": lambda: f"Tạo dự án “{arg('title', 100)}” ({len(args.get('sources') or [])} nguồn)",
         "get_script_brief": lambda: "Đọc lời gốc và số liệu của các nguồn",
         "save_script": lambda: "Lưu kịch bản",

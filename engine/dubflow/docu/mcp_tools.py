@@ -227,6 +227,8 @@ def _credit_state(spec: Any, source_id: str) -> dict[str, Any]:
     state: dict[str, Any] = {"creator": creator or None}
     if not creator:
         state["credit_missing"] = True
+    if isinstance(credit.get("licence"), dict):
+        state["licence"] = credit["licence"].get("name")
     return state
 
 
