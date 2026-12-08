@@ -173,7 +173,9 @@ TOOLS = [
           ["project", "voice"]),
     _tool("plan_visuals", "Cut the sources into B-roll slices for every scene (shots, burned-in captions, logos), like the page's "
           "Lập kế hoạch hình ảnh: each slice inside one camera shot (1.8-6.5 s), logos cropped away where possible, heavily "
-          "watermarked sources last, plus a satellite fly-in at the script's coordinates and data slides: the script's CHART "
+          "watermarked sources last, plus the script's ROUTE graphics as route maps opening their scenes (at most 3 route "
+          "maps, 5.5-8 s each, the stops joined on satellite imagery, a dark chart offline), a satellite fly-in at the "
+          "script's coordinates (never in a route's scene) and data slides: the script's CHART "
           "graphics first (5-7.5 s each), then the best number cards (3.5-4.5 s); 4 slides up to 5 minutes of narration, one "
           "more for every full 75 s after that, at most 10, at most half in one act. Smooth and "
           "subject-true: every camera shot is shown once (never A/B/A, never a jump inside one shot), footage of another "

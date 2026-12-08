@@ -21,7 +21,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import audiolib, automix, clean, graphics, infographic, mapgen, overlays, safezone, soundscape
+from . import audiolib, automix, clean, graphics, infographic, mapgen, overlays, routemap, safezone, soundscape
 from .narration import _Status
 from .project import DocuError, Spec, replace, script_path, work_dir, write_json
 from .script import CHAPTERS, load_draft
@@ -551,7 +551,13 @@ def _generated(kind: str, graphic: dict[str, Any], *, index: int, count: int, ba
                ffmpeg: Path, videos: dict[str, Path], runner: Callable, cancelled: Callable[[], bool]) -> tuple[graphics.FrameSource, list[str], dict[str, Any]]:
     """The frames and ASS files of one generated slice, and what its receipt depends on."""
     hud = f"slice-{index:04d}-hud.ass"
-    if kind == "map":
+    if kind == "map" and graphic.get("kind") == "route":
+        # A script's route (ADR-0070): the route drawn on satellite imagery.
+        source, name, info = routemap.build(ffmpeg, work, graphic, count, runner, cancelled)
+        (work / hud).write_text((work / name).read_text(encoding="utf-8"), encoding="utf-8")
+        (work / name).unlink(missing_ok=True)
+        detail = {"map": info}
+    elif kind == "map":
         source, name, info = mapgen.build(ffmpeg, work, graphic, count, bar, runner, cancelled)
         (work / hud).write_text((work / name).read_text(encoding="utf-8"), encoding="utf-8")
         (work / name).unlink(missing_ok=True)
@@ -646,11 +652,14 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 output, receipt = work / name, work / f"slice-{index:04d}.json"
                 # Coded BT.709 since #1089: a slice whose receipt has no matrix is an older BT.601 one, drawn again once.
                 key = {"recipe": RECIPE, "kind": kind, "graphic": graphic, "frames": count, "bar": bar, "overlay": overlay, "matrix": "bt709"}
-                if kind == "map":
+                route = kind == "map" and graphic.get("kind") == "route"
+                if route:
+                    key["tiles"] = routemap.fetch_tiles(graphic, mapgen.tile_folder(work), cancelled=cancel.exists)["tiles"]
+                elif kind == "map":
                     key["tiles"] = mapgen.fetch_tiles(float(graphic["lat"]), float(graphic["lon"]), mapgen.tile_folder(work),
                                                       cancelled=cancel.exists)["tiles"]
                 saved = _receipt(receipt)
-                what = ("bản đồ vệ tinh" if kind == "map" else
+                what = ("bản đồ lộ trình" if route else "bản đồ vệ tinh" if kind == "map" else
                         "biểu đồ" if graphic.get("kind") in infographic.CHART_KINDS else "đồ họa số liệu")
                 status.write(done=index - 1, message=f"Đang dựng {what} ({index}/{len(slices)})")
                 source, ass_files, detail = None, [], {}
