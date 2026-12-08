@@ -15,7 +15,7 @@ import re
 from typing import Any, Sequence
 import unicodedata
 
-from . import units
+from . import charts, units
 from .project import DocuError, Spec, context_path
 
 CHAPTERS = ("HOOK", "PROBLEM", "ENGINEERING_SOLUTION", "CRITICAL_EVALUATION")
@@ -31,7 +31,8 @@ SFX_TAGS = ("wind_high_altitude", "heavy_machinery_hum", "water_turbine_roar", "
             # #1026
             "desert_wind_sand", "electrical_hv_hum", "underground_cavern_rumble", "server_room_cooling", "ocean_waves_offshore",
             "steel_bridge_creak", "steam_pressure_hiss", "sub_zero_ice_crack")
-GRAPHIC_TYPES = ("METRIC_CALLOUT", "LOWER_THIRD", "LABEL")
+# CHART and ROUTE carry data (ADR-0070): a chart of figures from the sources, a journey through named stops.
+GRAPHIC_TYPES = ("METRIC_CALLOUT", "LOWER_THIRD", "LABEL", "CHART", "ROUTE")
 MAX_SCENES = 160
 MAX_NARRATION = 600
 MAX_REFS = 6
@@ -132,13 +133,27 @@ def _refs(value: Any, durations: dict[str, float]) -> tuple[list[dict[str, Any]]
     return refs[:MAX_REFS], dropped
 
 
-def _graphic(value: Any) -> dict[str, str] | None:
+def _graphic(value: Any, notes: list[str] | None = None) -> dict[str, Any] | None:
+    """The scene's graphic, or None. A CHART or ROUTE keeps its data, repaired (``charts``); data that cannot be drawn
+    is dropped with a note in ``notes``, and its title and value stay as a number card."""
     if type(value) is not dict:
         return None
-    graphic = {"type": value.get("type") if value.get("type") in GRAPHIC_TYPES else "METRIC_CALLOUT",
-               "title": _text(value.get("title"), 60), "value": _text(value.get("value"), 60),
-               "subtext": _text(value.get("subtext"), 120)}
-    return graphic if graphic["title"] or graphic["value"] else None
+    graphic: dict[str, Any] = {"type": value.get("type") if value.get("type") in GRAPHIC_TYPES else "METRIC_CALLOUT",
+                               "title": _text(value.get("title"), 60), "value": _text(value.get("value"), 60),
+                               "subtext": _text(value.get("subtext"), 120)}
+    card = bool(graphic["title"] or graphic["value"])
+    if graphic["type"] in ("CHART", "ROUTE"):
+        key = graphic["type"].lower()
+        data, found = (charts.chart if key == "chart" else charts.route)(value.get(key))
+        if data is None:
+            graphic["type"] = "METRIC_CALLOUT"
+            found[-1] += "; đã chuyển thành thẻ số liệu" if card else "; đã bỏ đồ họa này"
+        else:
+            graphic[key] = data
+        if notes is not None:
+            notes.extend(found)
+        return graphic if card or data is not None else None
+    return graphic if card else None
 
 
 def _coordinates(value: Any) -> dict[str, Any] | None:
@@ -204,14 +219,17 @@ def check(draft: Any, spec: Spec, contexts: dict[str, dict[str, Any]]) -> dict[s
             dropped_refs += dropped
             if not refs:
                 scene_notes.append("Chưa có đoạn video nguồn nào khớp với cảnh này")
-            graphic = _graphic(raw.get("on_screen_graphic"))
+            graphic = _graphic(raw.get("on_screen_graphic"), scene_notes)
             sfx = raw.get("ambient_sfx_tag")
             if sfx is not None and sfx not in SFX_TAGS:
                 sfx = None
             acknowledged = [_text(value, 60) for value in raw.get("acknowledged_numbers", [])
                             if type(value) is str and _text(value, 60)][:MAX_ACKNOWLEDGED] \
                 if type(raw.get("acknowledged_numbers")) is list else []
-            spoken = " ".join([narration] + ([graphic["title"], graphic["value"], graphic["subtext"]] if graphic else []))
+            # A chart's values (with their unit, in the film's number format) and table cells are checked like the
+            # narration (ADR-0070); its point labels and a route's coordinates are not figures.
+            spoken = " ".join([narration] + ([graphic["title"], graphic["value"], graphic["subtext"],
+                                              "; ".join(charts.figures(graphic, language))] if graphic else []))
             flagged = units.unverified(spoken, quantities, acknowledged, language)
             for number in flagged:
                 scene_notes.append(f"Số liệu “{number}” không thấy trong nguồn hay bảng quy đổi; hãy kiểm tra")

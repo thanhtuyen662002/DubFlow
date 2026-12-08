@@ -650,7 +650,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                     key["tiles"] = mapgen.fetch_tiles(float(graphic["lat"]), float(graphic["lon"]), mapgen.tile_folder(work),
                                                       cancelled=cancel.exists)["tiles"]
                 saved = _receipt(receipt)
-                status.write(done=index - 1, message=f"Đang dựng {'bản đồ vệ tinh' if kind == 'map' else 'đồ họa số liệu'} ({index}/{len(slices)})")
+                what = ("bản đồ vệ tinh" if kind == "map" else
+                        "biểu đồ" if graphic.get("kind") in infographic.CHART_KINDS else "đồ họa số liệu")
+                status.write(done=index - 1, message=f"Đang dựng {what} ({index}/{len(slices)})")
                 source, ass_files, detail = None, [], {}
                 if not (output.is_file() and saved and saved.get("key") == key and saved.get("encoder") == encoder):
                     source, ass_files, detail = _generated(kind, graphic, index=index, count=count, bar=bar, overlay_ass=overlay_ass, work=work,

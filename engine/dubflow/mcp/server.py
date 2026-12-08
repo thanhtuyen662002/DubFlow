@@ -144,12 +144,16 @@ TOOLS = [
                            "active profile's output_folder (Thư mục kết quả), else the user's Videos"}},
           ["title", "target_minutes", "sources"]),
     _tool("get_script_brief", "What to write the script from: the rules, each chapter's purpose and word budget, the timed source lines "
-          "and the quantity facts with US conversions (a German film: metric, euros and DACH comparisons, German rules). A source "
+          "and the quantity facts with US conversions (a German film: metric, euros and DACH comparisons, German rules), and "
+          "the graphics a scene may carry: number cards, place names, CHART (a line, bars or a table of figures from the "
+          "sources) and ROUTE (a journey through named stops with coordinates). A source "
           "with speech false has no lines; plan_visuals still uses its pictures as B-roll.", {"project": _PROJECT}, ["project"],
           read_only=True),
     _tool("save_script", "Check and save a script you wrote (format in get_script_brief). Numbers the sources do not support are "
           "flagged, not removed; add them to a scene's acknowledged_numbers once checked. A German film's numbers are read in "
-          "German format (1.200 Meter, 2,8 Milliarden Euro).",
+          "German format (1.200 Meter, 2,8 Milliarden Euro). A CHART's values (with its unit) and table cells are checked the "
+          "same way; chart or route data that cannot be drawn is dropped with a review note, its title and value kept as a "
+          "number card.",
           {"project": _PROJECT, "script": {"type": "object"}}, ["project", "script"]),
     _tool("set_film_language", "Switch a project's film language (#1183): de makes a German version for a DACH audience (German "
           "brief, checks, narration with a cloud voice, captions_de.srt), en goes back to English. The script is kept: rewrite "
@@ -169,7 +173,9 @@ TOOLS = [
           ["project", "voice"]),
     _tool("plan_visuals", "Cut the sources into B-roll slices for every scene (shots, burned-in captions, logos), like the page's "
           "Lập kế hoạch hình ảnh: each slice inside one camera shot (1.8-6.5 s), logos cropped away where possible, heavily "
-          "watermarked sources last, plus a satellite fly-in at the script's coordinates and up to 4 data slides. Smooth and "
+          "watermarked sources last, plus a satellite fly-in at the script's coordinates and data slides: the script's CHART "
+          "graphics first (5-7.5 s each), then the best number cards (3.5-4.5 s); 4 slides up to 5 minutes of narration, one "
+          "more for every full 75 s after that, at most 10, at most half in one act. Smooth and "
           "subject-true: every camera shot is shown once (never A/B/A, never a jump inside one shot), footage of another "
           "named subject only in the scenes that name it (a scene citing it without naming it loses that citation), presenter "
           "stretches only where a scene asks for a person, soft/upscaled/blocky stretches after sharp ones (measured from the "

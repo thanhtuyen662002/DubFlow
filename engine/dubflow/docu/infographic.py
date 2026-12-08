@@ -16,6 +16,12 @@ The picture is a dark blue-black canvas (``#0B101B``) with a faint CAD grid
 drifting across it and the scene's own footage blurred behind at 15 %; bars,
 icons and text are drawn by libass and animate in. The scene's number card is
 not drawn over the slide (the slide is the card).
+
+Since ADR-0070 a script's own ``CHART`` (a line, bars or a table of figures
+from the sources, ``chartslides``) is a 5–7.5 s slide too, placed before the
+slides made from number cards, and a longer film gets more slides: 4 up to
+5 minutes of narration, one more for every full 75 s after that, at most 10, at
+most half of them in one act.
 """
 from __future__ import annotations
 
@@ -28,13 +34,19 @@ try:  # in the shipped runtime; the CI lanes that only plan have no numpy, and n
 except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
 
-from . import graphics
+from . import charts, chartslides, graphics
 from .graphics import FPS, HEIGHT, WIDTH, colour, drawing, escape, event, rect
 
 KINDS = ("compare", "share", "scale", "figure")
+CHART_KINDS = charts.CHART_STYLES
 MIN_SECONDS, MAX_SECONDS, SECONDS = 3.5, 4.5, 4.0
+# A chart takes longer to read than one figure.
+CHART_MIN, CHART_MAX = 5.0, 7.5
+CHART_LENGTHS = (6.5, 7.0, 6.0, 7.5, 5.5, CHART_MIN)
 MAX_SLIDES = 4
 PER_ACT = 2
+# Longer films get more slides (ADR-0070): one more for every full EXTRA_EVERY seconds past SHORT_FILM, at most MOST_SLIDES.
+SHORT_FILM, EXTRA_EVERY, MOST_SLIDES = 300.0, 75.0, 10
 SCORES = {"compare": 4.0, "share": 3.0, "scale": 3.0, "figure": 1.5}
 ACT_BONUS = {"PROBLEM": 1.5, "CRITICAL_EVALUATION": 1.5}
 BACKGROUND = "#0B101B"
@@ -60,8 +72,9 @@ _FILLER_DE = {"etwa", "rund", "ungefähr", "fast", "knapp", "ein", "eine", "eine
               "bei", "und", "zu", "ist", "war", "je", "pro", "ca"}
 _ABOUT_DE = ("etwa ", "Etwa ", "rund ", "Rund ", "ungefähr ", "Ungefähr ", "ca. ", "Ca. ")
 # The slide's kind on its header: DATA  //  COMPARE, DATEN  //  VERGLEICH.
-HEADER = {"en": ("DATA", {kind: kind.upper() for kind in KINDS}),
-          "de": ("DATEN", {"compare": "VERGLEICH", "share": "ANTEIL", "scale": "GRÖSSENORDNUNG", "figure": "KENNZAHL"})}
+HEADER = {"en": ("DATA", {**{kind: kind.upper() for kind in KINDS}, "line": "TREND", "bar": "OVERVIEW", "table": "SPECS"}),
+          "de": ("DATEN", {"compare": "VERGLEICH", "share": "ANTEIL", "scale": "GRÖSSENORDNUNG", "figure": "KENNZAHL",
+                           "line": "VERLAUF", "bar": "ÜBERSICHT", "table": "ECKDATEN"})}
 
 
 def _number(text: str, german: bool) -> float:
@@ -89,11 +102,15 @@ def classify(graphic: Any, narration: str = "", language: str = "en") -> dict[st
     if not isinstance(graphic, dict) or graphic.get("type") == "LOWER_THIRD":
         return None
     title, value, subtext = (str(graphic.get(key) or "").strip() for key in ("title", "value", "subtext"))
+    german = language == "de"
+    base = {"title": title[:60], "value": value[:40], "subtext": subtext[:80], **({"language": "de"} if german else {})}
+    data = graphic.get("chart")
+    if graphic.get("type") == "CHART" and isinstance(data, dict) and data.get("style") in CHART_KINDS:
+        # The script's own chart (ADR-0070): drawn as it is, the figures checked with the script.
+        return {"kind": data["style"], **base, **{key: item for key, item in data.items() if key != "style"}}
     if not value:
         return None
-    german = language == "de"
     money_re, percent_re, count_re = (_MONEY_DE, _PERCENT_DE, _COUNT_DE) if german else (_MONEY, _PERCENT, _COUNT)
-    base = {"title": title[:60], "value": value[:40], "subtext": subtext[:80], **({"language": "de"} if german else {})}
     amounts = list(money_re.finditer(subtext))
     if len(amounts) >= 2:
         items = [{"label": _label_before(subtext, match.start(), german) or f"{'Posten' if german else 'Item'} {index + 1}",
@@ -131,42 +148,70 @@ def icon_for(unit: str) -> str:
     return "block"
 
 
+def max_slides(seconds: float) -> int:
+    """How many slides a film of ``seconds`` narration may show: 4 up to 5 minutes, one more for every full 75 s
+    after that, at most 10."""
+    return min(MOST_SLIDES, MAX_SLIDES + int(max(0.0, seconds - SHORT_FILM) // EXTRA_EVERY))
+
+
+def per_act(most: int) -> int:
+    """At most half of a film's slides (and at least 2) in one act."""
+    return max(PER_ACT, (most + 1) // 2)
+
+
 def select(scenes: Sequence[dict[str, Any]], avoid: Sequence[int] = (), language: str = "en") -> dict[int, dict[str, Any]]:
-    """{scene index: slide} for at most four scenes, at most two per act, never next to each other or to ``avoid``.
+    """{scene index: slide}: ``max_slides`` of the film's length (the scenes' slots added up), ``per_act`` of that in
+    one act. The script's own charts come first, in narration order, in any scene but those in ``avoid``. Slides
+    from number cards fill the rest, best first, never next to another slide or to ``avoid``.
 
     ``scenes`` are in narration order with ``chapter_type``, ``on_screen_graphic``, ``narration_text`` and ``slot``.
     """
+    most = max_slides(sum(float(scene.get("slot") or 0.0) for scene in scenes))
+    act_most = per_act(most)
+    chosen: dict[int, dict[str, Any]] = {}
+    acts: dict[str, int] = {}
+    blocked = set(avoid)
     ranked = []
     for index, scene in enumerate(scenes):
         slide = classify(scene.get("on_screen_graphic"), str(scene.get("narration_text") or ""), language)
-        if slide is None or float(scene.get("slot") or 0.0) < MIN_SECONDS:
+        slot = float(scene.get("slot") or 0.0)
+        if slide is None:
+            continue
+        if slide["kind"] in CHART_KINDS:
+            act = str(scene.get("chapter_type"))
+            if slot >= CHART_MIN and index not in avoid and len(chosen) < most and acts.get(act, 0) < act_most:
+                chosen[index] = slide
+                acts[act] = acts.get(act, 0) + 1
+                blocked.add(index)
+            continue
+        if slot < MIN_SECONDS:
             continue
         score = SCORES[slide["kind"]] + ACT_BONUS.get(str(scene.get("chapter_type")), 0.0)
         if slide["kind"] == "scale" and (slide["count"] != int(slide["count"]) or slide["count"] < 6):
             # "1.7 elephants" is a weak picture: a few icons say less than a bar chart or a big number.
             score -= 1.0
         ranked.append((-score, index, slide))
-    chosen: dict[int, dict[str, Any]] = {}
-    per_act: dict[str, int] = {}
-    blocked = set(avoid)
     for _, index, slide in sorted(ranked, key=lambda item: (item[0], item[1])):
         act = str(scenes[index].get("chapter_type"))
-        if len(chosen) >= MAX_SLIDES or per_act.get(act, 0) >= PER_ACT or {index - 1, index, index + 1} & blocked:
+        if len(chosen) >= most or acts.get(act, 0) >= act_most or {index - 1, index, index + 1} & blocked:
             continue
         chosen[index] = slide
-        per_act[act] = per_act.get(act, 0) + 1
+        acts[act] = acts.get(act, 0) + 1
         blocked.add(index)
     return dict(sorted(chosen.items()))
 
 
-def placement(slot: float, minimum: float) -> tuple[float, float] | None:
-    """(offset, length) of a slide in a scene's slot: it opens the scene; footage before or after makes a whole slice."""
-    for length in (SECONDS, MAX_SECONDS, 3.8, 4.2, MIN_SECONDS):
+def placement(slot: float, minimum: float, kind: str = "") -> tuple[float, float] | None:
+    """(offset, length) of a slide in a scene's slot: it opens the scene; footage before or after makes a whole slice.
+    A chart (``kind`` line, bar or table) lasts 5–7.5 s, a slide from a number card 3.5–4.5 s."""
+    chart = kind in CHART_KINDS
+    lengths, low, high = (CHART_LENGTHS, CHART_MIN, CHART_MAX) if chart else ((SECONDS, MAX_SECONDS, 3.8, 4.2, MIN_SECONDS), MIN_SECONDS, MAX_SECONDS)
+    for length in lengths:
         for before in (0.0, minimum, 2.2, 2.6, 3.0):
             after = slot - before - length
             if (before == 0.0 or before >= minimum) and (abs(after) < 1e-6 or after >= minimum):
                 return before, length
-    if MIN_SECONDS <= slot <= MAX_SECONDS + 1e-6:
+    if low <= slot <= high + 1e-6:
         return 0.0, slot
     return None
 
@@ -204,8 +249,11 @@ def _german(slide: dict[str, Any]) -> bool:
 
 def _header(slide: dict[str, Any], seconds: float, top: int) -> list[str]:
     data, kinds = HEADER["de" if _german(slide) else "en"]
+    title = slide["title"].upper() or slide["value"]
+    # A chart's value sits at the top right (ADR-0070): a long title beside it is set smaller.
+    size = 44 if slide["kind"] in CHART_KINDS and slide["title"] and slide["value"] and len(title) > 30 else 56
     rows = [event(0.05, seconds, f"{{\\an7\\pos(120,{top})\\fs24\\1c{colour(TEAL)}\\fad(200,150)}}{data}  //  {escape(kinds[slide['kind']])}", "Mono", 4),
-            event(0.12, seconds, f"{{\\an7\\pos(120,{top + 36})\\fs56\\fad(250,150)\\move(120,{top + 52},120,{top + 36},0,350)}}{escape(slide['title'].upper() or slide['value'])}", "Head", 4)]
+            event(0.12, seconds, f"{{\\an7\\pos(120,{top + 36})\\fs{size}\\fad(250,150)\\move(120,{top + 52},120,{top + 36},0,350)}}{escape(title)}", "Head", 4)]
     rows.append(event(0.15, seconds, drawing(rect(0, 0, 90, 5), f"\\an7\\pos(120,{top + 112})\\1c{colour(AMBER)}\\fscx0\\t(150,600,\\fscx100)"), layer=4))
     return rows
 
@@ -322,7 +370,7 @@ def _figure(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> lis
 def slide_ass(slide: dict[str, Any], seconds: float, bar: int) -> str:
     top, bottom = bar + 44, HEIGHT - bar - 30
     rows = _grid(seconds, bar) + _header(slide, seconds, top)
-    draw = {"compare": _compare, "share": _share, "scale": _scale, "figure": _figure}[slide["kind"]]
+    draw = {"compare": _compare, "share": _share, "scale": _scale, "figure": _figure, **chartslides.DRAW}[slide["kind"]]
     rows += draw(slide, seconds, top, bottom)
     return graphics.ass_head() + "".join(rows)
 
@@ -332,4 +380,4 @@ def frames(footage: np.ndarray | None, count: int) -> graphics.FrameSource:
     return graphics.frames_of(lambda index: still, count)
 
 
-__all__ = ["KINDS", "classify", "frames", "placement", "select", "slide_ass"]
+__all__ = ["CHART_KINDS", "KINDS", "classify", "frames", "max_slides", "placement", "select", "slide_ass"]
