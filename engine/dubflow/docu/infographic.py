@@ -159,14 +159,18 @@ def per_act(most: int) -> int:
     return max(PER_ACT, (most + 1) // 2)
 
 
-def select(scenes: Sequence[dict[str, Any]], avoid: Sequence[int] = (), language: str = "en") -> dict[int, dict[str, Any]]:
+def select(scenes: Sequence[dict[str, Any]], avoid: Sequence[int] = (), language: str = "en", *, most: int | None = None,
+           cards: bool = True) -> dict[int, dict[str, Any]]:
     """{scene index: slide}: ``max_slides`` of the film's length (the scenes' slots added up), ``per_act`` of that in
     one act. The script's own charts come first, in narration order, in any scene but those in ``avoid``. Slides
     from number cards fill the rest, best first, never next to another slide or to ``avoid``.
 
     ``scenes`` are in narration order with ``chapter_type``, ``on_screen_graphic``, ``narration_text`` and ``slot``.
+    The project's plan options (#1202) may set ``most`` instead of the length's, and turn the card slides off
+    (``cards``).
     """
-    most = max_slides(sum(float(scene.get("slot") or 0.0) for scene in scenes))
+    if most is None:
+        most = max_slides(sum(float(scene.get("slot") or 0.0) for scene in scenes))
     act_most = per_act(most)
     chosen: dict[int, dict[str, Any]] = {}
     acts: dict[str, int] = {}
@@ -184,7 +188,7 @@ def select(scenes: Sequence[dict[str, Any]], avoid: Sequence[int] = (), language
                 acts[act] = acts.get(act, 0) + 1
                 blocked.add(index)
             continue
-        if slot < MIN_SECONDS:
+        if slot < MIN_SECONDS or not cards:
             continue
         score = SCORES[slide["kind"]] + ACT_BONUS.get(str(scene.get("chapter_type")), 0.0)
         if slide["kind"] == "scale" and (slide["count"] != int(slide["count"]) or slide["count"] < 6):

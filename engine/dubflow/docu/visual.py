@@ -13,7 +13,7 @@ import traceback
 from typing import Any, Callable
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import clean, continuity, faces, infographic, keywords, look, mapgen, matcher, motion, routemap, safezone, shots, stills, subject
+from . import clean, continuity, faces, infographic, keywords, look, mapgen, matcher, motion, planopts, routemap, safezone, shots, stills, subject
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
@@ -203,10 +203,11 @@ def join_stills(plan: dict[str, Any], stills_of: dict[str, tuple[int, int]]) -> 
         scene["slices"] = joined
 
 
-# Tutorials (#1201): a scene citing a screen recording plays the cited range in order, at 0.5-3x to fit its narration.
-STEP_SPEED = (0.5, 3.0)
+# Tutorials (#1201): a scene citing a screen recording plays the cited range in order, at 0.5-3x to fit its narration
+# (the plan option ``screen_speed``, #1202).
+STEP_SPEED = planopts.SCREEN_SPEED
 # Any footage slice's own speed, set over MCP.
-SPEED_RANGE = (0.25, 4.0)
+SPEED_RANGE = planopts.SPEED_LIMITS
 # A screen source is shown whole: no caption band, logo or crop, and its own fitted frame in the render.
 SCREEN_FRAMING = {"band": None, "zoom": 1.0, "shift": 0.0, "letterbox": 0.0, "clear": True, "shift_x": 0.0, "frame_size": None,
                   "portrait": False, "logos": [], "text_spans": [], "heavy_watermark": False, "usable": True, "fit": True}
@@ -221,14 +222,17 @@ def checked_speed(value: Any) -> float | None:
     return None if abs(float(value) - 1.0) < 1e-6 else round(float(value), 4)
 
 
-def step_order(plan: dict[str, Any], script: dict[str, Any], screens: set[str]) -> list[str]:
+def step_order(plan: dict[str, Any], script: dict[str, Any], screens: set[str],
+               speeds: tuple[float, float] = STEP_SPEED) -> list[str]:
     """Each scene that cites a screen source shows the cited ranges in order, as one piece (#1201).
 
-    The ranges play back to back, sped up or slowed down together to the scene's length within ``STEP_SPEED``. A
-    longer range is cut from its start (its end is not reached), a shorter one holds its last frame. The matcher's
-    shot rules do not apply. A scene with a map or data slide keeps its plan. Returns warnings."""
+    The ranges play back to back, sped up or slowed down together to the scene's length within ``speeds``
+    (``STEP_SPEED``, or the project's ``screen_speed``). A longer range is cut from its start (its end is not reached),
+    a shorter one holds its last frame. The matcher's shot rules do not apply. A scene with a map or data slide keeps
+    its plan. Returns warnings."""
     if not screens:
         return []
+    slowest, fastest = float(speeds[0]), float(speeds[1])
     durations = {source["id"]: float(source["duration"]) for source in plan["sources"]}
     cited = {scene.get("scene_id"): scene.get("matched_source_refs") or [] for chapter in script.get("chapters", [])
              for scene in chapter.get("scenes", [])}
@@ -252,7 +256,7 @@ def step_order(plan: dict[str, Any], script: dict[str, Any], screens: set[str]) 
         if length <= 0:
             continue
         total = sum(end - start for _, start, end in refs)
-        speed = min(STEP_SPEED[1], max(STEP_SPEED[0], total / length))
+        speed = min(fastest, max(slowest, total / length))
         pieces: list[dict[str, Any]] = []
         at = begin
         for number, (source_id, start, end) in enumerate(refs):
@@ -267,14 +271,16 @@ def step_order(plan: dict[str, Any], script: dict[str, Any], screens: set[str]) 
             if last:
                 break
         scene["slices"] = pieces
-        if total / length > STEP_SPEED[1]:
+        if total / length > fastest:
             warnings.append(f"{scene['scene_id']}: đoạn quay màn hình dài {total:.1f} s, lời đọc {length:.1f} s: chiếu nhanh "
-                            f"{STEP_SPEED[1]:g} lần và cắt bớt phần cuối; viết lời dài hơn hoặc trích đoạn ngắn hơn")
+                            f"{fastest:g} lần và cắt bớt phần cuối; viết lời dài hơn hoặc trích đoạn ngắn hơn")
     return warnings
 
 
 def still_motions(run_dir: Path, plan: dict[str, Any], stills_of: dict[str, tuple[int, int]]) -> None:
-    """Every still slice without a motion gets the planner's (``motion.auto``), in film order (ADR-0071)."""
+    """Every still slice without a motion gets the planner's (``motion.auto``, or the project's ``still_motion`` and
+    ``still_amount``, #1202), in film order (ADR-0071)."""
+    options = planopts.load(run_dir)
     count = 0
     for scene in plan["scenes"]:
         for piece in scene["slices"]:
@@ -282,7 +288,7 @@ def still_motions(run_dir: Path, plan: dict[str, Any], stills_of: dict[str, tupl
             if size is None:
                 continue
             if not piece.get("motion"):
-                piece["motion"] = motion.auto(size[0], size[1], count)
+                piece["motion"] = planopts.still_motion(options, size[0], size[1], count)
             count += 1
 
 
@@ -965,10 +971,12 @@ def _hold(timed: list[dict[str, Any]], index: int) -> str:
 
 
 def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: dict[str, Any], place: dict[str, Any] | None,
-                 *, language: str = "en") -> tuple[list[matcher.Scene], dict[str, dict[str, Any]]]:
+                 *, language: str = "en", options: dict[str, Any] | None = None) -> tuple[list[matcher.Scene], dict[str, dict[str, Any]]]:
     """Reserve the script's route maps (``routemap.select``), the satellite fly-in and the data slides (the script's
     charts first, ``infographic.select``) in the scenes' slots (Tier-3); {ref: what to draw}. A German film's maps and
-    slides carry ``"language": "de"`` (#1184), so they are drawn in German."""
+    slides carry ``"language": "de"`` (#1184), so they are drawn in German. ``options`` are the project's plan options
+    (#1202): how many routes and slides, card slides, the route look."""
+    options = options or planopts.DEFAULTS
     by_id = {scene["scene_id"]: (chapter.get("chapter_type"), scene) for chapter in script["chapters"] for scene in chapter["scenes"]}
     rows = []
     for planned in scenes:
@@ -979,12 +987,13 @@ def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: 
     inserts: dict[int, list[matcher.Insert]] = {}
     # The script's routes first (ADR-0070): each a "map" slice drawing a route_NN graphic.
     routes: list[int] = []
-    for number, (index, route) in enumerate(routemap.select(rows).items(), 1):
+    for number, (index, route) in enumerate(routemap.select(rows, options["max_routes"]).items(), 1):
         spot = routemap.placement(rows[index]["slot"], matcher.shortest(scenes[index].max_slice))
         if spot is None:
             continue
         ref = f"route_{number:02d}"
-        graphics[ref] = {**route, "scene_id": scenes[index].scene_id, **({"language": language} if language != "en" else {})}
+        graphics[ref] = {**route, "scene_id": scenes[index].scene_id, **({"language": language} if language != "en" else {}),
+                         **({"look": "chart"} if options["route_look"] == "chart" else {})}
         inserts.setdefault(index, []).append(matcher.Insert("map", spot[0], spot[1], ref))
         routes.append(index)
     # The fly-in never lands in a route's scene.
@@ -999,7 +1008,8 @@ def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: 
         else:
             map_index = None
     avoid = tuple(routes) + (() if map_index is None else (map_index,))
-    for number, (index, slide) in enumerate(infographic.select(rows, avoid, language).items(), 1):
+    for number, (index, slide) in enumerate(infographic.select(rows, avoid, language, most=options["max_slides"],
+                                                               cards=options["card_slides"]).items(), 1):
         spot = infographic.placement(rows[index]["slot"], matcher.shortest(scenes[index].max_slice), slide["kind"])
         if spot is None:
             continue
@@ -1187,7 +1197,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         if any(item.get("failed") for item in people_found.values()):
             warnings.append(FACES_FAILED.format(sources=", ".join(sorted(key for key, item in people_found.items()
                                                                           if item.get("failed")))))
-        place = mapgen.target(script)
+        options = planopts.load(run_dir)
+        place = mapgen.target(script) if options["fly_in"] else None
         if place is not None:
             # Fetched now so the render works offline; without a network the map is drawn as a vector chart.
             status.write(done=done, message="Đang tải ảnh vệ tinh của địa điểm…")
@@ -1196,8 +1207,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         subjects = subjects_of(run_dir, spec, script)
         scenes, graphics = add_graphics(_scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects,
                                                 tuple(source.id for source in sources)), script, timeline, place,
-                                      language=spec.language)
-        routes = [item for item in graphics.values() if item.get("kind") == "route"]
+                                      language=spec.language, options=options)
+        routes = [item for item in graphics.values() if item.get("kind") == "route" and item.get("look") != "chart"]
         if routes:
             # The route maps' tiles too, so the render works offline (ADR-0070).
             status.write(done=done, message="Đang tải ảnh vệ tinh cho bản đồ lộ trình…")
@@ -1249,7 +1260,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                         if crop is not None:
                             piece["crop"] = crop
         join_stills(plan, stills_of)
-        plan["warnings"] += step_order(plan, script, {source.id for source in spec.sources if source.kind == "screen"})
+        plan["warnings"] += step_order(plan, script, {source.id for source in spec.sources if source.kind == "screen"},
+                                       tuple(options["screen_speed"]))
         warning = pool_warning(planned)
         if warning:
             plan["warnings"].append(warning)
@@ -1257,6 +1269,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         plan["warnings"] += apply_motions(run_dir, plan)
         still_motions(run_dir, plan, stills_of)
         plan["flow"] = continuity.analyse(plan, {source.id: source.cuts for source in sources})["summary"]
+        if planopts.changed(options):
+            # The options this plan was made with (#1202): a project without any gets the same plan as before.
+            plan["options"] = planopts.changed(options)
         write_json(run_dir / PLAN, plan)
         count = sum(len(scene["slices"]) for scene in plan["scenes"])
         status.write(state="COMPLETED", done=status.value["total"], message=f"Đã lập kế hoạch: {count} lát cắt")

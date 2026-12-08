@@ -1,8 +1,8 @@
 # ADR-0071: Still pictures, licensed archives and screen tutorials in documentaries
 
-Status: Accepted. Issues #1199 (stills and slice motion), #1200 (licensed archives) and #1201 (screen tutorials),
-epic #1198. Extends ADR-0049 (documentary projects, the visual plan and the rough cut) and ADR-0062 (clean framing,
-hand cuts and credits).
+Status: Accepted. Issues #1199 (stills and slice motion), #1200 (licensed archives), #1201 (screen tutorials) and
+#1202 (plan options), epic #1198. Extends ADR-0049 (documentary projects, the visual plan and the rough cut) and
+ADR-0062 (clean framing, hand cuts and credits).
 
 ## Context
 
@@ -157,6 +157,37 @@ once for the whole project. MCP could choose a slice's footage and crop, but not
      one text.
    - **Large captions.** `set_render_options` `caption_size: large` burns captions at 66 px on a solid dark box, for
      an older audience.
+
+10. **Plan options and scene graphics over MCP** (`planopts.py`, #1202).
+    - **Plan options.** `set_plan_options` keeps the project's options in `plan_options.json`, and `plan_visuals`
+      reads them:
+
+      | Option | Default | Limits |
+      | --- | --- | --- |
+      | `fly_in` (the satellite fly-in) | true | true or false |
+      | `max_slides` | null: by the film's length | 0-10 |
+      | `card_slides` (number cards may become slides; the script's CHARTs always may) | true | true or false |
+      | `max_routes` | 3 | 0-6 |
+      | `route_look` | satellite (a vector chart offline) | satellite or chart |
+      | `still_motion` | auto (`motion.auto`) | auto or a preset |
+      | `still_amount` | 0.12 | 0.02-0.5 |
+      | `screen_speed` (a tutorial step's range) | [0.5, 3] | 0.25-4 |
+
+      Null gives an option back its default. Only the options that differ from their defaults are stored, and a plan
+      records them under `options`. A project without any options plans exactly as before.
+    - **Re-planning.** `set_plan_options` re-plans at once when the project has a plan; with `replan: false` it does
+      not. Hand cuts, motions and speeds are kept. `get_plan_options` gives each option's value, default, limits and
+      meaning. `inspect_timeline_state` shows the values, and `replan_needed` when the plan was made with other
+      options.
+    - **Scene graphics.** `set_scene_graphic` changes or removes one scene's `on_screen_graphic`, of any type. The
+      saved script is checked again as `save_script` checks it:
+      - A figure the sources do not support flags the scene.
+      - Chart or route data that cannot be drawn becomes a number card.
+
+      A graphic is not spoken, so the script's hash, and with it the narration, stays valid. The change is refused if
+      checking again would change the narration or the scenes. Number cards, lower-thirds and STEP banners change at
+      the next render. The plan is marked `replan_needed` so its maps, routes and data slides follow; `replan: true`
+      re-plans at once.
 
 ## Consequences
 

@@ -19,7 +19,8 @@ import stat
 import subprocess
 from typing import Any, Callable
 
-from . import capcut_draft, clean, roughcut, visual
+from . import capcut_draft, clean, planopts, roughcut, visual
+from . import script as docu_script
 from .project import DocuError, load_spec, script_path, spec_path, work_dir, write_json
 from .script import CHAPTERS
 
@@ -195,9 +196,82 @@ def inspect(run: Path) -> dict[str, Any]:
                          **({"picture_size": item["still"]["size"]} if isinstance(item.get("still"), dict) else {}),
                          **_credit_state(spec, item["id"])} for item in plan.get("sources", [])],
             "plan_warnings": plan.get("warnings", []), "plan_flow": plan.get("flow"), "subjects": plan.get("subjects"),
-            "unplaced_graphics": roughcut.unplaced_graphics(plan), "pacing": visual.load_pacing(run), "chapters": chapters,
+            "unplaced_graphics": roughcut.unplaced_graphics(plan), "pacing": visual.load_pacing(run),
+            "plan_options": planopts.load(run), **_replan_state(run, plan), "chapters": chapters,
             "rough_cut": str(run / roughcut.VIDEO) if (run / roughcut.VIDEO).is_file() else None,
             "render_state": render.get("state"), "capcut": _json(work_dir(run) / "capcut.json")}
+
+
+def _replan_state(run: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    """Why the plan needs plan_visuals again (#1202): a scene graphic changed, or the plan options; nothing when fresh."""
+    if not plan.get("scenes"):
+        return {}
+    reasons = [str(item) for item in plan.get("replan_needed") or [] if isinstance(item, str)]
+    if (plan.get("options") or {}) != planopts.changed(planopts.load(run)):
+        reasons.append("tùy chọn kế hoạch (set_plan_options) đã đổi")
+    return {"replan_needed": reasons} if reasons else {}
+
+
+def set_plan_options(run: Path, changes: dict[str, Any], *, replan: bool | None,
+                     replanner: Callable[[Path], dict[str, Any]]) -> dict[str, Any]:
+    """The project's plan options (#1202), then a new plan when it has one (``replan`` false: later)."""
+    options = planopts.save(run, changes)
+    plan = _json(run / "visual_plan.json")
+    planned = isinstance(plan, dict) and isinstance(plan.get("scenes"), list)
+    result: dict[str, Any] = {"options": options, "changed": planopts.changed(options)}
+    if planned and replan is not False:
+        status = replanner(run)
+        if status.get("state") != "COMPLETED":
+            raise DocuError(f"Lập lại kế hoạch hình ảnh không thành công: {status.get('message')}")
+        plan = _json(run / "visual_plan.json") or {}
+        result.update({"replanned": True, "plan_warnings": plan.get("warnings", []), **_unplaced(plan),
+                       "note": "Kế hoạch đã lập lại; dựng lại bản nháp (render_rough_cut) để thấy thay đổi"})
+    else:
+        result.update({"replanned": False, "note": "plan_visuals sẽ dùng các tùy chọn này" if not planned else
+                       "Lập lại kế hoạch (plan_visuals) để áp dụng"})
+    return result
+
+
+def set_scene_graphic(run: Path, scene_id: Any, graphic: Any, *, replan: bool | None,
+                      replanner: Callable[[Path], dict[str, Any]]) -> dict[str, Any]:
+    """Change or remove one scene's on_screen_graphic (#1202), checked like a saved script; the narration stays valid,
+    and the plan is marked for plan_visuals (``replan`` true: at once)."""
+    saved = _json(script_path(run))
+    if not isinstance(saved, dict) or not isinstance(saved.get("chapters"), list):
+        raise DocuError("Dự án chưa có kịch bản: save_script trước")
+    if graphic is not None and not isinstance(graphic, dict):
+        raise DocuError("graphic là một object (định dạng on_screen_graphic của get_script_brief) hoặc null để bỏ")
+    draft = json.loads(json.dumps(saved))
+    target = next((scene for chapter in draft["chapters"] for scene in chapter.get("scenes", [])
+                   if isinstance(scene, dict) and scene.get("scene_id") == scene_id), None)
+    if target is None:
+        raise DocuError(f"Không có cảnh {scene_id} (inspect_timeline_state liệt kê các cảnh)")
+    target["on_screen_graphic"] = graphic
+    spec = load_spec(spec_path(run))
+    checked = docu_script.check(draft, spec, docu_script.load_contexts(run, spec))
+    ids = [scene.get("scene_id") for chapter in saved["chapters"] for scene in chapter.get("scenes", [])]
+    if checked["script_sha256"] != saved.get("script_sha256") or ids != [scene["scene_id"] for scene in docu_script.scenes(checked)]:
+        raise DocuError("Kịch bản đã lưu khác bản DubFlow kiểm tra lại (lời đọc hoặc cảnh sẽ đổi); lưu lại bằng save_script trước")
+    _publish(script_path(run), checked)
+    scene = next(item for item in docu_script.scenes(checked) if item["scene_id"] == scene_id)
+    result: dict[str, Any] = {"scene_id": scene_id, "on_screen_graphic": scene["on_screen_graphic"],
+                              "needs_review": scene["needs_review"], "review_notes": scene["review_notes"]}
+    plan = _json(run / "visual_plan.json")
+    if isinstance(plan, dict) and isinstance(plan.get("scenes"), list):
+        if replan:
+            status = replanner(run)
+            if status.get("state") != "COMPLETED":
+                raise DocuError(f"Lập lại kế hoạch hình ảnh không thành công: {status.get('message')}")
+            plan = _json(run / "visual_plan.json") or {}
+            result.update({"replanned": True, **_unplaced(plan), "note": "Kế hoạch đã lập lại; dựng lại bản nháp (render_rough_cut)"})
+        else:
+            reasons = [item for item in plan.get("replan_needed") or [] if isinstance(item, str)]
+            reason = f"đồ họa cảnh {scene_id} đã đổi"
+            plan["replan_needed"] = reasons + ([reason] if reason not in reasons else [])
+            _publish(run / "visual_plan.json", plan)
+            result.update({"replanned": False, "note": "Lập lại kế hoạch (plan_visuals) để bản đồ, lộ trình và slide số liệu theo "
+                                                       "đồ họa mới; thẻ số, lower-third và STEP đổi ngay ở lần dựng sau"})
+    return result
 
 
 def _slice_state(index: int, piece: dict[str, Any]) -> dict[str, Any]:

@@ -94,16 +94,17 @@ def checked(value: Any) -> dict[str, Any] | None:
     return result
 
 
-def auto(width: int, height: int, index: int) -> dict[str, Any]:
-    """The planner's motion for a still from its shape; ``index`` counts the film's still slices."""
+def auto(width: int, height: int, index: int, amount: float = STILL_AMOUNT) -> dict[str, Any]:
+    """The planner's motion for a still from its shape; ``index`` counts the film's still slices, ``amount`` is its
+    strength (the project's plan option ``still_amount``, #1202)."""
     aspect = width / height
     if aspect >= PANORAMA:
         preset = "pan_right" if index % 2 == 0 else "pan_left"
-        return {"preset": preset, "amount": STILL_AMOUNT, "ease": "smooth"}
+        return {"preset": preset, "amount": amount, "ease": "smooth"}
     if aspect <= TALL:
         # Up a tall picture to its upper part, where faces and roofs usually are.
-        return {"preset": "pan_up", "amount": STILL_AMOUNT, "focus": [0.5, 0.4], "ease": "smooth"}
-    return {"preset": CYCLE[index % len(CYCLE)], "amount": STILL_AMOUNT, "ease": "smooth"}
+        return {"preset": "pan_up", "amount": amount, "focus": [0.5, 0.4], "ease": "smooth"}
+    return {"preset": CYCLE[index % len(CYCLE)], "amount": amount, "ease": "smooth"}
 
 
 def frame_size(width: float, height: float) -> tuple[float, float]:
