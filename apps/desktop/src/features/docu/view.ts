@@ -6,7 +6,8 @@ import {
   NARRATION_SPEEDS, acknowledge, applyFlags, buildRequest, chapterTargetSeconds, completedDocuJobs, estimatedSeconds, flattenScenes,
   hasNarration, moveItem, narrationStale, parseCapcut, parseMcp, parseNarration, parseOpen, parseMcpActivity, parseRender, parseRenderOptions, parseRuns, renderOptionsChanged, parseVisual, parseVoices, planStale,
   CHART_STYLES, CHART_STYLE_NAMES, ROUTE_MODES, ROUTE_MODE_NAMES, chartText, drawnName, drawnScenes, parseChartText, parseRouteText, routeText,
-  calloutTexts, midrollHint, renumberScenes, sourceTitle, wordCount, type BadLine, type CapcutExport, type ChartStyle, type RouteMode, type DocuLabel, type NarrationInfo, type NarrationVoice, type RenderInfo, type VisualInfo,
+  calloutTexts, midrollHint, renumberScenes, sourceTitle, wordCount, MAX_DESCRIPTION, archiveSource, parseArchiveResults, parsePlanOptions, replanReasons,
+  MOTION_NAMES, sliceNotes, sourceDetails, type ArchiveItem, type CreateDocuResult, type PlanOptions, type BadLine, type CapcutExport, type ChartStyle, type RouteMode, type DocuLabel, type NarrationInfo, type NarrationVoice, type RenderInfo, type VisualInfo,
   type DocuJob, type DocuRequest, type DocuRun, type DocuScene, type DocuScript, type FramingPreset, type McpActivity, type GraphicType, type Mood, type OpenDocuRun, type PlanSlice, type SourceForm,
 } from "./model.ts";
 import { parseBrief, writeScript } from "./ai.ts";
@@ -113,7 +114,20 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
                 <label>Video đã hoàn tất<select id="docu-job-select"></select></label>
                 <button id="docu-add-job" class="btn" type="button">Thêm video đã xong</button>
                 <button id="docu-add-file" class="btn" type="button">Thêm video (kèm phụ đề nếu có)</button>
-                <p class="hint">Video không có phụ đề .srt: DubFlow tự nhận dạng lời khi tạo dự án (vài phút mỗi video).</p>
+                <button id="docu-add-image" class="btn" type="button" title="Ảnh tư liệu, bản vẽ, bản đồ: DubFlow dựng thành cảnh có chuyển động Ken Burns">Thêm ảnh tĩnh</button>
+                <p class="hint">Video không có phụ đề .srt: DubFlow tự nhận dạng lời khi tạo dự án (vài phút mỗi video). Ảnh tĩnh: ghi một câu ảnh cho thấy gì, đó là câu nguồn duy nhất của ảnh.</p>
+                <details id="docu-archive" class="docu-archive">
+                  <summary>Kho ảnh/video có giấy phép</summary>
+                  <p class="hint">Tìm trên Wikimedia Commons và Internet Archive qua API chính thức; chỉ ảnh, phim thuộc phạm vi công cộng, CC0, CC BY hoặc CC BY-SA. Tác giả, giấy phép và đường dẫn đi theo file vào phần ghi nguồn của phim.</p>
+                  <label>Tìm<input id="docu-archive-query" maxlength="200" placeholder="Ví dụ: Hoover Dam construction" /></label>
+                  <div class="docu-archive-kinds">
+                    <select id="docu-archive-media" aria-label="Loại"><option value="image">Ảnh</option><option value="video">Phim</option></select>
+                    <select id="docu-archive-source" aria-label="Kho"><option value="all">Cả hai kho</option><option value="commons">Wikimedia Commons</option><option value="archive">Internet Archive</option></select>
+                    <button id="docu-archive-search" class="btn" type="button">Tìm</button>
+                  </div>
+                  <p id="docu-archive-state" class="hint" role="status"></p>
+                  <ul id="docu-archive-results" class="docu-archive-results"></ul>
+                </details>
                 <ol id="docu-source-order" class="docu-source-order"></ol>
               </section>
               <section class="docu-card" aria-labelledby="docu-look-title">
@@ -163,6 +177,19 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
             <section class="docu-card docu-narration docu-visual" aria-labelledby="docu-visual-title">
               <header class="docu-step-head"><span class="docu-step-num">2</span><h3 id="docu-visual-title">Kế hoạch hình ảnh</h3><span id="docu-plan-badge" class="docu-badge"></span></header>
               <p class="hint">Tách cảnh các video nguồn, tránh vùng phụ đề gốc, cắt logo ra ngoài khung rồi chia mỗi cảnh lời đọc thành các lát 1,8–6,5 giây, mỗi lát nằm trọn trong một cú máy và xen kẽ góc máy giữa các nguồn. Tự thêm cảnh bản đồ vệ tinh tại tọa độ của kịch bản và tối đa 4 slide số liệu.</p>
+              <details id="docu-plan-options" class="docu-plan-options">
+                <summary>Tùy chọn kế hoạch</summary>
+                <div class="docu-render-options" role="group" aria-label="Tùy chọn kế hoạch hình ảnh">
+                <label><input id="docu-popt-fly-in" type="checkbox" /> Mở phim bằng cảnh bay vào bản đồ vệ tinh</label>
+                <label>Slide số liệu<select id="docu-popt-max-slides"></select></label>
+                <label><input id="docu-popt-card-slides" type="checkbox" /> Thẻ số liệu cũng có thể thành slide (bỏ chọn: chỉ Biểu đồ)</label>
+                <label>Bản đồ lộ trình tối đa<select id="docu-popt-max-routes"></select></label>
+                <label>Kiểu bản đồ lộ trình<select id="docu-popt-route-look"><option value="satellite">Trên ảnh vệ tinh</option><option value="chart">Bản đồ vẽ (không tải ảnh vệ tinh)</option></select></label>
+                <label>Chuyển động ảnh tĩnh<select id="docu-popt-still-motion"><option value="auto">Tự động theo khổ ảnh</option>${Object.entries(MOTION_NAMES).map(([value, name]) => `<option value="${value}">${name}</option>`).join("")}</select></label>
+                </div>
+                <p id="docu-popt-state" class="hint" role="status"></p>
+              </details>
+              <p id="docu-plan-replan" class="docu-stale" hidden></p>
               <button id="docu-plan" class="btn primary block" type="button">Lập kế hoạch hình ảnh</button>
               <div id="docu-plan-progress" class="docu-narration-progress" hidden>
                 <div class="bar busy-bar"><span id="docu-plan-bar"></span></div>
@@ -178,6 +205,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
               <div class="docu-render-options" role="group" aria-label="Trong bản nháp">
                 <label><input id="docu-opt-graphics" type="checkbox" checked /> Thẻ số liệu và tên địa điểm</label>
                 <label><input id="docu-opt-captions" type="checkbox" /><span id="docu-opt-captions-text"> In phụ đề tiếng Anh lên hình</span></label>
+                <label title="Chữ to trên nền đặc, dễ đọc cho người xem lớn tuổi; dùng khi in phụ đề lên hình"><input id="docu-opt-caption-size" type="checkbox" /> Phụ đề cỡ lớn</label>
                 <label>Nhạc nền<select id="docu-opt-music"><option value="generated">Tự tạo theo không khí từng chương</option><option value="none">Không có</option><option value="file" hidden>File nhạc đã chọn</option></select></label>
                 <button id="docu-opt-music-file" class="btn" type="button">Chọn file nhạc…</button>
                 <label title="Tiếng gió, máy móc, nước… theo thẻ âm thanh của từng cảnh, và tiếng nhấn khi sang hồi mới"><input id="docu-opt-sfx" type="checkbox" checked /> Âm thanh môi trường theo cảnh</label>
@@ -239,6 +267,9 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
   let narrationTimer: ReturnType<typeof setInterval> | undefined;
   let narrationAudio: string | null = null;
   let visual: VisualInfo = { plan: null, status: null };
+  /** The open project's plan options (#1202); null until read. */
+  let planOptions: PlanOptions | null = null;
+  let archiveItems: ArchiveItem[] = [];
   // What the user typed in a chart's or a route's data box, bad lines included, while the scene is being edited.
   const drafts = new WeakMap<DocuScene, string>();
   let visualTimer: ReturnType<typeof setInterval> | undefined;
@@ -286,7 +317,9 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     const previous = select.value;
     select.innerHTML = `<option value="">Chọn video đã hoàn tất…</option>${jobs.map(job => `<option value="${escapeHtml(job.id)}">${escapeHtml(job.displayName)}</option>`).join("")}`;
     if (jobs.some(job => job.id === previous)) select.value = previous;
-    $("#docu-source-order").innerHTML = sourceForms.map((source, index) => `<li><span><strong>${index + 1}. ${escapeHtml(source.title)}</strong><small>${escapeHtml(source.kind === "job" ? videoName(source.outputPath ?? "") : videoName(source.video ?? ""))}</small></span>
+    $("#docu-source-order").innerHTML = sourceForms.map((source, index) => `<li><span><strong>${index + 1}. ${escapeHtml(source.title)}</strong><small>${escapeHtml([
+        source.kind === "job" ? videoName(source.outputPath ?? "") : source.kind === "image" ? `Ảnh tĩnh · ${videoName(source.image ?? "")}` : videoName(source.video ?? ""),
+        source.creator, source.licence].filter(Boolean).join(" · "))}</small>${source.kind === "image" ? `<textarea data-source-description="${index}" rows="2" maxlength="${MAX_DESCRIPTION}" aria-label="Mô tả ảnh ${index + 1}" placeholder="Ảnh cho thấy gì, ở đâu, năm nào (câu nguồn duy nhất của ảnh)">${escapeHtml(source.description ?? "")}</textarea>` : ""}</span>
       <button class="icon-btn" type="button" data-source-move="-1" data-source-index="${index}" aria-label="Di chuyển nguồn ${index + 1} lên">↑</button>
       <button class="icon-btn" type="button" data-source-move="1" data-source-index="${index}" aria-label="Di chuyển nguồn ${index + 1} xuống">↓</button>
       <button class="icon-btn" type="button" data-source-remove="${index}" aria-label="Bỏ nguồn ${index + 1}">×</button></li>`).join("");
@@ -367,7 +400,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     $("#docu-project-view").hidden = !spec;
     $("#docu-project-fields").hidden = Boolean(spec);
     const framing = FRAMING_NAMES;
-    $("#docu-project-info").innerHTML = spec ? `<dt>Nguồn</dt><dd>${spec.sources.map(source => `${escapeHtml(sourceName(source.id))} · ${escapeHtml(source.title)}`).join("<br>")}</dd>
+    // Each source with its kind (a still, a screen recording), who made it and its licence (#1203, TASL).
+    $("#docu-project-info").innerHTML = spec ? `<dt>Nguồn</dt><dd>${spec.sources.map(source => escapeHtml([sourceName(source.id), source.title, ...sourceDetails(source)].join(" · "))).join("<br>")}</dd>
       <dt>Mục tiêu</dt><dd>${spec.target_minutes} phút</dd><dt>Ngôn ngữ phim</dt><dd>${FILM_LANGUAGES[film()]}</dd><dt>Khung hình</dt><dd><select id="docu-framing-change" aria-label="Đổi khung hình">${Object.entries(framing).map(([value, name]) => `<option value="${value}" ${spec.cinematic_framing_preset === value ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select><small id="docu-framing-state" class="hint" role="status"></small></dd>
       <dt>Ghi nguồn cuối video</dt><dd>${spec.burn_end_credits ? "Có" : "Không (chỉ ghi trong mô tả)"}</dd>` : "";
     // The narration, captions and editor speak the film's language.
@@ -436,7 +470,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
       <div class="docu-refs" aria-label="Nguồn dẫn">${refsHtml(scene, chapterIndex, sceneIndex)}</div>
       <div class="docu-slices" data-slices="${escapeHtml(scene.scene_id)}">${slicesHtml(scene)}</div>
       <label>Đồ họa trên màn hình<select data-field="graphic_type" data-chapter="${chapterIndex}" data-scene="${sceneIndex}"><option value="">Không có</option>${GRAPHIC_TYPES.map(type => `<option value="${type}" ${graphic?.type === type ? "selected" : ""}>${GRAPHIC_NAMES[type]}</option>`).join("")}</select></label>
-      <div class="docu-graphic-fields" ${graphic ? "" : "hidden"}><label>Tiêu đề<input data-field="graphic_title" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" value="${escapeHtml(graphic?.title ?? "")}" maxlength="60" /></label><label>Giá trị<input data-field="graphic_value" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" value="${escapeHtml(graphic?.value ?? "")}" maxlength="60" /></label><label>Chú thích<input data-field="graphic_subtext" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" value="${escapeHtml(graphic?.subtext ?? "")}" maxlength="120" /></label></div>
+      <div class="docu-graphic-fields" ${graphic ? "" : "hidden"}><label>Tiêu đề<input data-field="graphic_title" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" value="${escapeHtml(graphic?.title ?? "")}" maxlength="60" /></label><label>Giá trị<input data-field="graphic_value" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" value="${escapeHtml(graphic?.value ?? "")}" maxlength="60" /></label><label>Chú thích<input data-field="graphic_subtext" data-chapter="${chapterIndex}" data-scene="${sceneIndex}" value="${escapeHtml(graphic?.subtext ?? "")}" maxlength="120" /></label>${graphic?.type === "STEP" ? `<small class="hint">Bước hướng dẫn: Tiêu đề là thao tác ngắn gọn (ví dụ: Mở Cài đặt), Giá trị là số bước. Hiện thành băng chữ lớn suốt cảnh; DubFlow tự đánh số theo thứ tự phim.</small>` : ""}</div>
       ${dataHtml(scene, chapterIndex, sceneIndex)}
       <label>Âm thanh nền<select data-field="ambient_sfx_tag" data-chapter="${chapterIndex}" data-scene="${sceneIndex}"><option value="">Không có</option>${AMBIENT_SFX.map(tag => `<option value="${tag}" ${scene.ambient_sfx_tag === tag ? "selected" : ""}>${SFX_NAMES[tag]}</option>`).join("")}</select></label>
       ${reviewHtml(scene, chapterIndex, sceneIndex)}
@@ -476,7 +510,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     if (!planned) return "";
     const seconds = (value: number) => value.toFixed(1).replace(".", ",");
     const drawn = (piece: PlanSlice) => `<span class="docu-ref docu-slice docu-slice-drawn" title="Cảnh dựng tự động">${drawnName(piece, visual.plan)} · ${seconds(piece.duration)} s</span>`;
-    return `<span class="docu-slices-label">Hình:</span>${planned.slices.map(piece => piece.kind ? drawn(piece) : `<button type="button" class="docu-ref docu-slice ${piece.tier ? "far" : ""}" data-seek-source="${escapeHtml(piece.source_id)}" data-seek-start="${piece.start}" data-seek-end="${piece.end}" title="${piece.tier ? "Ngoài đoạn nguồn gợi ý" : "Trong đoạn nguồn gợi ý"}">${escapeHtml(sourceName(piece.source_id))} · ${seconds(piece.start)}–${seconds(piece.end)}</button>`).join("")}${planned.warnings.map(note => `<small class="docu-slice-note">${escapeHtml(sourceNames(note))}</small>`).join("")}`;
+    const notes = (piece: PlanSlice) => sliceNotes(piece).map(note => ` · ${escapeHtml(note)}`).join("");
+    return `<span class="docu-slices-label">Hình:</span>${planned.slices.map(piece => piece.kind ? drawn(piece) : `<button type="button" class="docu-ref docu-slice ${piece.tier ? "far" : ""}" data-seek-source="${escapeHtml(piece.source_id)}" data-seek-start="${piece.start}" data-seek-end="${piece.end}" title="${piece.tier ? "Ngoài đoạn nguồn gợi ý" : "Trong đoạn nguồn gợi ý"}">${escapeHtml(sourceName(piece.source_id))} · ${seconds(piece.start)}–${seconds(piece.end)}${notes(piece)}</button>`).join("")}${planned.warnings.map(note => `<small class="docu-slice-note">${escapeHtml(sourceNames(note))}</small>`).join("")}`;
   }
 
   function renderVisual(): void {
@@ -494,12 +529,67 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     $("#docu-plan-stale").hidden = !planStale(currentScript, narration.timeline, visual.plan);
     badge("#docu-plan-badge", running ? "busy" : !visual.plan ? "todo" : planStale(currentScript, narration.timeline, visual.plan) ? "stale" : "done");
     $("#docu-plan-warnings").innerHTML = (visual.plan?.warnings ?? []).map(note => `<li>${escapeHtml(sourceNames(note))}</li>`).join("");
+    const reasons = running ? [] : replanReasons(visual.plan, planOptions);
+    $("#docu-plan-replan").hidden = !reasons.length;
+    $("#docu-plan-replan").textContent = reasons.length ? `Lập lại kế hoạch hình ảnh để áp dụng: ${reasons.join("; ")}.` : "";
+    renderPlanOptions(running);
     renderRough();
     for (const holder of editor.querySelectorAll<HTMLElement>("[data-slices]")) {
       const card = holder.closest<HTMLElement>("[data-scene-card]");
       const scene = card ? sceneAt(Number(card.dataset.chapter), Number(card.dataset.scene)) : null;
       holder.innerHTML = scene ? slicesHtml(scene) : "";
     }
+  }
+
+  /** The plan options panel (#1202): what the next "Lập kế hoạch hình ảnh" draws and how. */
+  function renderPlanOptions(running: boolean): void {
+    const options = planOptions;
+    const slides = $<HTMLSelectElement>("#docu-popt-max-slides"), routes = $<HTMLSelectElement>("#docu-popt-max-routes");
+    const most = options?.limits.max_slides ?? 8, mostRoutes = options?.limits.max_routes ?? 6;
+    slides.innerHTML = `<option value="">Tự động theo độ dài phim</option>${Array.from({ length: most + 1 }, (_, count) => `<option value="${count}">${count ? `Tối đa ${count}` : "Không có"}</option>`).join("")}`;
+    routes.innerHTML = Array.from({ length: mostRoutes + 1 }, (_, count) => `<option value="${count}">${count ? `${count}` : "Không có (lộ trình thành thẻ số liệu)"}</option>`).join("");
+    // Until the project's options are read, the controls show the defaults (disabled).
+    const shown = options ?? { fly_in: true, max_slides: null, card_slides: true, max_routes: 3, route_look: "satellite", still_motion: "auto" };
+    $<HTMLInputElement>("#docu-popt-fly-in").checked = shown.fly_in;
+    slides.value = shown.max_slides === null ? "" : String(shown.max_slides);
+    $<HTMLInputElement>("#docu-popt-card-slides").checked = shown.card_slides;
+    routes.value = String(shown.max_routes);
+    $<HTMLSelectElement>("#docu-popt-route-look").value = shown.route_look;
+    $<HTMLSelectElement>("#docu-popt-still-motion").value = shown.still_motion;
+    for (const id of ["#docu-popt-fly-in", "#docu-popt-max-slides", "#docu-popt-card-slides", "#docu-popt-max-routes", "#docu-popt-route-look", "#docu-popt-still-motion"]) {
+      $<HTMLInputElement>(id).disabled = running || !selected || !options;
+    }
+  }
+
+  async function loadPlanOptions(): Promise<void> {
+    if (!selected) return;
+    const dir = selected.dir;
+    try {
+      const options = parsePlanOptions(await invoke("docu_plan_options", { dir, changes: null }));
+      if (selected?.dir !== dir) return;
+      planOptions = options;
+      $("#docu-popt-state").textContent = "";
+    } catch (error) {
+      if (selected?.dir !== dir) return;
+      planOptions = null;
+      $("#docu-popt-state").textContent = error instanceof Error ? error.message : String(error);
+    }
+    renderVisual();
+  }
+
+  /** Save one plan option (its default value is saved as null: the option goes back to the code's own). */
+  async function savePlanOption(name: keyof Omit<PlanOptions, "limits" | "changed">, value: unknown): Promise<void> {
+    if (!selected) return;
+    const dir = selected.dir;
+    try {
+      const options = parsePlanOptions(await invoke("docu_plan_options", { dir, changes: { [name]: value } }));
+      if (selected?.dir !== dir) return;
+      planOptions = options;
+      $("#docu-popt-state").textContent = visual.plan ? "Đã lưu; lập lại kế hoạch hình ảnh để áp dụng." : "Đã lưu; dùng khi lập kế hoạch hình ảnh.";
+    } catch (error) {
+      $("#docu-popt-state").textContent = error instanceof Error ? error.message : String(error);
+    }
+    renderVisual();
   }
 
   const BADGES = { todo: "Chưa làm", optional: "Chưa làm · tùy chọn", busy: "Đang chạy", stale: "Cần làm lại", done: "Xong" } as const;
@@ -544,7 +634,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     fileOption.textContent = options.music_path ? `File: ${options.music_path.split(/[\\/]/).pop()}` : "File nhạc đã chọn";
     music.value = options.music;
     $<HTMLSelectElement>("#docu-opt-mix").value = options.mix;
-    for (const id of ["#docu-opt-graphics", "#docu-opt-captions", "#docu-opt-music", "#docu-opt-music-file", "#docu-opt-sfx", "#docu-opt-mix"]) $<HTMLInputElement>(id).disabled = running || !selected;
+    $<HTMLInputElement>("#docu-opt-caption-size").checked = options.caption_size === "large";
+    for (const id of ["#docu-opt-graphics", "#docu-opt-captions", "#docu-opt-music", "#docu-opt-music-file", "#docu-opt-sfx", "#docu-opt-mix", "#docu-opt-caption-size"]) $<HTMLInputElement>(id).disabled = running || !selected;
   }
 
   /** What the next render draws and plays; saved in the project, applied on "Dựng lại bản nháp". */
@@ -554,7 +645,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     try {
       const saved = await invoke("docu_render_options", { dir, graphics: $<HTMLInputElement>("#docu-opt-graphics").checked,
         captions: $<HTMLInputElement>("#docu-opt-captions").checked, music: musicPath ? "file" : $<HTMLSelectElement>("#docu-opt-music").value,
-        musicPath: musicPath ?? null, sfx: $<HTMLInputElement>("#docu-opt-sfx").checked, mix: $<HTMLSelectElement>("#docu-opt-mix").value });
+        musicPath: musicPath ?? null, sfx: $<HTMLInputElement>("#docu-opt-sfx").checked, mix: $<HTMLSelectElement>("#docu-opt-mix").value,
+        captionSize: $<HTMLInputElement>("#docu-opt-caption-size").checked ? "large" : "normal" });
       if (selected?.dir !== dir) return;
       render = { ...render, options: parseRenderOptions(saved) };
       renderRough();
@@ -776,14 +868,16 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     const button = $("#docu-create") as HTMLButtonElement;
     button.disabled = true; $("#docu-setup-state").textContent = "Đang phân tích nguồn…";
     try {
-      const created = await invoke<{ dir: string }>("docu_create", { request });
+      const created = await invoke<CreateDocuResult>("docu_create", { request });
       await refreshRuns();
       const result = parseOpen(await invoke("docu_open", { dir: created.dir }));
       if (!result) throw new Error("Dự án mới chưa mở được.");
       selected = result; playerMode = "source"; currentScript = result.script ?? emptyScript(result.spec.title); narration = result.narration; visual = result.visual; render = result.render; capcut = result.capcut; labels = result.labels;
       $("#docu-project-name").textContent = result.spec.title;
-      setTab("script"); renderRuns(); renderContexts(); renderEditor(); renderProjectInfo(); renderNarration(); followNarration();
-      $("#docu-setup-state").textContent = "Đã tạo dự án và phân tích nguồn.";
+      planOptions = null; planOptionsDir = result.dir;
+      setTab("script"); renderRuns(); renderContexts(); renderEditor(); renderProjectInfo(); renderNarration(); followNarration(); void loadPlanOptions();
+      const notes = (created.notes ?? []).filter((note): note is string => typeof note === "string").map(note => sourceNames(note));
+      $("#docu-setup-state").textContent = ["Đã tạo dự án và phân tích nguồn.", ...notes].join(" ");
     } catch (error) {
       $("#docu-setup-state").textContent = error instanceof Error ? error.message : String(error);
     } finally { button.disabled = false; }
@@ -802,7 +896,10 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
       const brief = film() === "de" ? parseBrief(await invoke("docu_brief", { dir: selected.dir })) : null;
       if (film() === "de" && !brief) throw new Error("Không đọc được hướng dẫn viết kịch bản tiếng Đức của dự án.");
       currentScript = await writeScript(session.provider(), session.read(), { title: selected.spec.title, topic: selected.spec.topic,
-        targetMinutes: selected.spec.target_minutes, brief }, selected.contexts, undefined, (chapter, index, total) => {
+        targetMinutes: selected.spec.target_minutes, brief,
+        // Screen recordings and stills (#1201, ADR-0071): the AI writes a tutorial's STEP scenes from them.
+        kinds: Object.fromEntries(selected.spec.sources.flatMap(source => source.kind ? [[source.id, source.kind]] : [])) },
+        selected.contexts, undefined, (chapter, index, total) => {
         $("#docu-ai-state").textContent = `Đang viết phần ${index}/${total}: ${CHAPTER_NAMES[chapter]}…`;
       });
       renderEditor(); renderNarration();
@@ -817,6 +914,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     catch { $("#docu-runs-empty").textContent = "Không tải được danh sách dự án."; }
   }
 
+  let planOptionsDir: string | undefined;
   async function openRun(dir: string, keepTab = false): Promise<void> {
     try {
       const opened = parseOpen(await invoke("docu_open", { dir }));
@@ -824,7 +922,9 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
       if (!sameDir(selected?.dir, opened.dir)) playerMode = "source";
       selected = opened; currentScript = opened.script ?? emptyScript(opened.spec.title); narration = opened.narration; visual = opened.visual; render = opened.render; capcut = opened.capcut; labels = opened.labels;
       $("#docu-project-name").textContent = opened.spec.title;
-      renderRuns(); renderContexts(); renderEditor(); renderProjectInfo(); renderNarration(); followNarration(); followVisual(); followRender();
+      if (!sameDir(planOptionsDir, opened.dir)) planOptions = null;
+      planOptionsDir = opened.dir;
+      renderRuns(); renderContexts(); renderEditor(); renderProjectInfo(); renderNarration(); followNarration(); followVisual(); followRender(); void loadPlanOptions();
       if (!keepTab) setTab("script");
     } catch (error) { $("#docu-setup-state").textContent = error instanceof Error ? error.message : String(error); }
   }
@@ -894,8 +994,9 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
 
   function newProject(): void {
     selected = null; playerMode = "source"; currentScript = null; sourceForms = []; narration = { audio: null, timeline: null, status: null }; clearInterval(narrationTimer);
-    visual = { plan: null, status: null }; clearInterval(visualTimer);
+    visual = { plan: null, status: null }; clearInterval(visualTimer); planOptions = null; planOptionsDir = undefined;
     render = { video: null, status: null, options: parseRenderOptions(null) }; clearInterval(renderTimer); capcut = null; labels = [];
+    archiveItems = []; $("#docu-archive-results").innerHTML = ""; $("#docu-archive-state").textContent = "";
     $("#docu-project-name").textContent = "Tạo dự án mới";
     $("#docu-title").value = ""; $("#docu-topic").value = ""; $("#docu-minutes").value = "11"; showMidrollHint(); $("#docu-film-language").value = "en"; $("#docu-film-language-hint").hidden = true;
     $("#docu-framing").value = "none"; $("#docu-credits").checked = false; $("#docu-setup-state").textContent = "";
@@ -923,6 +1024,60 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     finally { addingFile = false; $<HTMLButtonElement>("#docu-add-file").disabled = false; }
   }
 
+  const MAX_SOURCES = 15;
+  async function addImageSource(): Promise<void> {
+    if (sourceForms.length >= MAX_SOURCES) { $("#docu-setup-state").textContent = `Tối đa ${MAX_SOURCES} nguồn.`; return; }
+    try {
+      const image = await invoke<string | null>("docu_pick_file", { kind: "image" });
+      if (!image) return;
+      if (sourceForms.some(source => source.kind === "image" && source.image === image)) { $("#docu-setup-state").textContent = "Ảnh này đã có trong danh sách nguồn."; return; }
+      sourceForms.push({ kind: "image", image, description: "", title: videoName(image).replace(/\.[^.]+$/, "") });
+      renderSourcePicker();
+    } catch (error) { $("#docu-setup-state").textContent = error instanceof Error ? error.message : String(error); }
+  }
+
+  /** "Kho ảnh/video có giấy phép" (#1203): the engine searches Wikimedia Commons and the Internet Archive. */
+  async function searchArchives(): Promise<void> {
+    const query = $<HTMLInputElement>("#docu-archive-query").value.trim();
+    const state = $("#docu-archive-state"), button = $<HTMLButtonElement>("#docu-archive-search");
+    if (query.length < 2) { state.textContent = "Nhập ít nhất 2 ký tự để tìm."; return; }
+    button.disabled = true; state.textContent = "Đang tìm trong kho…";
+    try {
+      archiveItems = parseArchiveResults(await invoke("docu_archive_search", { query, source: $<HTMLSelectElement>("#docu-archive-source").value,
+        media: $<HTMLSelectElement>("#docu-archive-media").value }));
+      state.textContent = archiveItems.length ? `${archiveItems.length} kết quả có giấy phép dùng lại.` : "Không có kết quả có giấy phép dùng lại; thử từ khóa tiếng Anh khác.";
+    } catch (error) {
+      archiveItems = [];
+      state.textContent = error instanceof Error ? error.message : String(error);
+    } finally { button.disabled = false; }
+    renderArchive();
+  }
+
+  function renderArchive(): void {
+    $("#docu-archive-results").innerHTML = archiveItems.map((item, index) => `<li><span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml([
+      item.source === "commons" ? "Wikimedia Commons" : "Internet Archive", item.media === "video" ? "Phim" : item.width && item.height ? `${item.width}×${item.height}` : "Ảnh",
+      item.creator, item.date, item.licence].filter(Boolean).join(" · "))}</small>${item.description ? `<small class="docu-archive-about">${escapeHtml(item.description.slice(0, 240))}</small>` : ""}</span>
+      <button class="btn small" type="button" data-archive-add="${index}">Thêm</button></li>`).join("");
+  }
+
+  async function addArchiveItem(index: number, button: HTMLButtonElement): Promise<void> {
+    const item = archiveItems[index];
+    if (!item) return;
+    if (sourceForms.length >= MAX_SOURCES) { $("#docu-archive-state").textContent = `Tối đa ${MAX_SOURCES} nguồn.`; return; }
+    button.disabled = true;
+    $("#docu-archive-state").textContent = `Đang tải ${item.title}…`;
+    try {
+      const source = archiveSource(await invoke("docu_archive_download", { source: item.source, id: item.id, file: null }));
+      if (!source) throw new Error("Không đọc được file vừa tải.");
+      const path = source.image ?? source.video;
+      if (!sourceForms.some(other => (other.image ?? other.video) === path)) sourceForms.push(source);
+      renderSourcePicker();
+      $("#docu-archive-state").textContent = `Đã thêm ${source.title}${source.licence ? ` (${source.licence})` : ""}.`;
+    } catch (error) {
+      $("#docu-archive-state").textContent = error instanceof Error ? error.message : String(error);
+    } finally { button.disabled = false; }
+  }
+
   $("#docu-refresh").addEventListener("click", () => void refreshRuns());
   $("#docu-minutes").addEventListener("change", showMidrollHint);
   $("#docu-film-language").addEventListener("change", () => { $("#docu-film-language-hint").hidden = $("#docu-film-language").value !== "de"; });
@@ -948,6 +1103,24 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     sourceForms.push({ kind: "job", outputPath: job.outputPath, title: sourceTitle(job) }); renderSourcePicker();
   });
   $("#docu-add-file").addEventListener("click", () => void addFileSource());
+  $("#docu-add-image").addEventListener("click", () => void addImageSource());
+  $("#docu-archive-search").addEventListener("click", () => void searchArchives());
+  $("#docu-archive-query").addEventListener("keydown", event => { if ((event as KeyboardEvent).key === "Enter") { event.preventDefault(); void searchArchives(); } });
+  $("#docu-archive-results").addEventListener("click", event => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-archive-add]");
+    if (button) void addArchiveItem(Number(button.dataset.archiveAdd), button);
+  });
+  $("#docu-source-order").addEventListener("input", event => {
+    const field = (event.target as HTMLElement).closest<HTMLTextAreaElement>("[data-source-description]");
+    const source = field ? sourceForms[Number(field.dataset.sourceDescription)] : undefined;
+    if (field && source?.kind === "image") source.description = field.value;
+  });
+  $("#docu-popt-fly-in").addEventListener("change", () => void savePlanOption("fly_in", $<HTMLInputElement>("#docu-popt-fly-in").checked ? null : false));
+  $("#docu-popt-max-slides").addEventListener("change", () => { const value = $<HTMLSelectElement>("#docu-popt-max-slides").value; void savePlanOption("max_slides", value === "" ? null : Number(value)); });
+  $("#docu-popt-card-slides").addEventListener("change", () => void savePlanOption("card_slides", $<HTMLInputElement>("#docu-popt-card-slides").checked ? null : false));
+  $("#docu-popt-max-routes").addEventListener("change", () => void savePlanOption("max_routes", Number($<HTMLSelectElement>("#docu-popt-max-routes").value)));
+  $("#docu-popt-route-look").addEventListener("change", () => { const value = $<HTMLSelectElement>("#docu-popt-route-look").value; void savePlanOption("route_look", value === "satellite" ? null : value); });
+  $("#docu-popt-still-motion").addEventListener("change", () => { const value = $<HTMLSelectElement>("#docu-popt-still-motion").value; void savePlanOption("still_motion", value === "auto" ? null : value); });
   $("#docu-source-order").addEventListener("click", event => {
     const target = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
     if (!target) return;
@@ -964,7 +1137,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
   $("#docu-narrate").addEventListener("click", () => void narrate());
   $("#docu-plan").addEventListener("click", () => void makePlan());
   $("#docu-render").addEventListener("click", () => void makeRoughCut());
-  for (const id of ["#docu-opt-graphics", "#docu-opt-captions", "#docu-opt-music", "#docu-opt-sfx", "#docu-opt-mix"]) $(id).addEventListener("change", () => void saveRenderOptions());
+  for (const id of ["#docu-opt-graphics", "#docu-opt-captions", "#docu-opt-music", "#docu-opt-sfx", "#docu-opt-mix", "#docu-opt-caption-size"]) $(id).addEventListener("change", () => void saveRenderOptions());
   $("#docu-opt-music-file").addEventListener("click", async () => {
     const path = await invoke("docu_pick_file", { kind: "music" }).catch(() => null) as string | null;
     if (path) void saveRenderOptions(path);
@@ -981,7 +1154,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     if (!render.video || !settings.edit) return;
     // The first draft gets the script's on-screen graphics; a saved draft is kept as it is.
     // A rough cut that already burns the number cards gets none again in the editor's first draft.
-    const callouts = calloutTexts(currentScript, narration.timeline, labels, { graphics: !render.status?.overlays?.graphics, skip: drawnScenes(visual.plan) });
+    const callouts = calloutTexts(currentScript, narration.timeline, labels, { graphics: !render.status?.overlays?.graphics, skip: drawnScenes(visual.plan), language: film() });
     settings.edit({ outputPath: render.video, displayName: currentScript?.project_title || selected?.spec.title || "documentary.mp4" },
       edit => callouts.reduce((draft, callout) => addText(draft, callout.at, callout.text, callout.look, callout.seconds), edit));
   });

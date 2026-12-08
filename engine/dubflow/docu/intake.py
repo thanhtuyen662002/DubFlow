@@ -281,8 +281,9 @@ def create_project(*, title: str, topic: str, target_minutes: int, framing: str,
         # Drone, stock and timelapse clips are pictures only: they join the B-roll pool, with no lines to cite or numbers to vouch for.
         notes.insert(0, f"{', '.join(silent)}: không nghe thấy lời nói (B-roll chỉ có nhạc/tiếng nền); vẫn dùng làm hình, "
                         "nhưng không có câu nguồn nào để trích hay để xác nhận số liệu")
-    if pictures:
-        notes.append(f"{', '.join(sorted(pictures))}: ảnh tĩnh, dựng từ ảnh gốc với chuyển động Ken Burns (set_slice_motion để "
+    stills_ = sorted(source.id for source in spec.sources if source.kind == "still")
+    if stills_:
+        notes.append(f"{', '.join(stills_)}: ảnh tĩnh, dựng từ ảnh gốc với chuyển động Ken Burns (set_slice_motion để "
                      "chọn chuyển động); mô tả ảnh (description) là câu nguồn duy nhất của ảnh")
     screens = sorted(source.id for source in spec.sources if source.kind == "screen")
     if screens:
@@ -291,6 +292,21 @@ def create_project(*, title: str, topic: str, target_minutes: int, framing: str,
     if notes:
         result["notes"] = notes
     return result
+
+
+PAGE_KEYS = {"video", "image", "subtitles", "title", "description", "creator", "url", "platform", "kind", "licence"}
+
+
+def prepare_source(run: Path, source_id: str, item: Any, *, app_root: Path, model_root: Path, ffmpeg: Path, ffprobe: Path,
+                   language: str = "zh", notes: list[str]) -> dict[str, Any]:
+    """One source the desktop page adds (#1203): a still picture, a screen recording or a licensed archive file,
+    checked and prepared as ``create_project`` prepares it (the still's clip, the recording's steps, the archive's
+    credit and licence from its download record). Returns its spec entry."""
+    if not isinstance(item, dict) or set(item) - PAGE_KEYS:
+        raise DocuError("Nguồn: video hoặc image, kèm subtitles, title, description, creator nếu có")
+    _check_sources([item])
+    return _spec_source(run, source_id, _with_download(item), app_root=app_root, model_root=model_root, ffmpeg=ffmpeg,
+                        ffprobe=ffprobe, language=language, recognise=None, progress=None, notes=notes)
 
 
 def _kinds(summary: list[dict[str, Any]], spec: Any) -> list[dict[str, Any]]:

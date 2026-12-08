@@ -1,7 +1,7 @@
 # ADR-0071: Still pictures, licensed archives and screen tutorials in documentaries
 
-Status: Accepted. Issues #1199 (stills and slice motion), #1200 (licensed archives), #1201 (screen tutorials) and
-#1202 (plan options), epic #1198. Extends ADR-0049 (documentary projects, the visual plan and the rough cut) and
+Status: Accepted. Issues #1199 (stills and slice motion), #1200 (licensed archives), #1201 (screen tutorials),
+#1202 (plan options) and #1203 (the Phim tài liệu page), epic #1198. Extends ADR-0049 (documentary projects, the visual plan and the rough cut) and
 ADR-0062 (clean framing, hand cuts and credits).
 
 ## Context
@@ -188,6 +188,32 @@ once for the whole project. MCP could choose a slice's footage and crop, but not
       checking again would change the narration or the scenes. Number cards, lower-thirds and STEP banners change at
       the next render. The plan is marked `replan_needed` so its maps, routes and data slides follow; `replan: true`
       re-plans at once.
+
+11. **The Phim tài liệu page** (#1203). The page offers what MCP offers, through the same engine code:
+    - **Sources.**
+      - "Thêm ảnh tĩnh" adds a picture with a one-line description, its only source line.
+      - A still, and a file DubFlow downloaded (an `info.json` beside it), is prepared by the engine's `source`
+        command, `intake.prepare_source`, as `add_sources` prepares it. That gives a still's clip, a recording's steps,
+        and an archive file's credit and licence.
+      - Plain files and DubFlow jobs are prepared as before.
+      - The project's source list names stills, screen recordings, creators and licences.
+    - **Kho ảnh/video có giấy phép.** The `archive-search` and `archive-download` commands call `archives.search`
+      and `archives.download`, as `search_archives` and `download_archive_item` do. A file is saved in
+      Videos\DubFlow Sources and added with its credit.
+    - **Plan.**
+      - Each slice shows its motion, its speed and a step's hold.
+      - The cut editor sets a still's motion preset (keeping the planned strength) and a footage cut's speed
+        (0.25-4). A cut sends only what was chosen there, so a planned step keeps its speed and hold.
+    - **Options.**
+      - "Phụ đề cỡ lớn" sets `caption_size`.
+      - "Tùy chọn kế hoạch" sets `fly_in`, `max_slides`, `card_slides`, `max_routes`, `route_look` and
+        `still_motion` through the `plan-options` command. It also says when the plan was made with other options
+        or after a scene graphic changed.
+    - **Script.**
+      - The editor offers `STEP` (Bước hướng dẫn); Chỉnh sửa shows it as one banner text.
+      - The page's AI writes `STEP` under `intake.STEP_RULES`, word for word, and learns which sources are screen
+        recordings or stills.
+      - A project of plain videos asks the AI exactly as before.
 
 ## Consequences
 
