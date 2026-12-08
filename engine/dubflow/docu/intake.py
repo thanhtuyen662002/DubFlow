@@ -71,7 +71,8 @@ CHART_RULES = (
     "Where a scene follows a journey, a line, a pipeline or a shipping route through named places, make it a ROUTE "
     "(title, optional value such as the length from the sources): mode road, rail, ship, flight or walk, and 2-8 "
     "stops {{name, lat, lng}} in travel order with their real coordinates (4 decimal places); DubFlow draws the stops "
-    "joined leg by leg (straight lines, arcs for flights) on satellite imagery, at most 3 routes a film."
+    "joined leg by leg (straight lines, arcs for flights) on satellite imagery as a 5.5-8 s map opening the scene, "
+    "so give that scene at least 5.5 s of narration; at most 3 routes a film."
 )
 RULES = RULES.replace("{chart}", CHART_RULES.format(unit_example="\"million passengers\", \"km\", \"%\", \"$ billion\""))
 GRAPHIC_FORMAT = ("null or {type, title, value, subtext}; type CHART adds chart {style: line|bar|table, unit?, points: "

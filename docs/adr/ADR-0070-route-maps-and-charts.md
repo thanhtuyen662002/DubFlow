@@ -1,6 +1,6 @@
 # ADR-0070: Route maps and charts from data in documentaries
 
-Status: Accepted. Issue #1192 (epic #1191). Extends ADR-0049 (documentary projects, the script format and the Tier-3
+Status: Accepted. Issues #1192 (charts) and #1193 (route maps), epic #1191. Extends ADR-0049 (documentary projects, the script format and the Tier-3
 generated pictures) and ADR-0069 (a German film's words on the picture).
 
 ## Context
@@ -73,12 +73,40 @@ stops had nowhere to go. The desktop page and the editor dropped anything else.
      slot allows).
    - Slides from number cards fill the rest as before: 3.5–4.5 s, best first, never next to another slide or the map.
    - A film of 5 minutes or less gets exactly the slides it got before.
-6. **Fallback.** A `CHART` that no slide draws (a short slot, the cap reached, a cut edit) shows its number card, as a
-   card whose slide was cut does since #1173. So does a `ROUTE` until route maps are drawn (#1193).
-7. **Writers.**
+6. **Route maps** (`routemap.py`, placed by `visual.add_graphics`, drawn by `roughcut`).
+   - A film draws at most 3 routes: the first `ROUTE` graphics in narration order whose scene has a slot of at least
+     5.5 s and whose stops fit one view. Each opens its scene as a `map` slice of 5.5–8 s (7 s when the slot allows),
+     with the ref `route_NN` and a graphic of `kind` `route`. Footage fills the rest of the slot in whole slices.
+   - Routes are placed before the fly-in and the data slides. The fly-in never lands in a route's scene, and no data
+     slide is drawn there.
+   - **Picture:** Esri World Imagery tiles covering the 1920 × 1080 frame at the route's zoom. They come from the
+     fly-in's source, are graded the same way and are kept in the same tile folder. The middle of the stops sits at
+     (960, 620), below the header.
+   - **Offline:** planning fetches the tiles so the render works offline. A render that has fewer than three quarters
+     of them draws the route on a dark chart with lines of latitude and longitude (`VECTOR CHART // OFFLINE`, in
+     German `VEKTORKARTE // OFFLINE`). The render receipt depends on the tiles present, so a route drawn offline is
+     drawn again once its tiles are there.
+   - **Drawn by libass:**
+     - the header `ROUTE // RAIL` with the mode as ROAD, RAIL, SEA, AIR or ON FOOT (German STRASSE, BAHN, SEEWEG, FLUG,
+       ZU FUSS), the title or `A → B`, and the value at the top right;
+     - the legs drawing themselves at an even speed: straight lines, an arc bowed towards the top of the frame for a
+       flight, dashed for a ship or a walk;
+     - each stop's marker and name as the line reaches it, the name on the side away from its legs, the last stop in
+       amber with a pulse;
+     - the length of the straight legs, labelled as such: `STRAIGHT-LINE ≈ 313 MI` in an English film, `LUFTLINIE ≈
+       504 KM` in a German one;
+     - the imagery credit.
+   - No routing service is called. DubFlow does not know the road, track or sea lane between two stops, so the legs
+     are straight and the distance says so.
+   - A drawn route hides its scene's number card (`roughcut.slide_scenes`), like a data slide.
+7. **Fallback.** A `CHART` that no slide draws (a short slot, the cap reached, a cut edit) shows its number card, as a
+   card whose slide was cut does since #1173. So does a `ROUTE` that no map draws: a slot under 5.5 s, a fourth route,
+   or a cut edit.
+8. **Writers.**
    - `get_script_brief` lists `CHART` and `ROUTE` in `graphic_types` and describes them in `format.on_screen_graphic`.
      Its rules (`intake.CHART_RULES`, in the English and German rules) say when to use them and with which limits.
-   - The MCP descriptions of `get_script_brief`, `save_script` and `plan_visuals` say the same.
+   - The MCP descriptions of `get_script_brief`, `save_script` and `plan_visuals` say the same; `plan_visuals` also
+     says how many route maps a film gets and how long they last.
 
 ## Compatibility
 
@@ -86,7 +114,8 @@ stops had nowhere to go. The desktop page and the editor dropped anything else.
   earlier script has neither type (an unknown type was saved as `METRIC_CALLOUT`), so it reads, checks and hashes as
   before.
 - A plan's slide graphics keep the `infographic` slice kind and `info_NN` refs; a chart slide's graphic has `kind`
-  `line`, `bar` or `table` and the chart's data. Plans and render receipts of earlier films are unchanged.
+  `line`, `bar` or `table` and the chart's data. A route map is a `map` slice with a `route_NN` ref whose graphic has
+  `kind` `route`, `mode`, `stops`, `title` and `value`. Plans and render receipts of earlier films are unchanged.
 - The desktop page drops a graphic type it does not know when it saves a script. #1194 teaches it `CHART` and `ROUTE`
   in the same release.
 
@@ -95,3 +124,5 @@ stops had nowhere to go. The desktop page and the editor dropped anything else.
 - A film can show figures from the sources as a line, bars or a table, and gets more data slides as it gets longer.
 - Charts are only as good as the figures the writer copies from the sources; the number check flags the rest, as it
   does for narration.
+- A film can follow a journey through named places on satellite imagery. The legs are straight lines between the
+  script's coordinates, never the real road or track, and a stop's place is only as right as its coordinates.
