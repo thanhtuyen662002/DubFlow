@@ -8,7 +8,9 @@ import { fitsFilm } from "./language.ts";
 
 type Ask = typeof askJson;
 /** `brief` is the engine's script brief (intake.script_brief, MCP get_script_brief): a German film is written from it. */
-export type ScriptProject = { title: string; topic: string; targetMinutes: number; brief?: ScriptBrief | null };
+/** ``kinds``: the sources that are not plain videos (#1201, ADR-0071): "screen" recordings (whose lines are steps) and
+ * "still" pictures; left out or empty, the request is as before. */
+export type ScriptProject = { title: string; topic: string; targetMinutes: number; brief?: ScriptBrief | null; kinds?: Record<string, string> };
 export type BriefChapter = { chapter_type: ChapterType; purpose: string; target_seconds: number; word_budget: number };
 /** What the page's AI needs of the brief: the film's rules, each act's purpose and budget, the source lines and facts. */
 export type ScriptBrief = { language: "en" | "de"; rules: string; chapters: BriefChapter[]; source_lines: string; quantity_facts: string };
@@ -31,7 +33,7 @@ const ROUTE = { type: "object", properties: {
   stops: { type: "array", items: { type: "object", properties: { name: { type: "string" }, lat: { type: "number" }, lng: { type: "number" } }, required: ["name", "lat", "lng"], additionalProperties: false } },
 }, required: ["mode", "stops"], additionalProperties: false };
 const GRAPHIC = { anyOf: [
-  { type: "object", properties: { type: { type: "string", enum: ["METRIC_CALLOUT", "LOWER_THIRD"] }, ...CARD_TEXT },
+  { type: "object", properties: { type: { type: "string", enum: ["METRIC_CALLOUT", "LOWER_THIRD", "STEP"] }, ...CARD_TEXT },
     required: ["type", "title", "value", "subtext"], additionalProperties: false },
   { type: "object", properties: { type: { type: "string", enum: ["CHART"] }, ...CARD_TEXT, chart: CHART },
     required: ["type", "title", "value", "subtext", "chart"], additionalProperties: false },
@@ -71,6 +73,9 @@ export const STORY_RULES = [
  * (engine/dubflow/docu/intake.py CHART_RULES). */
 export const CHART_RULES = "Where a scene walks through three or more related figures from the sources (a value over the years, several items side by side, the specs of two or three things), make it a CHART instead (title, optional value, subtext for the source): style line for values over time (2-12 points), bar to compare 2-8 items (values of 0 or more), table for 2-6 rows of up to 4 columns; points are {label, value} with value a plain number and the unit once in unit (\"million passengers\", \"km\", \"%\", \"$ billion\"; a unit starting with $ goes before the number). Every value and table cell comes from source_lines or quantity_facts in the film's units, else it is flagged; DubFlow draws the script's charts first as full-screen data slides of 5-7.5 s. Where a scene follows a journey, a line, a pipeline or a shipping route through named places, make it a ROUTE (title, optional value such as the length from the sources): mode road, rail, ship, flight or walk, and 2-8 stops {name, lat, lng} in travel order with their real coordinates (4 decimal places); DubFlow draws the stops joined leg by leg (straight lines, arcs for flights) on satellite imagery as a 5.5-8 s map opening the scene, so give that scene at least 5.5 s of narration; at most 3 routes a film.";
 
+/** A tutorial's STEP graphic (#1201): word for word the engine's rules (engine/dubflow/docu/intake.py STEP_RULES). */
+export const STEP_RULES = "A source of kind screen is a screen recording whose source_lines are its steps (\"Step 2: Open Settings\"). In a tutorial, one scene is one step: cite that step's range of the recording, in order, and give the scene a STEP graphic (title: the instruction in a few plain words, value: the step number); DubFlow plays the cited range in order at 0.5-3x to fit the narration and shows the step as a large banner for the whole scene. Write for viewers of 50 and over: one action per scene, the exact name of each button or menu, no jargon.";
+
 /** How the schema's CHART fields are filled (every field is required). */
 const CHART_FIELDS = "A CHART of style line or bar leaves columns and rows empty; a table leaves points empty and unit \"\".";
 
@@ -81,7 +86,7 @@ Story rules:
 ${STORY_RULES.map(rule => `- ${rule}`).join("\n")}
 Scenes are 20–50 words (about 8–20 seconds of narration). Each scene cites 1–4 matched_source_refs copied from the source_lines whose content it uses; the visuals are cut from those ranges, so prefer lines that show what is being said. Mix sources across consecutive scenes when they cover the same thing.
 narration_text is only the spoken words: no stage directions, headings, emojis or quotes from the transcript. visual_search_tags are 2–4 short English shot descriptions ("aerial dam view", "concrete pouring").
-on_screen_graphic is non-null only in a scene whose narration speaks a key number: METRIC_CALLOUT (title, value, subtext such as a comparison) or LOWER_THIRD (a place or name). ${CHART_RULES} ${CHART_FIELDS} ambient_sfx_tag is one listed tag or null. recommended_bgm_mood is one listed mood for the whole act.
+on_screen_graphic is non-null only in a scene whose narration speaks a key number: METRIC_CALLOUT (title, value, subtext such as a comparison) or LOWER_THIRD (a place or name). ${CHART_RULES} ${STEP_RULES} ${CHART_FIELDS} ambient_sfx_tag is one listed tag or null. recommended_bgm_mood is one listed mood for the whole act.
 Continue from chapters_already_written without repeating them: its last line is where this act's first scene picks up. Stay close to word_budget.`;
 
 function chapterSchema(chapter: ChapterType): Record<string, unknown> {
@@ -132,11 +137,19 @@ Continue from chapters_already_written without repeating them: its last line is 
       chapter: { type: chapter, purpose: act.purpose, target_seconds: act.target_seconds, word_budget: act.word_budget },
       ...(chapter === "HOOK" ? { also_return: "project_title: a YouTube-style German title (at most 100 characters); target_Coordinates_3D: the exact site's coordinates (the building or plant itself, 4 decimal places, not the city centre) only when the sources name the place, else null" } : {}),
       moods: MOODS, ambient_sfx_tags: AMBIENT_SFX,
+      ...sourceKinds(project),
       source_lines: brief.source_lines,
       quantity_facts: brief.quantity_facts || "(none found)",
       chapters_already_written: written(previous),
     }) }],
   };
+}
+
+/** The sources that are screen recordings or stills, as MCP's brief marks them ({source_id: kind}); nothing for a
+ * project of plain videos. */
+function sourceKinds(project: ScriptProject): { source_kinds?: Record<string, string> } {
+  const kinds = Object.fromEntries(Object.entries(project.kinds ?? {}).filter(([, kind]) => kind === "screen" || kind === "still"));
+  return Object.keys(kinds).length ? { source_kinds: kinds } : {};
 }
 
 export function chapterRequest(project: ScriptProject, chapter: ChapterType, contexts: readonly SourceContext[], previous: readonly DocuChapter[]): JsonRequest {
@@ -149,6 +162,7 @@ export function chapterRequest(project: ScriptProject, chapter: ChapterType, con
         word_budget: chapterWordBudget(project.targetMinutes, chapter) },
       ...(chapter === "HOOK" ? { also_return: "project_title: a YouTube-style English title (at most 100 characters); target_Coordinates_3D: the exact site's coordinates (the building or plant itself, 4 decimal places, not the city centre) only when the sources name the place, else null" } : {}),
       moods: MOODS, ambient_sfx_tags: AMBIENT_SFX,
+      ...sourceKinds(project),
       source_lines: sourceLines(contexts).join("\n"),
       quantity_facts: quantityLines(contexts).join("\n") || "(none found)",
       chapters_already_written: written(previous),

@@ -12,6 +12,10 @@ use std::os::windows::process::CommandExt;
 use crate::{control_root, display_path, fail, python_json, review_dir, version_root, CREATE_NO_WINDOW};
 
 const VIDEO_EXTENSIONS: [&str; 7] = ["mp4", "mov", "mkv", "webm", "avi", "m4v", "flv"];
+/// Still pictures a documentary takes as sources (ADR-0071; engine/dubflow/docu/project.py IMAGE_SUFFIXES).
+const IMAGE_EXTENSIONS: [&str; 7] = ["jpg", "jpeg", "png", "webp", "bmp", "tif", "tiff"];
+/// A still's description is its only source line (engine/dubflow/docu/intake.py `_check_sources`).
+const DESCRIPTION_LIMIT: usize = 2000;
 const PREFIX: &str = "Phim tai lieu - ";
 const TRANSCRIPT_LIMIT: u64 = 32 * 1024 * 1024;
 const MANIFEST_LIMIT: u64 = 8 * 1024 * 1024;
@@ -65,6 +69,12 @@ struct DocuSourceInput {
     video: Option<String>,
     subtitles: Option<String>,
     title: String,
+    /// A still picture (#1203, ADR-0071): kind "image".
+    #[serde(default)]
+    image: Option<String>,
+    /// What the still shows, in a sentence or two: its only source line.
+    #[serde(default)]
+    description: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +86,9 @@ struct ResolvedSource {
     transcript: Option<PathBuf>,
     origin_url: Option<String>,
     credit: Option<Value>,
+    /// What the engine prepares as MCP's add_sources does (#1203): a still (its clip and its line), or a file DubFlow
+    /// downloaded, whose info.json gives its credit, a screen recording's steps or an archive file's licence.
+    page: Option<Value>,
 }
 
 fn text(value: &str, limit: usize, required: bool) -> bool {
@@ -139,7 +152,8 @@ fn resolve_job(output_path: &str, title: &str) -> Result<ResolvedSource, String>
         let url = credit.get("url").and_then(Value::as_str).filter(|url| !url.trim().is_empty()).map(str::to_owned);
         (url, Some(credit))
     } else { (None, None) };
-    Ok(ResolvedSource { id: String::new(), title: title.to_owned(), video: source_path, transcript: Some(transcript), origin_url, credit })
+    Ok(ResolvedSource { id: String::new(), title: title.to_owned(), video: source_path, transcript: Some(transcript), origin_url, credit,
+        page: None })
 }
 
 /// The framing looks a project may use; clean crops every slice to its own text-free window (ADR-0062).
@@ -159,11 +173,14 @@ fn resolve_sources(request: &DocuRequest) -> Result<Vec<ResolvedSource>, String>
         if !text(&source.title, 120, true) { return Err(fail(format!("Nguồn {}: tiêu đề từ 1 đến 120 ký tự", index + 1))); }
         let mut result = match source.kind.as_str() {
             "job" => {
-                if source.video.is_some() || source.subtitles.is_some() { return Err(fail(format!("Nguồn {}: trường file không hợp lệ", index + 1))); }
+                if source.video.is_some() || source.subtitles.is_some() || source.image.is_some() || source.description.is_some() {
+                    return Err(fail(format!("Nguồn {}: trường file không hợp lệ", index + 1)));
+                }
                 resolve_job(source.output_path.as_deref().unwrap_or_default(), &source.title)?
             }
             "file" => {
                 if source.output_path.is_some() { return Err(fail(format!("Nguồn {}: đường dẫn job không hợp lệ", index + 1))); }
+                if source.image.is_some() || source.description.is_some() { return Err(fail(format!("Nguồn {}: trường file không hợp lệ", index + 1))); }
                 let video = absolute_file(source.video.as_deref().unwrap_or_default(), &VIDEO_EXTENSIONS, None)
                     .map_err(|_| fail(format!("Nguồn {}: chọn video MP4, MOV, MKV, WEBM, AVI, M4V hoặc FLV", index + 1)))?;
                 let transcript = match source.subtitles.as_deref().filter(|value| !value.is_empty()) {
@@ -171,7 +188,23 @@ fn resolve_sources(request: &DocuRequest) -> Result<Vec<ResolvedSource>, String>
                         .map_err(|_| fail(format!("Nguồn {}: chọn phụ đề SRT không quá 8 MB", index + 1)))?),
                     None => None,
                 };
-                ResolvedSource { id: String::new(), title: source.title.clone(), video, transcript, origin_url: None, credit: None }
+                let page = downloaded(&video).then(|| file_item(&video, transcript.as_deref(), &source.title));
+                ResolvedSource { id: String::new(), title: source.title.clone(), video, transcript, origin_url: None, credit: None, page }
+            }
+            "image" => {
+                if source.output_path.is_some() || source.video.is_some() || source.subtitles.is_some() {
+                    return Err(fail(format!("Nguồn {}: trường file không hợp lệ", index + 1)));
+                }
+                let image = absolute_file(source.image.as_deref().unwrap_or_default(), &IMAGE_EXTENSIONS, None)
+                    .map_err(|_| fail(format!("Nguồn {}: chọn ảnh JPG, PNG, WEBP, BMP hoặc TIFF", index + 1)))?;
+                let description = source.description.as_deref().unwrap_or_default().trim();
+                if !text(description, DESCRIPTION_LIMIT, false) {
+                    return Err(fail(format!("Nguồn {}: mô tả ảnh tối đa {DESCRIPTION_LIMIT} ký tự", index + 1)));
+                }
+                let mut item = json!({ "image": display_path(&image), "title": source.title.trim() });
+                if !description.is_empty() { item["description"] = json!(description); }
+                ResolvedSource { id: String::new(), title: source.title.clone(), video: image, transcript: None, origin_url: None, credit: None,
+                    page: Some(item) }
             }
             _ => return Err(fail(format!("Nguồn {}: loại nguồn không hợp lệ", index + 1))),
         };
@@ -179,6 +212,27 @@ fn resolve_sources(request: &DocuRequest) -> Result<Vec<ResolvedSource>, String>
         resolved.push(result);
     }
     Ok(resolved)
+}
+
+/// A file DubFlow downloaded has its record beside it (`info.json`: a site's video, a screen recording, an archive file).
+fn downloaded(video: &Path) -> bool {
+    video.parent().is_some_and(|folder| folder.join("info.json").is_file())
+}
+
+/// The engine's source item for a file (engine/dubflow/docu/intake.py `prepare_source`).
+fn file_item(video: &Path, subtitles: Option<&Path>, title: &str) -> Value {
+    let mut item = json!({ "video": display_path(video), "title": title.trim() });
+    if let Some(path) = subtitles { item["subtitles"] = json!(display_path(path)); }
+    item
+}
+
+/// The item handed to the engine as a file in the source's own work folder, removed once it is read.
+const SOURCE_REQUEST: &str = "page_source.json";
+
+fn source_args(dir: &Path, id: &str, item: &Path, root: &Path, models: &Path) -> Vec<OsString> {
+    vec!["-m".into(), "engine.dubflow.docu".into(), "source".into(), "--run-dir".into(), dir.into(), format!("--id={id}").into(),
+        "--item".into(), item.into(), "--app-root".into(), root.join("app").into(), "--model-root".into(), models.into(),
+        "--ffmpeg".into(), root.join("runtime/media/ffmpeg.exe").into(), "--ffprobe".into(), root.join("runtime/media/ffprobe.exe").into()]
 }
 
 fn output_dir(base: &Path, title: &str, seed: &str) -> PathBuf {
@@ -328,18 +382,38 @@ pub async fn docu_create(request: DocuRequest) -> Result<Value, String> {
     let work = output.join(".dubflow-work");
     fs::create_dir(&work).map_err(|_| fail("Không tạo được thư mục làm việc phim tài liệu"))?;
     let mut sources = sources;
-    for source in sources.iter_mut().filter(|source| source.transcript.is_none()) {
-        let out = work.join("sources").join(&source.id);
-        let root = version_root()?;
-        let result = python_json(transcribe_args(&source.video, &out, &root, &control_root()?.join("models")), "bộ nhận dạng lời").await?;
-        if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
-        source.transcript = Some(out.join("transcript.json"));
+    let mut spec_sources: Vec<Value> = Vec::with_capacity(sources.len());
+    let mut notes: Vec<Value> = Vec::new();
+    for source in sources.iter_mut() {
+        if let Some(item) = &source.page {
+            // A still or a downloaded file: prepared by the engine exactly as MCP's add_sources prepares it (#1203).
+            let folder = work.join("sources").join(&source.id);
+            fs::create_dir_all(&folder).map_err(|_| fail("Không tạo được thư mục nguồn của phim tài liệu"))?;
+            let request = folder.join(SOURCE_REQUEST);
+            fs::write(&request, serde_json::to_vec(item).map_err(|_| fail("Không ghi được nguồn phim tài liệu"))?)
+                .map_err(|_| fail("Không ghi được nguồn phim tài liệu"))?;
+            let root = version_root()?;
+            let result = python_json(source_args(&output, &source.id, &request, &root, &control_root()?.join("models")), "bộ chuẩn bị nguồn").await;
+            let _ = fs::remove_file(&request);
+            let result = result?;
+            if result["state"] != "COMPLETED" || result["source"]["id"] != source.id.as_str() { return Err(fail(script_error(&result))); }
+            notes.extend(result["notes"].as_array().cloned().unwrap_or_default());
+            spec_sources.push(result["source"].clone());
+            continue;
+        }
+        if source.transcript.is_none() {
+            let out = work.join("sources").join(&source.id);
+            let root = version_root()?;
+            let result = python_json(transcribe_args(&source.video, &out, &root, &control_root()?.join("models")), "bộ nhận dạng lời").await?;
+            if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
+            source.transcript = Some(out.join("transcript.json"));
+        }
+        spec_sources.push(json!({
+            "id": source.id, "title": source.title, "video": display_path(&source.video),
+            "transcript": source.transcript.as_deref().map(display_path),
+            "origin_url": source.origin_url, "credit": source.credit,
+        }));
     }
-    let spec_sources: Vec<Value> = sources.iter().map(|source| json!({
-        "id": source.id, "title": source.title, "video": display_path(&source.video),
-        "transcript": source.transcript.as_deref().map(display_path),
-        "origin_url": source.origin_url, "credit": source.credit,
-    })).collect();
     let spec = spec_value(&request, film_language(&request)?, spec_sources);
     let spec_path = work.join("spec.json");
     let bytes = serde_json::to_vec(&spec).map_err(|_| fail("Không tạo được spec phim tài liệu"))?;
@@ -349,7 +423,7 @@ pub async fn docu_create(request: DocuRequest) -> Result<Value, String> {
     let summary = python_json(context_args(&spec_path, &ffprobe), "bộ xử lý phim tài liệu").await?;
     if summary["state"] != "COMPLETED" { return Err(fail(script_error(&summary))); }
     let result_sources = summary.get("sources").and_then(Value::as_array).cloned().unwrap_or_default();
-    Ok(json!({ "dir": display_path(&output), "sources": result_sources }))
+    Ok(json!({ "dir": display_path(&output), "sources": result_sources, "notes": notes }))
 }
 
 #[tauri::command]
@@ -649,29 +723,36 @@ pub async fn docu_slices(dir: String, scenes: Value) -> Result<Value, String> {
     Ok(result)
 }
 
-fn options_args(dir: &Path, graphics: bool, captions: bool, music: &str, music_path: Option<&Path>, sfx: Option<bool>, mix: Option<&str>) -> Vec<OsString> {
+#[allow(clippy::too_many_arguments)]
+fn options_args(dir: &Path, graphics: bool, captions: bool, music: &str, music_path: Option<&Path>, sfx: Option<bool>, mix: Option<&str>,
+                caption_size: Option<&str>) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["-m".into(), "engine.dubflow.docu".into(), "options".into(), "--run-dir".into(), dir.into(),
         "--graphics".into(), graphics.to_string().into(), "--captions".into(), captions.to_string().into(), "--music".into(), music.into()];
     if let Some(path) = music_path { args.extend(["--music-path".into(), path.into()]); }
     // Left out, the saved choice stays (callers that only move the cards and music, such as the layer split).
     if let Some(sfx) = sfx { args.extend(["--sfx".into(), sfx.to_string().into()]); }
     if let Some(mix) = mix { args.extend(["--mix".into(), mix.into()]); }
+    if let Some(size) = caption_size { args.extend(["--caption-size".into(), size.into()]); }
     args
 }
 
 /// What the next rough cut draws (number cards, captions) and plays (music bed); saved in the project.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn docu_render_options(dir: String, graphics: bool, captions: bool, music: String, music_path: Option<String>,
-                                 sfx: Option<bool>, mix: Option<String>) -> Result<Value, String> {
+                                 sfx: Option<bool>, mix: Option<String>, caption_size: Option<String>) -> Result<Value, String> {
     let dir = docu_dir(&dir)?;
     if !["generated", "file", "none"].contains(&music.as_str()) { return Err(fail("Lựa chọn nhạc nền không hợp lệ")); }
+    // #1201: "large" captions on a solid box, for viewers of 50 and over.
+    if caption_size.as_deref().is_some_and(|size| !["normal", "large"].contains(&size)) { return Err(fail("Cỡ phụ đề không hợp lệ")); }
     if mix.as_deref().is_some_and(|mix| !["auto", "standard", "mega"].contains(&mix)) { return Err(fail("Lựa chọn hậu kỳ âm thanh không hợp lệ")); }
     let path = match music_path.as_deref().filter(|value| !value.is_empty()) {
         Some(value) => Some(absolute_file(value, &["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"], Some(512 * 1024 * 1024))
             .map_err(|_| fail("Chọn file nhạc MP3, WAV, M4A, AAC, FLAC, OGG hoặc OPUS"))?),
         None => None,
     };
-    let result = python_json(options_args(&dir, graphics, captions, &music, path.as_deref(), sfx, mix.as_deref()), "bộ xử lý phim tài liệu").await?;
+    let result = python_json(options_args(&dir, graphics, captions, &music, path.as_deref(), sfx, mix.as_deref(), caption_size.as_deref()),
+        "bộ xử lý phim tài liệu").await?;
     if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
     Ok(result["options"].clone())
 }
@@ -732,7 +813,7 @@ pub async fn docu_layers(dir: String) -> Result<Value, String> {
     } else {
         None
     };
-    let result = python_json(options_args(&dir, false, false, "none", None, layered.then_some(false), None), "bộ xử lý phim tài liệu").await?;
+    let result = python_json(options_args(&dir, false, false, "none", None, layered.then_some(false), None, None), "bộ xử lý phim tài liệu").await?;
     if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
     let root = version_root()?;
     spawn_job(&dir, &RENDER_JOB, render_args(&dir, &root))?;
@@ -827,6 +908,80 @@ pub async fn docu_brief(dir: String) -> Result<Value, String> {
     Ok(result["brief"].clone())
 }
 
+/// The kinds the page's licensed archive search asks for (engine/dubflow/docu/archives.py SOURCES, MEDIA).
+const ARCHIVE_SOURCES: [&str; 2] = ["commons", "archive"];
+const ARCHIVE_MEDIA: [&str; 2] = ["image", "video"];
+
+/// A short line of text for the engine: no control characters, 1..=`limit` characters.
+fn short_text(value: &str, limit: usize) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= limit && !value.chars().any(char::is_control)
+}
+
+fn archive_search_args(query: &str, source: &str, media: &str) -> Vec<OsString> {
+    // "--name=value": a query or an id starting with "-" stays a value.
+    vec!["-m".into(), "engine.dubflow.docu".into(), "archive-search".into(), format!("--query={query}").into(),
+        format!("--source={source}").into(), format!("--media={media}").into()]
+}
+
+fn archive_download_args(source: &str, id: &str, file: Option<&str>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec!["-m".into(), "engine.dubflow.docu".into(), "archive-download".into(),
+        format!("--source={source}").into(), format!("--id={id}").into()];
+    if let Some(file) = file { args.push(format!("--file={file}").into()); }
+    args
+}
+
+/// "Kho ảnh/video có giấy phép" (#1203): the engine asks Wikimedia Commons' and the Internet Archive's public APIs, as
+/// MCP's search_archives does; only public-domain, CC0, CC BY and CC BY-SA items come back.
+#[tauri::command]
+pub async fn docu_archive_search(query: String, source: String, media: String) -> Result<Value, String> {
+    let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !short_text(&query, 200) || query.chars().count() < 2 { return Err(fail("Nhập từ 2 đến 200 ký tự để tìm")); }
+    if !(source == "all" || ARCHIVE_SOURCES.contains(&source.as_str())) || !ARCHIVE_MEDIA.contains(&media.as_str()) {
+        return Err(fail("Kho hoặc loại tìm kiếm không hợp lệ"));
+    }
+    let result = python_json(archive_search_args(&query, &source, &media), "bộ tìm kho ảnh có giấy phép").await?;
+    if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
+    Ok(result)
+}
+
+/// Download one item found by `docu_archive_search` into Videos\DubFlow Sources with its info.json (author, licence,
+/// page), as MCP's download_archive_item does; the licence is read again from the archive. Returns the source to add.
+#[tauri::command]
+pub async fn docu_archive_download(source: String, id: String, file: Option<String>) -> Result<Value, String> {
+    if !ARCHIVE_SOURCES.contains(&source.as_str()) { return Err(fail("Kho không hợp lệ")); }
+    if !short_text(&id, 250) || file.as_deref().is_some_and(|name| !short_text(name, 250)) { return Err(fail("Mục trong kho không hợp lệ")); }
+    let result = python_json(archive_download_args(&source, &id, file.as_deref()), "bộ tải kho ảnh có giấy phép").await?;
+    if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
+    Ok(result)
+}
+
+/// The changed plan options handed to the engine as a file (engine/dubflow/docu/planopts.py).
+const PLAN_OPTIONS_REQUEST: &str = ".dubflow-work/plan_options_request.json";
+
+fn plan_options_args(dir: &Path, changes: Option<&Path>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec!["-m".into(), "engine.dubflow.docu".into(), "plan-options".into(), "--run-dir".into(), dir.into()];
+    if let Some(path) = changes { args.extend(["--set".into(), path.into()]); }
+    args
+}
+
+/// The project's plan options (#1202), as MCP's get_plan_options gives them (value, default, limits); `changes`
+/// ({option: value, or null for the default}) saves some first. The next "Lập kế hoạch hình ảnh" uses them.
+#[tauri::command]
+pub async fn docu_plan_options(dir: String, changes: Option<Value>) -> Result<Value, String> {
+    let dir = docu_dir(&dir)?;
+    let request = dir.join(PLAN_OPTIONS_REQUEST);
+    if let Some(changes) = &changes {
+        let map = changes.as_object().filter(|map| !map.is_empty() && map.len() <= 32).ok_or_else(|| fail("Không có tùy chọn nào để lưu"))?;
+        fs::write(&request, serde_json::to_vec(map).map_err(|_| fail("Tùy chọn không hợp lệ"))?)
+            .map_err(|_| fail("Không lưu được tùy chọn kế hoạch"))?;
+    }
+    let result = python_json(plan_options_args(&dir, changes.is_some().then_some(request.as_path())), "bộ xử lý phim tài liệu").await;
+    if changes.is_some() { let _ = fs::remove_file(&request); }
+    let result = result?;
+    if result["state"] != "COMPLETED" { return Err(fail(script_error(&result))); }
+    Ok(result["options"].clone())
+}
+
 /// Pick a local documentary video or subtitle through the host file dialog.
 #[tauri::command]
 pub fn docu_pick_file(kind: String) -> Result<Option<String>, String> {
@@ -834,6 +989,7 @@ pub fn docu_pick_file(kind: String) -> Result<Option<String>, String> {
     let file = match kind.as_str() {
         "video" => dialog.set_title("Chọn video nguồn").add_filter("Video", &VIDEO_EXTENSIONS).pick_file(),
         "subtitles" => dialog.set_title("Chọn phụ đề SRT").add_filter("Phụ đề SRT", &["srt"]).pick_file(),
+        "image" => dialog.set_title("Chọn ảnh nguồn").add_filter("Ảnh", &IMAGE_EXTENSIONS).pick_file(),
         "music" => dialog.set_title("Chọn file nhạc nền").add_filter("Nhạc", &["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]).pick_file(),
         _ => return Err(fail("Loại file phim tài liệu không hợp lệ")),
     };
@@ -934,6 +1090,62 @@ mod tests {
     }
 
     #[test]
+    fn stills_and_downloaded_files_go_through_the_engine() {
+        // #1203: a still picture (with its description) and a file DubFlow downloaded (info.json beside it) are prepared
+        // by the engine's `source`, as MCP's add_sources prepares them; a plain file keeps the app's own path.
+        let base = std::env::temp_dir().join(format!("dubflow-docu-still-{}", std::process::id()));
+        let (video, subtitles) = file_fixture(&base);
+        let image = base.join("dam.jpg");
+        fs::write(&image, b"jpeg").unwrap();
+        let still = json!({"kind":"image","image":display_path(&image),"description":"  The dam in 1994.  ","title":"Archive photo"});
+        let resolved = resolve_sources(&request(vec![still.clone(), local_source(&video, &subtitles, "Tour")])).unwrap();
+        assert_eq!(resolved[0].page.as_ref().unwrap(), &json!({"image": display_path(&image), "title": "Archive photo", "description": "The dam in 1994."}));
+        assert!(resolved[1].page.is_none(), "a plain file stays as before");
+        let bare = json!({"kind":"image","image":display_path(&image),"title":"Photo"});
+        assert!(resolve_sources(&request(vec![bare, still.clone()])).unwrap()[0].page.as_ref().unwrap().get("description").is_none());
+        for bad in [json!({"kind":"image","image":display_path(&video),"title":"Not a picture"}),
+                    json!({"kind":"image","image":"relative.jpg","title":"Relative"}),
+                    json!({"kind":"image","image":display_path(&image),"video":display_path(&video),"title":"Both"}),
+                    json!({"kind":"image","image":display_path(&image),"subtitles":display_path(&subtitles),"title":"Lines"}),
+                    json!({"kind":"image","image":display_path(&image),"description":"x".repeat(2001),"title":"Long"}),
+                    json!({"kind":"file","video":display_path(&video),"description":"x","title":"Text on a video"}),
+                    json!({"kind":"job","outputPath":"C:/a/final_vi.mp4","image":display_path(&image),"title":"Job"})] {
+            assert!(resolve_sources(&request(vec![bad.clone(), still.clone()])).is_err(), "{bad}");
+        }
+        // A downloaded file: its record beside it sends it through the engine, subtitles and all.
+        fs::write(base.join("info.json"), json!({"provider": "Internet Archive", "kind": "video"}).to_string()).unwrap();
+        let resolved = resolve_sources(&request(vec![local_source(&video, &subtitles, " Film "), still])).unwrap();
+        assert_eq!(resolved[0].page.as_ref().unwrap(),
+            &json!({"video": display_path(&video), "title": "Film", "subtitles": display_path(&subtitles)}));
+        let args: Vec<String> = source_args(Path::new("C:/run"), "src_02", Path::new("C:/run/item.json"), Path::new("C:/v"), Path::new("C:/m"))
+            .iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert_eq!(&args[..6], ["-m", "engine.dubflow.docu", "source", "--run-dir", "C:/run", "--id=src_02"]);
+        assert!(args.contains(&"C:/m".to_owned()) && args.iter().any(|arg| arg.ends_with("ffprobe.exe")));
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn archive_and_plan_option_commands() {
+        let strings = |args: Vec<OsString>| args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        assert_eq!(strings(archive_search_args("-dam 1950", "all", "image")),
+            ["-m", "engine.dubflow.docu", "archive-search", "--query=-dam 1950", "--source=all", "--media=image"]);
+        assert_eq!(strings(archive_download_args("archive", "-item", Some("a b.mp4"))),
+            ["-m", "engine.dubflow.docu", "archive-download", "--source=archive", "--id=-item", "--file=a b.mp4"]);
+        assert_eq!(strings(archive_download_args("commons", "File:Dam.jpg", None)).len(), 5);
+        assert!(short_text("File:Dam.jpg", 250) && !short_text(" ", 250) && !short_text("a\nb", 250) && !short_text(&"x".repeat(251), 250));
+        assert_eq!(strings(plan_options_args(Path::new("C:/run"), None)), ["-m", "engine.dubflow.docu", "plan-options", "--run-dir", "C:/run"]);
+        assert_eq!(strings(plan_options_args(Path::new("C:/run"), Some(Path::new("C:/run/o.json"))))[5..], ["--set", "C:/run/o.json"]);
+        let large = strings(options_args(Path::new("C:/run"), true, true, "none", None, None, None, Some("large")));
+        assert_eq!(large[large.len() - 2..], ["--caption-size", "large"]);
+        use tauri::async_runtime::block_on;
+        assert!(block_on(docu_archive_search("x".into(), "all".into(), "image".into())).is_err());
+        assert!(block_on(docu_archive_search("dam".into(), "flickr".into(), "image".into())).is_err());
+        assert!(block_on(docu_archive_search("dam".into(), "all".into(), "audio".into())).is_err());
+        assert!(block_on(docu_archive_download("all".into(), "File:Dam.jpg".into(), None)).is_err());
+        assert!(block_on(docu_archive_download("archive".into(), "item\u{0}".into(), None)).is_err());
+    }
+
+    #[test]
     fn resolves_job_transcript_manifest_verbatim_path_and_credit() {
         let base = std::env::temp_dir().join(format!("dubflow-docu-job-{}", std::process::id()));
         let job = base.join("DubFlow Output/job - vi");
@@ -1012,11 +1224,11 @@ mod tests {
 
     #[test]
     fn options_command_passes_every_choice() {
-        let args = options_args(Path::new(r"C:\run"), true, false, "file", Some(Path::new(r"C:\music.mp3")), Some(false), Some("mega"));
+        let args = options_args(Path::new(r"C:\run"), true, false, "file", Some(Path::new(r"C:\music.mp3")), Some(false), Some("mega"), None);
         let text: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
         assert_eq!(text, ["-m", "engine.dubflow.docu", "options", "--run-dir", r"C:\run", "--graphics", "true", "--captions", "false",
             "--music", "file", "--music-path", r"C:\music.mp3", "--sfx", "false", "--mix", "mega"]);
-        let kept = options_args(Path::new(r"C:\run"), false, false, "none", None, None, None);
+        let kept = options_args(Path::new(r"C:\run"), false, false, "none", None, None, None, None);
         assert!(!kept.iter().any(|arg| arg == "--sfx"));
     }
 

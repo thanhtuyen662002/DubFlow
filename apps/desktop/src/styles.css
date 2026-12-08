@@ -1864,6 +1864,19 @@ label.cover-docu-row { justify-content: flex-start; cursor: pointer; }
 .docu-source-order strong { font-size: 12px; font-weight: 600; }
 .docu-source-order small { color: var(--text-3); font-size: 10.5px; }
 .docu-source-order .icon-btn { flex: none; width: 26px; height: 26px; font-size: 13px; }
+/* #1203: a still's description under its name; the licensed archive search; the plan options. */
+.docu-source-order textarea { margin-top: 4px; font-size: 11.5px; resize: vertical; }
+.docu-archive, .docu-plan-options { display: grid; gap: 6px; margin: 4px 0; }
+.docu-archive summary, .docu-plan-options summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.docu-archive[open], .docu-plan-options[open] { padding: 6px; border: 1px solid var(--line); border-radius: 7px; }
+.docu-archive-kinds { display: flex; gap: 4px; }
+.docu-archive-kinds select { flex: 1; min-width: 0; }
+.docu-archive-results { display: grid; gap: 4px; max-height: 320px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.docu-archive-results li { display: flex; align-items: center; gap: 6px; padding: 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--canvas); }
+.docu-archive-results li > span { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.docu-archive-results strong { overflow: hidden; font-size: 12px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.docu-archive-results small { color: var(--text-3); font-size: 10.5px; }
+.docu-archive-results .docu-archive-about { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 .docu-summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; margin: 0; padding: 10px; border-radius: 8px; background: var(--canvas); font-size: 12.5px; }
 .docu-summary dt { color: var(--text-3); }
 .docu-summary dd { margin: 0; font-variant-numeric: tabular-nums; }

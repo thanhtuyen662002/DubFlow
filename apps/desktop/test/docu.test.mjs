@@ -283,7 +283,7 @@ assert.equal(planStale({ chapters: [] }, timed, null), false, "no plan is not st
 
 // Rough cut (phase 2b-2).
 // #1026: the auto mix is the default for a project that never chose a mix.
-const defaultOptions = { graphics: true, captions: false, music: "generated", music_path: null, sfx: true, mix: "auto" };
+const defaultOptions = { graphics: true, captions: false, music: "generated", music_path: null, sfx: true, mix: "auto", caption_size: "normal" };
 assert.deepEqual(parseRender({ video: "D:/run/documentary.mp4", status: { state: "COMPLETED", done: 6, total: 6, message: "ok" } }),
   { video: "D:/run/documentary.mp4", status: { state: "COMPLETED", done: 6, total: 6, message: "ok" }, options: defaultOptions });
 assert.deepEqual(parseRender({ video: 5, status: { state: "?" } }), { video: null, status: null, options: defaultOptions });
@@ -291,7 +291,7 @@ assert.deepEqual(parseRender({ video: 5, status: { state: "?" } }), { video: nul
 const burned = parseRender({ video: "D:/run/documentary.mp4", status: { state: "COMPLETED", done: 6, total: 6, message: "ok", overlays: { graphics: true, captions: false, music: "generated" } },
   options: { schema_version: 1, graphics: false, captions: true, music: "file", music_path: "D:/music/bed.mp3" } });
 assert.deepEqual(burned.status.overlays, { graphics: true, captions: false, music: "generated", music_path: null, sfx: true }, "a 1.1.75 status without sfx played the ambience");
-assert.deepEqual(burned.options, { graphics: false, captions: true, music: "file", music_path: "D:/music/bed.mp3", sfx: true, mix: "auto" });
+assert.deepEqual(burned.options, { graphics: false, captions: true, music: "file", music_path: "D:/music/bed.mp3", sfx: true, mix: "auto", caption_size: "normal" });
 assert.deepEqual(["standard", "mega", "auto", "loud"].map((mix) => parseRenderOptions({ mix }).mix), ["standard", "mega", "auto", "auto"], "a chosen mix is kept");
 assert.equal(parseRenderOptions({ sfx: false }).sfx, false, "the ambience can be turned off");
 // The draft is stale when it was made with other options, including another music file in "file" mode.
@@ -450,7 +450,7 @@ assert.equal(parseMcpActivity({ updated: "x", current: null, recent: [] }).curre
     parseChartText, parseRouteText, routeText,
   } = await import("../src/features/docu/model.ts");
   const { CHART_RULES, chapterRequest } = await import("../src/features/docu/ai.ts");
-  assert.deepEqual(GRAPHIC_TYPES.slice(-2), ["CHART", "ROUTE"]);
+  assert.deepEqual(GRAPHIC_TYPES.slice(3, 5), ["CHART", "ROUTE"]);
   assert.equal(GRAPHIC_NAMES.CHART, "Biểu đồ");
   assert.equal(GRAPHIC_NAMES.ROUTE, "Bản đồ lộ trình");
 
@@ -529,7 +529,7 @@ assert.equal(parseMcpActivity({ updated: "x", current: null, recent: [] }).curre
   const english = chapterRequest({ title: "T", topic: "", targetMinutes: 10 }, "PROBLEM", contexts, []);
   assert.ok(english.system.includes(CHART_RULES));
   const graphic = english.schema.properties.scenes.items.properties.on_screen_graphic.anyOf;
-  assert.deepEqual(graphic.map(item => item.properties?.type.enum ?? item.type), [["METRIC_CALLOUT", "LOWER_THIRD"], ["CHART"], ["ROUTE"], "null"]);
+  assert.deepEqual(graphic.map(item => item.properties?.type.enum ?? item.type), [["METRIC_CALLOUT", "LOWER_THIRD", "STEP"], ["CHART"], ["ROUTE"], "null"]);
   assert.deepEqual(graphic[1].properties.chart.required, ["style", "unit", "points", "columns", "rows"]);
   const german = chapterRequest({ title: "T", topic: "", targetMinutes: 10, brief: { language: "de", rules: "RULES_DE", chapters: CHAPTER_ORDER.map(chapter_type => ({
     chapter_type, purpose: "p", target_seconds: 60, word_budget: 140 })), source_lines: "", quantity_facts: "" } }, "PROBLEM", contexts, []);
@@ -539,4 +539,110 @@ assert.equal(parseMcpActivity({ updated: "x", current: null, recent: [] }).curre
       on_screen_graphic: { type: "CHART", title: "Riders", value: "", subtext: "", chart: { style: "line", unit: "", points: [{ label: "2015", value: 3.1 }, { label: "2016", value: 4.2 }], columns: [], rows: [] } } }] }));
   assert.deepEqual(act.scenes[0].on_screen_graphic.chart, { style: "line", points: [{ label: "2015", value: 3.1 }, { label: "2016", value: 4.2 }] });
   console.log("docu charts and routes tests passed");
+}
+
+// #1203 (epic #1198): stills, licensed archive files, screen sources, STEP, slice motion and speed, large captions, plan options.
+{
+  const {
+    IMAGE_EXT, GRAPHIC_NAMES, GRAPHIC_TYPES, archiveSource, parseArchiveResults, parsePlanOptions, parseVisual: readVisual, replanReasons, sliceNotes,
+    sourceDetails,
+  } = await import("../src/features/docu/model.ts");
+  const { STEP_RULES, CHART_RULES, chapterRequest: request1203 } = await import("../src/features/docu/ai.ts");
+  // A still picture is a source, with its description as its only line; a plain video and a job stay as they were.
+  const still = { kind: "image", image: path("photos\\dam-1994.jpg"), description: "  The dam under construction, 1994.  ", title: "Archive photo" };
+  const built = buildRequest({ ...form, sources: [form.sources[1], still] });
+  assert.deepEqual(built.sources[1], { kind: "image", image: path("photos\\dam-1994.jpg"), description: "The dam under construction, 1994.", title: "Archive photo" });
+  assert.deepEqual(built.sources[0], form.sources[1], "a plain video is unchanged");
+  assert.equal(buildRequest({ ...form, sources: [form.sources[1], { ...still, description: "" }] }).sources[1].description, null);
+  for (const bad of [{ image: path("dam.mp4") }, { image: "dam.jpg" }, { image: "" }, { description: "x".repeat(2001) }, { description: "a\u0001b" }]) {
+    assert.equal(typeof buildRequest({ ...form, sources: [form.sources[1], { ...still, ...bad }] }), "string", JSON.stringify(bad).slice(0, 40));
+  }
+  assert.ok(["a.JPG", "b.jpeg", "c.png", "d.webp", "e.bmp", "f.tif", "g.tiff"].every(name => IMAGE_EXT.test(name)) && !IMAGE_EXT.test("h.gif"));
+
+  // The source list: a still, a screen recording, who made it and its licence (TASL).
+  assert.deepEqual(sourceDetails({ id: "src_03", title: "Dam", kind: "still", credit: { creator: "Bundesarchiv", licence: { name: "CC BY-SA 3.0 DE", url: "https://x" } } }),
+    ["Ảnh tĩnh", "Bundesarchiv", "CC BY-SA 3.0 DE"]);
+  assert.deepEqual(sourceDetails({ id: "src_04", title: "Tutorial", kind: "screen", credit: null }), ["Quay màn hình"]);
+  assert.deepEqual(sourceDetails({ id: "src_01", title: "Tour", credit: { creator: "", platform: "Bilibili" } }), [], "a plain video says nothing more");
+
+  // "Kho ảnh/video có giấy phép": search results and the downloaded file as a source.
+  const results = parseArchiveResults({ results: [
+    { source: "commons", id: "File:Dam 1994.jpg", media: "image", title: "Dam 1994", creator: "Bundesarchiv", date: "1994", description: "The dam.", licence: { name: "CC BY-SA 3.0", kind: "by-sa" }, width: 3000, height: 2000, page_url: "https://commons.wikimedia.org/wiki/File:Dam_1994.jpg" },
+    { source: "archive", id: "dam_film", media: "video", title: "", licence: { name: "Public Domain Mark 1.0" } },
+    { source: "flickr", id: "x" }, { source: "commons", id: "" }, null] });
+  assert.equal(results.length, 2);
+  assert.deepEqual([results[0].licence, results[0].width, results[1].title, results[1].media, results[1].width], ["CC BY-SA 3.0", 3000, "dam_film", "video", null]);
+  assert.deepEqual(parseArchiveResults({ results: "x" }), []);
+  assert.deepEqual(archiveSource({ licence: { name: "CC BY 4.0" }, source: { image: path("DubFlow Sources\\commons-Dam\\Dam.jpg"), title: "Dam", url: "https://c", creator: "A. Person", description: "The dam." } }),
+    { kind: "image", image: path("DubFlow Sources\\commons-Dam\\Dam.jpg"), description: "The dam.", title: "Dam", licence: "CC BY 4.0", creator: "A. Person" });
+  assert.deepEqual(archiveSource({ licence: { name: "Public Domain Mark 1.0" }, source: { video: path("DubFlow Sources\\archive-dam\\dam.mp4"), title: "Dam film", creator: "Internet Archive" } }),
+    { kind: "file", video: path("DubFlow Sources\\archive-dam\\dam.mp4"), title: "Dam film", licence: "Public Domain Mark 1.0", creator: "Internet Archive" });
+  assert.equal(archiveSource({ source: { image: "relative.jpg" } }), null);
+  assert.equal(archiveSource({ source: { video: path("a.txt") } }), null);
+  assert.equal(archiveSource(null), null);
+  // A downloaded archive item still passes the page's checks.
+  assert.equal(typeof buildRequest({ ...form, sources: [form.sources[1], archiveSource({ source: { image: path("x\\Dam.jpg"), title: "Dam" } })] }), "object");
+
+  // The plan shows each slice's motion and speed; a tutorial step holds its last frame.
+  const moving = readVisual({ plan: { script_sha256: "abc", duration: 20, scenes: [{ scene_id: "sc_001", start: 0, end: 20, slices: [
+    { source_id: "src_03", start: 0, end: 5, at: 0, duration: 5, motion: { preset: "zoom_in", amount: 0.12, ease: "smooth" } },
+    { source_id: "src_04", start: 10, end: 16, at: 5, duration: 4, speed: 1.5, step: true },
+    { source_id: "src_04", start: 30, end: 33, at: 9, duration: 3, motion: { from: { x: 0 }, to: { x: 1 } } },
+    { source_id: "src_01", start: 1, end: 12, at: 12, duration: 8, speed: null }] }],
+    options: { route_look: "chart" }, replan_needed: ["đồ họa cảnh sc_001 đã đổi"] } }).plan;
+  const pieces = moving.scenes[0].slices;
+  assert.deepEqual(pieces.map(sliceNotes), [["Phóng vào"], ["1,5×", "bước hướng dẫn"], ["Khung chuyển động riêng"], []]);
+  assert.deepEqual([pieces[1].speed, pieces[1].step, pieces[3].speed, "motion" in pieces[3]], [1.5, true, undefined, false]);
+  assert.deepEqual(moving.options, { route_look: "chart" });
+
+  // Plan options (#1202): what docu_plan_options gives, and whether the plan needs making again.
+  const described = (values) => Object.fromEntries(Object.entries({ fly_in: [true, true], max_slides: [null, null], card_slides: [true, true], max_routes: [3, 3],
+    route_look: ["satellite", "satellite"], still_motion: ["auto", "auto"], still_amount: [0.12, 0.12], screen_speed: [[0.5, 3], [0.5, 3]], ...values })
+    .map(([name, [value, fallback]]) => [name, { value, default: fallback, ...(name === "max_slides" ? { maximum: 8 } : name === "max_routes" ? { maximum: 6 } : {}) }]));
+  const defaults = parsePlanOptions(described({}));
+  assert.deepEqual(defaults, { fly_in: true, max_slides: null, card_slides: true, max_routes: 3, route_look: "satellite", still_motion: "auto",
+    limits: { max_slides: 8, max_routes: 6 }, changed: {} });
+  const chosen = parsePlanOptions(described({ fly_in: [false, true], max_slides: [2, null], route_look: ["chart", "satellite"], screen_speed: [[0.75, 2], [0.5, 3]] }));
+  assert.deepEqual([chosen.fly_in, chosen.max_slides, chosen.route_look], [false, 2, "chart"]);
+  assert.deepEqual(chosen.changed, { fly_in: false, max_slides: 2, route_look: "chart", screen_speed: [0.75, 2] });
+  assert.equal(parsePlanOptions({ fly_in: { value: true } }), null);
+  assert.equal(parsePlanOptions(null), null);
+  const plain = { script_sha256: "abc", duration: 1, scenes: [], warnings: [], graphics: {} };
+  assert.deepEqual(replanReasons(plain, defaults), [], "a plan made with the defaults is fresh");
+  assert.deepEqual(replanReasons(plain, chosen), ["tùy chọn kế hoạch đã đổi"]);
+  assert.deepEqual(replanReasons({ ...plain, options: { screen_speed: [0.75, 2], route_look: "chart", max_slides: 2, fly_in: false } }, chosen), [], "made with these options, in any key order");
+  assert.deepEqual(replanReasons(moving, parsePlanOptions(described({ route_look: ["chart", "satellite"] }))), ["đồ họa cảnh 1 đã đổi"]);
+  assert.deepEqual(replanReasons(null, chosen), []);
+
+  // Large captions: saved with the render options; a draft made with normal captions is stale once captions are large.
+  assert.equal(parseRenderOptions({ caption_size: "large" }).caption_size, "large");
+  assert.equal(parseRenderOptions({ caption_size: "huge" }).caption_size, "normal");
+  const made = parseRender({ status: { state: "COMPLETED", done: 1, total: 1, message: "", overlays: { graphics: true, captions: true, music: "generated", sfx: true, mix: "auto", caption_size: "normal" } } }).status.overlays;
+  assert.equal(made.caption_size, "normal");
+  assert.equal(renderOptionsChanged(made, parseRenderOptions({ captions: true, caption_size: "large" })), true);
+  assert.equal(renderOptionsChanged(made, parseRenderOptions({ captions: true })), false);
+  const old = parseRender({ status: { state: "COMPLETED", done: 1, total: 1, message: "", overlays: { graphics: true, captions: false, music: "generated" } } }).status.overlays;
+  assert.equal(renderOptionsChanged(old, parseRenderOptions({ caption_size: "large" })), false, "no captions burned in: their size does not matter");
+
+  // STEP in the script editor, the editor's Chữ texts and the page's AI.
+  assert.deepEqual(GRAPHIC_TYPES.at(-1), "STEP");
+  assert.equal(GRAPHIC_NAMES.STEP, "Bước hướng dẫn");
+  const stepScene = (id, value, title) => ({ scene_id: id, narration_text: "x", matched_source_refs: [], visual_search_tags: [], ambient_sfx_tag: null,
+    needs_review: false, review_notes: [], review_numbers: [], acknowledged_numbers: [], on_screen_graphic: { type: "STEP", title, value, subtext: "" } });
+  const tutorial = { project_title: "T", target_Coordinates_3D: null, chapters: [{ chapter_type: "HOOK", scenes: [stepScene("sc_001", "", "Open Settings"), stepScene("sc_002", "7", "Tap Wi-Fi")] }] };
+  const stepTimes = { ...timed, scenes: ["sc_001", "sc_002"].map((scene_id, n) => ({ scene_id, chapter_type: "HOOK", start: 10 * n, end: 10 * n + 8, slot_end: 10 * n + 10, exact_duration_ms: 8000 })) };
+  const banners = calloutTexts(tutorial, stepTimes);
+  assert.deepEqual(banners.map(item => [item.text, item.at, item.seconds]), [["STEP 1\nOpen Settings", 0.2, 9.8], ["STEP 7\nTap Wi-Fi", 10.2, 9.8]]);
+  assert.equal(banners[0].look.align, "left");
+  assert.equal(calloutTexts(tutorial, stepTimes, [], { language: "de" })[0].text, "SCHRITT 1\nOpen Settings");
+  const plainAct = request1203({ title: "T", topic: "", targetMinutes: 10 }, "PROBLEM", contexts, []);
+  assert.ok(plainAct.system.includes(`${CHART_RULES} ${STEP_RULES}`));
+  assert.ok(!("source_kinds" in JSON.parse(plainAct.parts[0].text)), "a project of plain videos asks as before");
+  const steps = request1203({ title: "T", topic: "", targetMinutes: 10, kinds: { src_02: "screen", src_03: "still", src_04: "video" } }, "PROBLEM", contexts, []);
+  assert.deepEqual(JSON.parse(steps.parts[0].text).source_kinds, { src_02: "screen", src_03: "still" });
+  assert.deepEqual(steps.schema.properties.scenes.items.properties.on_screen_graphic.anyOf[0].properties.type.enum, ["METRIC_CALLOUT", "LOWER_THIRD", "STEP"]);
+  const germanSteps = request1203({ title: "T", topic: "", targetMinutes: 10, kinds: { src_02: "screen" }, brief: { language: "de", rules: "RULES_DE", chapters: CHAPTER_ORDER.map(chapter_type => ({
+    chapter_type, purpose: "p", target_seconds: 60, word_budget: 140 })), source_lines: "", quantity_facts: "" } }, "PROBLEM", contexts, []);
+  assert.deepEqual(JSON.parse(germanSteps.parts[0].text).source_kinds, { src_02: "screen" });
+  console.log("docu stills, archives, tutorials and plan options tests passed");
 }

@@ -10,7 +10,8 @@ import { formatClock } from "./model.ts";
 import { clampBand, docuDir, sourceCovers, type Logo, type SourceCover } from "./docu_cover.ts";
 import {
   changedCuts, changedFlags, changedScenes, cutEnd, cutKindName, cutLength, cutsFrom, edgeRange, firstOfScene, removeCut, replaceFootage,
-  setCutCover, setSourceCover, sourceHue, slicesRequest, swapCuts, trimEdge, type CutCover, type CutPlan,
+  MOTION_NAMES, MOTION_PRESETS, SPEED_RANGE, reads, setCutCover, setCutMotion, setCutSpeed, setSourceCover, sourceHue, slicesRequest, swapCuts,
+  trimEdge, type CutCover, type CutPlan, type MotionPreset,
 } from "./docu_cuts.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -357,8 +358,9 @@ export function mountDocuCuts(invoke: Invoke, context: DocuCutsContext): DocuCut
     });
     pick.append(select_);
     footage.append(pick);
-    if (!cut.kind) {
-      const room = Math.max(0, (current.durations[cut.source] ?? 0) - length);
+    const still = current.kinds[cut.source] === "still";
+    if (!cut.kind && !still) {
+      const room = Math.max(0, (current.durations[cut.source] ?? 0) - reads(cut, length));
       const field = element("label", "edit-field");
       const value = element("output", "", formatClock(cut.start, true));
       const label = element("span", "edit-label", "Bắt đầu trong video nguồn ");
@@ -370,6 +372,41 @@ export function mountDocuCuts(invoke: Invoke, context: DocuCutsContext): DocuCut
       slider.addEventListener("change", () => commit(replaceFootage(plan!, index, cut.source, Number(slider.value))));
       field.append(label, slider);
       footage.append(field);
+      // #1201: a screen recording's step (or any footage) faster or slower; 1 plays it as filmed.
+      const pace = element("label", "edit-field");
+      pace.append(element("span", "edit-label", cut.step && !cut.ownSpeed ? "Tốc độ (bước hướng dẫn, giữ khung cuối)" : "Tốc độ"));
+      const speed = element("input", "docu-cut-speed");
+      Object.assign(speed, { type: "number", min: String(SPEED_RANGE[0]), max: String(SPEED_RANGE[1]), step: "0.05", value: String(cut.speed ?? 1) });
+      speed.setAttribute("aria-label", "Tốc độ lát cắt (1 = như khi quay)");
+      speed.title = `${SPEED_RANGE[0]}–${SPEED_RANGE[1]} lần; lát nhanh hơn dùng nhiều video nguồn hơn`;
+      speed.disabled = rendering;
+      speed.addEventListener("change", () => commit(setCutSpeed(plan!, index, Number(speed.value)),
+        `Tốc độ từ ${SPEED_RANGE[0]} đến ${SPEED_RANGE[1]} lần, và video nguồn phải đủ dài cho lát nhanh hơn`));
+      pace.append(speed);
+      footage.append(pace);
+    }
+    if (!cut.kind && still) {
+      // ADR-0071: a still's Ken Burns move.
+      const move = element("label", "edit-field");
+      move.append(element("span", "edit-label", "Chuyển động của ảnh"));
+      const choice = element("select", "docu-cut-motion");
+      const current_ = typeof cut.motion?.preset === "string" ? cut.motion.preset : "";
+      if (!current_) {
+        const option = element("option", "", cut.motion ? "Khung tự chọn (đặt qua Claude)" : "Theo kế hoạch");
+        option.value = "";
+        option.selected = true;
+        choice.append(option);
+      }
+      for (const preset of MOTION_PRESETS) {
+        const option = element("option", "", MOTION_NAMES[preset]);
+        option.value = preset;
+        option.selected = preset === current_;
+        choice.append(option);
+      }
+      choice.disabled = rendering;
+      choice.addEventListener("change", () => { if (choice.value) commit(setCutMotion(plan!, index, choice.value as MotionPreset)); });
+      move.append(choice);
+      footage.append(move);
     }
     parts.push(footage);
 

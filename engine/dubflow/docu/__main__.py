@@ -1,5 +1,5 @@
-"""python -m engine.dubflow.docu {context,check,narrate,plan,reframe,cover,slices,options,transcribe,render,keep-render,edit-draft,capcut};
-the last stdout line is ASCII JSON."""
+"""python -m engine.dubflow.docu {context,check,narrate,plan,reframe,cover,slices,options,transcribe,render,keep-render,edit-draft,capcut,
+brief,source,archive-search,archive-download,plan-options}; the last stdout line is ASCII JSON."""
 from __future__ import annotations
 
 import argparse
@@ -167,6 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     options.add_argument("--music-path")
     options.add_argument("--sfx", choices=("true", "false"))
     options.add_argument("--mix", choices=overlays.MIX_CHOICES)
+    options.add_argument("--caption-size", choices=overlays.CAPTION_SIZES)
     listen = commands.add_parser("transcribe", help="recognise a plain video's speech into transcript.json")
     listen.add_argument("--video", type=Path, required=True)
     listen.add_argument("--out-dir", type=Path, required=True)
@@ -187,6 +188,25 @@ def main(argv: list[str] | None = None) -> int:
     # #1185: the page's AI writes a German film from the brief MCP's get_script_brief gives (rules, budgets, facts).
     brief = commands.add_parser("brief", help="the script brief of a project (as MCP get_script_brief)")
     brief.add_argument("--run-dir", type=Path, required=True)
+    # #1203: the page's still pictures, screen recordings and licensed archive files, prepared as MCP's add_sources does.
+    one = commands.add_parser("source", help="one source's spec entry: a still's clip, a screen recording, an archive file's credit")
+    for name in ("run-dir", "app-root", "model-root", "ffmpeg", "ffprobe", "item"):
+        one.add_argument(f"--{name}", type=Path, required=True)
+    one.add_argument("--id", required=True)
+    one.add_argument("--language", default="zh", choices=("zh", "en"))
+    found = commands.add_parser("archive-search", help="search Wikimedia Commons and the Internet Archive (official APIs)")
+    found.add_argument("--query", required=True)
+    found.add_argument("--source", default="all", choices=("all", "commons", "archive"))
+    found.add_argument("--media", default="image", choices=("image", "video"))
+    found.add_argument("--limit", type=int, default=20)
+    fetch = commands.add_parser("archive-download", help="download one licensed archive file with its info.json")
+    fetch.add_argument("--source", required=True, choices=("commons", "archive"))
+    fetch.add_argument("--id", required=True)
+    fetch.add_argument("--folder", type=Path, help="default Videos\\DubFlow Sources, as MCP's download_archive_item")
+    fetch.add_argument("--file")
+    knobs = commands.add_parser("plan-options", help="the project's plan options (#1202); --set changes some")
+    knobs.add_argument("--run-dir", type=Path, required=True)
+    knobs.add_argument("--set", type=Path, help="JSON file: {option: value or null}")
     args = parser.parse_args(argv)
     try:
         if args.command == "context":
@@ -211,7 +231,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "options":
             flag = {"true": True, "false": False, None: None}
             chosen = overlays.save_options(args.run_dir, graphics=flag[args.graphics], captions=flag[args.captions],
-                                           music_path=args.music_path, music=args.music, sfx=flag[args.sfx], mix=args.mix)
+                                           music_path=args.music_path, music=args.music, sfx=flag[args.sfx], mix=args.mix,
+                                           caption_size=args.caption_size)
             result = {"state": "COMPLETED", "message": "", "options": overlays.describe(chosen)}
         elif args.command == "transcribe":
             path = transcribe.transcribe(args.video, args.out_dir, app_root=args.app_root, model_root=args.model_root,
@@ -235,6 +256,33 @@ def main(argv: list[str] | None = None) -> int:
             from . import edit_layers
             result = {"state": "COMPLETED", "message": "", **edit_layers.build(args.run_dir, full=args.full, clean=args.clean,
                                                                                 ffmpeg=args.ffmpeg, ffprobe=args.ffprobe)}
+        elif args.command == "source":
+            from . import intake
+            try:
+                item = json.loads(args.item.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise DocuError("Dữ liệu nguồn không hợp lệ") from error
+            notes: list[str] = []
+            entry = intake.prepare_source(args.run_dir, args.id, item, app_root=args.app_root, model_root=args.model_root,
+                                          ffmpeg=args.ffmpeg, ffprobe=args.ffprobe, language=args.language, notes=notes)
+            result = {"state": "COMPLETED", "message": "", "source": entry, "notes": notes}
+        elif args.command == "archive-search":
+            from . import archives
+            result = {"state": "COMPLETED", "message": "", **archives.search(args.query, source=args.source, media=args.media,
+                                                                             limit=args.limit)}
+        elif args.command == "archive-download":
+            from . import archives, intake
+            result = {"state": "COMPLETED", "message": "", **archives.download(args.source, args.id, file=args.file,
+                                                                               folder=args.folder or intake.default_base() / "DubFlow Sources")}
+        elif args.command == "plan-options":
+            from . import planopts
+            if args.set is not None:
+                try:
+                    changes = json.loads(args.set.read_text(encoding="utf-8"))
+                except (OSError, ValueError) as error:
+                    raise DocuError("Dữ liệu tùy chọn không hợp lệ") from error
+                planopts.save(args.run_dir, changes)
+            result = {"state": "COMPLETED", "message": "", "options": planopts.describe(args.run_dir)}
         elif args.command == "brief":
             from . import intake
             result = {"state": "COMPLETED", "message": "", "brief": intake.script_brief(args.run_dir)}

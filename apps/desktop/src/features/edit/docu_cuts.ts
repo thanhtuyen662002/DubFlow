@@ -21,15 +21,41 @@ export type Cut = {
   kind: string | null;
   /** Its own caption band and logo boxes; null: its source's. */
   cover: CutCover | null;
+  /** How the frame moves (ADR-0071): a still's Ken Burns move, as planned or chosen here; null: none planned. */
+  motion: CutMotion | null;
+  /** The motion was chosen here: it is sent with the cut (otherwise the planned one stays while the footage does). */
+  ownMotion: boolean;
+  /** How fast the footage plays (#1201): 2 reads twice its length of the source; null: as filmed. */
+  speed: number | null;
+  /** The speed was chosen here: it is sent with the cut (a tutorial step's planned speed and hold stay otherwise). */
+  ownSpeed: boolean;
+  /** A tutorial step: it plays its range of the recording, then holds the last frame. */
+  step: boolean;
+  /** A step's planned range of the source, in seconds; null for other cuts. */
+  span: number | null;
 };
+/** A cut's motion as the plan holds it: a preset ({preset, amount?, ease?, …}) or a from/to window. */
+export type CutMotion = Record<string, unknown>;
 export type SceneSpan = { id: string; start: number; end: number };
-export type CutPlan = { scenes: SceneSpan[]; cuts: Cut[]; durations: Record<string, number>; duration: number };
+/** ``kinds``: each source's kind when it is not a plain video ("still", "screen"). */
+export type CutPlan = { scenes: SceneSpan[]; cuts: Cut[]; durations: Record<string, number>; duration: number; kinds: Record<string, string> };
+
+/** A still's motions the cut editor offers (engine/dubflow/docu/motion.py PRESETS), as the user reads them. */
+export const MOTION_PRESETS = ["zoom_in", "zoom_out", "pan_left", "pan_right", "pan_up", "pan_down", "none"] as const;
+export type MotionPreset = typeof MOTION_PRESETS[number];
+export const MOTION_NAMES: Record<MotionPreset, string> = {
+  zoom_in: "Phóng vào", zoom_out: "Thu ra", pan_left: "Lia sang trái", pan_right: "Lia sang phải", pan_up: "Lia lên", pan_down: "Lia xuống",
+  none: "Đứng yên",
+};
+/** A cut's speed (engine/dubflow/docu/planopts.py SPEED_LIMITS). */
+export const SPEED_RANGE = [0.25, 4] as const;
 
 /** The shortest a cut may get (the engine's MIN_CUT). */
 export const MIN_CUT = 0.5;
 
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const round = (value: number): number => Math.round(value * 1000) / 1000;
+const round4 = (value: number): number => Math.round(value * 10_000) / 10_000;
 
 function obj(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -49,9 +75,11 @@ export function cutsFrom(planStatus: unknown): CutPlan | null {
   const plan = obj(obj(planStatus)?.plan);
   if (!plan || !Array.isArray(plan.scenes) || !Array.isArray(plan.sources)) return null;
   const durations: Record<string, number> = {};
+  const kinds: Record<string, string> = {};
   for (const raw of plan.sources) {
     const source = obj(raw);
     if (source && typeof source.id === "string" && finite(source.duration)) durations[source.id] = source.duration;
+    if (source && typeof source.id === "string" && typeof source.kind === "string" && source.kind !== "video") kinds[source.id] = source.kind;
   }
   const scenes: SceneSpan[] = [];
   const cuts: Cut[] = [];
@@ -62,12 +90,15 @@ export function cutsFrom(planStatus: unknown): CutPlan | null {
     scene.slices.forEach((value, index) => {
       const piece = obj(value);
       if (!piece || typeof piece.source_id !== "string" || !finite(piece.start) || !finite(piece.at)) return;
+      const speed = finite(piece.speed) && piece.speed > 0 ? piece.speed : null;
+      const step = piece.step === true && speed !== null && finite(piece.end);
       cuts.push({ scene: scene.scene_id as string, from: [scene.scene_id as string, index], source: piece.source_id, start: piece.start, at: piece.at,
-        kind: typeof piece.kind === "string" && piece.kind !== "footage" ? piece.kind : null, cover: coverOf(piece.cover) });
+        kind: typeof piece.kind === "string" && piece.kind !== "footage" ? piece.kind : null, cover: coverOf(piece.cover),
+        motion: obj(piece.motion), ownMotion: false, speed, ownSpeed: false, step, span: step ? round((piece.end as number) - piece.start) : null });
     });
   }
   if (!cuts.length) return null;
-  return { scenes, cuts, durations, duration: finite(plan.duration) ? plan.duration : scenes.at(-1)!.end };
+  return { scenes, cuts, durations, duration: finite(plan.duration) ? plan.duration : scenes.at(-1)!.end, kinds };
 }
 
 function sceneOf(plan: CutPlan, cut: Cut): SceneSpan {
@@ -97,14 +128,22 @@ export function firstOfScene(plan: CutPlan, index: number): boolean {
   return index === 0 || plan.cuts[index - 1].scene !== plan.cuts[index].scene;
 }
 
+/** How much of its source a cut ``length`` seconds long shows: more when sped up; a tutorial step at most its range
+ * (it holds its last frame after), as the engine reads it (visual.py ``_edited_scene``). */
+export function reads(cut: Cut, length: number): number {
+  if (cut.kind !== null) return 0;
+  const read = length * (cut.speed ?? 1);
+  return cut.step && !cut.ownSpeed && cut.span !== null ? Math.min(cut.span, read) : read;
+}
+
 function fits(plan: CutPlan, cut: Cut, length: number): boolean {
-  return cut.kind !== null || length <= (plan.durations[cut.source] ?? 0) + 1e-3;
+  return cut.kind !== null || reads(cut, length) <= (plan.durations[cut.source] ?? 0) + 1e-3;
 }
 
 /** Footage kept inside its source for ``length`` seconds. */
 function clampStart(plan: CutPlan, cut: Cut, length: number): Cut {
   if (cut.kind !== null) return cut;
-  const room = (plan.durations[cut.source] ?? 0) - length;
+  const room = (plan.durations[cut.source] ?? 0) - reads(cut, length);
   return { ...cut, start: round(Math.max(0, Math.min(cut.start, room))) };
 }
 
@@ -143,7 +182,8 @@ export function trimEdge(plan: CutPlan, index: number, at: number): CutPlan {
 export function swapCuts(plan: CutPlan, a: number, b: number): CutPlan | null {
   if (a === b || !plan.cuts[a] || !plan.cuts[b]) return null;
   const first = plan.cuts[a], second = plan.cuts[b];
-  const footage = (cut: Cut) => ({ from: cut.from, source: cut.source, start: cut.start, kind: cut.kind, cover: cut.cover });
+  const footage = (cut: Cut) => ({ from: cut.from, source: cut.source, start: cut.start, kind: cut.kind, cover: cut.cover,
+    motion: cut.motion, ownMotion: cut.ownMotion, speed: cut.speed, ownSpeed: cut.ownSpeed, step: cut.step, span: cut.span });
   const nextA = { ...first, ...footage(second) }, nextB = { ...second, ...footage(first) };
   const lengthA = cutLength(plan, a), lengthB = cutLength(plan, b);
   if (!fits(plan, nextA, lengthA) || !fits(plan, nextB, lengthB)) return null;
@@ -183,7 +223,33 @@ export function replaceFootage(plan: CutPlan, index: number, source: string, sta
   const cut = plan.cuts[index];
   if (!cut || !(source in plan.durations)) return null;
   const length = cutLength(plan, index);
-  const next: Cut = { ...cut, source, start: Math.max(0, start), kind: null };
+  // Other footage plays as filmed and moves as the planner chooses, unless it is the same source and its own speed.
+  const same = source === cut.source && cut.kind === null;
+  const next: Cut = { ...cut, source, start: Math.max(0, start), kind: null, ...(same ? {} : { motion: null, ownMotion: false, speed: null,
+    ownSpeed: false, step: false, span: null }) };
+  if (!fits(plan, next, length)) return null;
+  const cuts = plan.cuts.slice();
+  cuts[index] = clampStart(plan, next, length);
+  return withCuts(plan, cuts);
+}
+
+/** Give a still's cut its own motion (``preset``), keeping how strong the planned one was. */
+export function setCutMotion(plan: CutPlan, index: number, preset: MotionPreset): CutPlan | null {
+  const cut = plan.cuts[index];
+  if (!cut || cut.kind !== null || !(MOTION_PRESETS as readonly string[]).includes(preset)) return null;
+  const amount = cut.motion && finite(cut.motion.amount) ? { amount: cut.motion.amount } : {};
+  const cuts = plan.cuts.slice();
+  cuts[index] = { ...cut, motion: preset === "none" ? { preset, ease: "smooth" } : { preset, ...amount, ease: "smooth" }, ownMotion: true };
+  return withCuts(plan, cuts);
+}
+
+/** Play a footage cut at ``speed`` (1: as filmed); a sped-up cut reads more of its source, so it may start earlier.
+ * Null for a still, a drawn picture, a speed out of range or a source too short. */
+export function setCutSpeed(plan: CutPlan, index: number, speed: number): CutPlan | null {
+  const cut = plan.cuts[index];
+  if (!cut || cut.kind !== null || plan.kinds[cut.source] === "still" || !finite(speed) || speed < SPEED_RANGE[0] || speed > SPEED_RANGE[1]) return null;
+  const length = cutLength(plan, index);
+  const next: Cut = { ...cut, speed: Math.abs(speed - 1) < 1e-6 ? null : round4(speed), ownSpeed: true, step: false, span: null };
   if (!fits(plan, next, length)) return null;
   const cuts = plan.cuts.slice();
   cuts[index] = clampStart(plan, next, length);
@@ -238,7 +304,6 @@ export function changedCuts(base: CutPlan, plan: CutPlan): number {
   return Math.max(changedFlags(base, plan).filter(Boolean).length + removed, gone);
 }
 
-const round4 = (value: number): number => Math.round(value * 10_000) / 10_000;
 
 /** What docu_slices takes: the changed scenes, each with all of its cuts. */
 export function slicesRequest(plan: CutPlan, scenes: string[]): Array<{ scene_id: string; slices: unknown[] }> {
@@ -248,6 +313,9 @@ export function slicesRequest(plan: CutPlan, scenes: string[]): Array<{ scene_id
       from: cut.from, source_id: cut.source, start: round(cut.start), at: round(cut.at),
       cover: cut.cover ? { band: cut.cover.band ? { top: round4(cut.cover.band.top), bottom: round4(cut.cover.band.bottom) } : null,
         logos: cut.cover.logos.map((logo) => logo.map(round4)) } : null,
+      // Only what was chosen here: a planned motion, speed and step hold stay with their footage (#1201, ADR-0071).
+      ...(cut.ownMotion && cut.motion ? { motion: cut.motion } : {}),
+      ...(cut.ownSpeed ? { speed: cut.speed ?? 1 } : {}),
     })),
   }));
 }

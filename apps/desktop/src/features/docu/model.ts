@@ -22,16 +22,26 @@ export type AmbientSfx = typeof AMBIENT_SFX[number];
 
 export type DocuSource =
   | { kind: "job"; outputPath: string; title: string }
-  | { kind: "file"; video: string; subtitles: string | null; title: string };
+  | { kind: "file"; video: string; subtitles: string | null; title: string }
+  /** A still picture (#1203, ADR-0071): its description is its only source line. */
+  | { kind: "image"; image: string; description: string | null; title: string };
 export type DocuRequest = {
   title: string; topic: string; targetMinutes: number; cinematicFramingPreset: FramingPreset;
   burnEndCredits: boolean; sources: DocuSource[]; outputRoot: string | null;
   /** The film's language (#1185): "en" or "de". */
   filmLanguage: FilmLanguage;
 };
-export type SourceForm = { kind: "job" | "file"; outputPath?: string; video?: string; subtitles?: string; title: string };
+export type SourceForm = {
+  kind: "job" | "file" | "image"; outputPath?: string; video?: string; subtitles?: string; image?: string; description?: string; title: string;
+  /** What the page knows of a file from a licensed archive (shown in the list; the engine reads it again from info.json). */
+  licence?: string; creator?: string;
+};
 export type DocuJob = Pick<QueueJob, "id" | "displayName" | "outputPath" | "status">;
-export type DocuSpecSource = { id: string; title: string; video: string; transcript: string; origin_url: string | null; credit: unknown | null };
+/** ``kind``: "still" for a picture (its ``image``), "screen" for a screen recording; absent for a video. */
+export type DocuSpecSource = {
+  id: string; title: string; video: string; transcript: string; origin_url: string | null; credit: unknown | null;
+  kind?: "still" | "screen"; image?: string;
+};
 export type DocuSpec = {
   schema_version: 1; title: string; topic: string; target_minutes: number; cinematic_framing_preset: FramingPreset;
   burn_end_credits: boolean; sources: DocuSpecSource[];
@@ -44,10 +54,12 @@ export type ContextSegment = {
 };
 export type SourceContext = { schema_version?: number; source_id: string; title: string; video_path: string; duration: number; segments: ContextSegment[] };
 export type SourceRef = { source_id: string; start: number; end: number };
-export const GRAPHIC_TYPES = ["METRIC_CALLOUT", "LOWER_THIRD", "LABEL", "CHART", "ROUTE"] as const;
+// STEP (#1201): a tutorial step, a large banner for the whole scene (title: the instruction, value: the step number).
+export const GRAPHIC_TYPES = ["METRIC_CALLOUT", "LOWER_THIRD", "LABEL", "CHART", "ROUTE", "STEP"] as const;
 export type GraphicType = typeof GRAPHIC_TYPES[number];
 export const GRAPHIC_NAMES: Record<GraphicType, string> = {
   METRIC_CALLOUT: "Thẻ số liệu", LOWER_THIRD: "Dòng chú thích dưới", LABEL: "Nhãn", CHART: "Biểu đồ", ROUTE: "Bản đồ lộ trình",
+  STEP: "Bước hướng dẫn",
 };
 /** A chart's or a route's data (ADR-0070; the engine's limits are in engine/dubflow/docu/charts.py). */
 export const CHART_STYLES = ["line", "bar", "table"] as const;
@@ -131,16 +143,28 @@ export type NarrationInfo = { audio: string | null; timeline: NarrationTimeline 
 export const NARRATION_SPEEDS = [0.9, 0.95, 1, 1.05, 1.1] as const;
 /** ``kind`` marks a generated picture (Tier-3): a map (the satellite fly-in or a route) or a data slide; footage has
  * none. ``ref`` names what it draws in the plan's ``graphics``. */
-export type PlanSlice = { source_id: string; start: number; end: number; at: number; duration: number; tier: number; kind?: "map" | "infographic"; ref?: string };
+export type PlanSlice = {
+  source_id: string; start: number; end: number; at: number; duration: number; tier: number; kind?: "map" | "infographic"; ref?: string;
+  /** How the frame moves (ADR-0071): a still's Ken Burns preset, or a from/to window ({} when not a preset). */
+  motion?: { preset?: string; amount?: number };
+  /** Plays at this speed (#1201); ``step``: a tutorial step that holds its last frame. */
+  speed?: number; step?: boolean;
+};
 export type PlanScene = { scene_id: string; start: number; end: number; warnings: string[]; slices: PlanSlice[] };
 /** What a generated slice draws: ``kind`` map (the fly-in), route, a chart (line, bar, table) or a number card's slide. */
 export type PlanGraphic = { kind: string; scene_id: string };
-export type VisualPlan = { script_sha256: string; duration: number; scenes: PlanScene[]; warnings: string[]; graphics: Record<string, PlanGraphic> };
+/** ``options``: the plan options it was made with, when not the defaults (#1202); ``replan_needed``: why it is out of
+ * date (a scene graphic changed over MCP). */
+export type VisualPlan = {
+  script_sha256: string; duration: number; scenes: PlanScene[]; warnings: string[]; graphics: Record<string, PlanGraphic>;
+  options?: Record<string, unknown>; replan_needed?: string[];
+};
 export type VisualInfo = { plan: VisualPlan | null; status: NarrationStatus | null };
 /** mix "auto" (#1026, the default): every bus follows the narrator, the act and the pauses; "mega" (#632): voice compressor,
  * music bed -24 LUFS, effects capped at -15 dB; "standard": the earlier mix. */
-export type RenderOptions = { graphics: boolean; captions: boolean; music: "generated" | "file" | "none"; music_path: string | null; sfx: boolean; mix: "auto" | "standard" | "mega" };
-export type RenderOverlays = { graphics: boolean; captions: boolean; music: string; music_path: string | null; sfx: boolean; mix?: string };
+export type RenderOptions = { graphics: boolean; captions: boolean; music: "generated" | "file" | "none"; music_path: string | null; sfx: boolean;
+  mix: "auto" | "standard" | "mega"; caption_size: "normal" | "large" };
+export type RenderOverlays = { graphics: boolean; captions: boolean; music: string; music_path: string | null; sfx: boolean; mix?: string; caption_size?: string };
 export type RenderStatus = NarrationStatus & { overlays?: RenderOverlays };
 export type RenderInfo = { video: string | null; status: RenderStatus | null; options: RenderOptions };
 /** The last CapCut export (engine/dubflow/docu/capcut_draft.py). */
@@ -149,10 +173,14 @@ export type CapcutExport = { folder: string; name: string; clips: number; durati
 export type DocuLabel = { id: string; scene_id: string; text: string; x: number; y: number; w: number };
 export type OpenDocuRun = { dir: string; spec: DocuSpec; contexts: SourceContext[]; script: DocuScript | null; narration: NarrationInfo; visual: VisualInfo; render: RenderInfo; capcut: CapcutExport | null; labels: DocuLabel[] };
 export type McpConnection = { python: string; app: string; claudeCode: string; claudeDesktop: string };
-export type CreateDocuResult = { dir: string; sources: Array<{ id: string; duration: number; segments: number }> };
+export type CreateDocuResult = { dir: string; sources: Array<{ id: string; duration: number; segments: number }>; notes?: string[] };
 
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u;
 const VIDEO_EXT = /\.(mp4|mov|mkv|webm|avi|m4v|flv)$/i;
+/** Still pictures (engine/dubflow/docu/project.py IMAGE_SUFFIXES). */
+export const IMAGE_EXT = /\.(jpe?g|png|webp|bmp|tiff?)$/i;
+/** A still's description (engine/dubflow/docu/intake.py ``_check_sources``). */
+export const MAX_DESCRIPTION = 2000;
 const absolute = (value: string): boolean => /^(?:[a-z]:[\\/]|\\\\|\/)/i.test(value);
 const validText = (value: string, limit: number, required = false): boolean =>
   [...value].length <= limit && !CONTROL.test(value) && (!required || Boolean(value.trim()));
@@ -203,6 +231,11 @@ export function buildRequest(input: {
         return `Nguồn ${index + 1}: chọn video hợp lệ (phụ đề, nếu có, phải là file SRT).`;
       }
       sources.push({ kind: "file", video: source.video, subtitles: source.subtitles || null, title: source.title.trim() });
+    } else if (source.kind === "image") {
+      if (!source.image || !absolute(source.image) || !IMAGE_EXT.test(source.image)) return `Nguồn ${index + 1}: chọn ảnh JPG, PNG, WEBP, BMP hoặc TIFF.`;
+      const description = (source.description ?? "").trim();
+      if (!validText(description, MAX_DESCRIPTION)) return `Nguồn ${index + 1}: mô tả ảnh tối đa ${MAX_DESCRIPTION} ký tự.`;
+      sources.push({ kind: "image", image: source.image, description: description || null, title: source.title.trim() });
     } else return `Nguồn ${index + 1}: loại nguồn không hợp lệ.`;
   }
   return { title: input.title.trim(), topic: input.topic.trim(), targetMinutes: minutes,
@@ -524,7 +557,7 @@ export function parseVisual(value: unknown): VisualInfo {
         ? [{ source_id: piece.source_id, start: Number(piece.start), end: Number(piece.end), at: Number(piece.at),
           duration: Number(piece.duration) || Number(piece.end) - Number(piece.start), tier: Number(piece.tier) || 0,
           ...(piece.kind === "map" || piece.kind === "infographic" ? { kind: piece.kind as "map" | "infographic" } : {}),
-          ...(typeof piece.ref === "string" && piece.ref ? { ref: piece.ref } : {}) }] : [];
+          ...(typeof piece.ref === "string" && piece.ref ? { ref: piece.ref } : {}), ...sliceMotion(piece) }] : [];
     });
     return [{ scene_id: scene.scene_id, start: Number(scene.start) || 0, end: Number(scene.end) || 0, warnings: strings(scene.warnings), slices }];
   });
@@ -532,10 +565,37 @@ export function parseVisual(value: unknown): VisualInfo {
     const item = obj(raw);
     return item && typeof item.kind === "string" ? [[ref, { kind: item.kind, scene_id: string(item.scene_id) }]] : [];
   }));
+  const options = obj(plan?.options), replan = strings(plan?.replan_needed);
   return {
-    plan: plan && typeof plan.script_sha256 === "string" ? { script_sha256: plan.script_sha256, duration: Number(plan.duration) || 0, scenes, warnings: strings(plan.warnings), graphics } : null,
+    plan: plan && typeof plan.script_sha256 === "string" ? { script_sha256: plan.script_sha256, duration: Number(plan.duration) || 0, scenes,
+      warnings: strings(plan.warnings), graphics, ...(options ? { options } : {}), ...(replan.length ? { replan_needed: replan } : {}) } : null,
     status: parseStatus(info?.status),
   };
+}
+
+/** A slice's motion, speed and step hold from the plan (ADR-0071, #1201). */
+function sliceMotion(piece: Record<string, unknown>): Pick<PlanSlice, "motion" | "speed" | "step"> {
+  const motion = obj(piece.motion), speed = Number(piece.speed);
+  return {
+    ...(motion ? { motion: { ...(typeof motion.preset === "string" ? { preset: motion.preset } : {}),
+      ...(typeof motion.amount === "number" && Number.isFinite(motion.amount) ? { amount: motion.amount } : {}) } } : {}),
+    ...(Number.isFinite(speed) && speed > 0 && piece.speed !== null ? { speed } : {}), ...(piece.step === true ? { step: true } : {}),
+  };
+}
+
+/** A still's motions as the page names them (engine/dubflow/docu/motion.py PRESETS). */
+export const MOTION_NAMES: Record<string, string> = {
+  zoom_in: "Phóng vào", zoom_out: "Thu ra", pan_left: "Lia sang trái", pan_right: "Lia sang phải", pan_up: "Lia lên", pan_down: "Lia xuống",
+  none: "Đứng yên",
+};
+
+/** What the plan view says of a footage slice beyond its range: its motion, its speed, a tutorial step's hold. */
+export function sliceNotes(piece: PlanSlice): string[] {
+  const notes: string[] = [];
+  if (piece.motion) notes.push(piece.motion.preset ? MOTION_NAMES[piece.motion.preset] ?? piece.motion.preset : "Khung chuyển động riêng");
+  if (piece.speed && Math.abs(piece.speed - 1) > 1e-6) notes.push(`${String(Math.round(piece.speed * 100) / 100).replace(".", ",")}×`);
+  if (piece.step) notes.push("bước hướng dẫn");
+  return notes;
 }
 
 export function parseLabels(value: unknown): DocuLabel[] {
@@ -584,7 +644,7 @@ export function parseRenderOptions(value: unknown): RenderOptions {
   const music = info?.music === "none" ? "none" : info?.music === "file" && musicPath ? "file" : "generated";
   // Scene ambience is on unless turned off (1.1.75 projects saved no choice).
   return { graphics: info?.graphics !== false, captions: info?.captions === true, music, music_path: musicPath, sfx: info?.sfx !== false,
-    mix: info?.mix === "mega" ? "mega" : info?.mix === "standard" ? "standard" : "auto" };
+    mix: info?.mix === "mega" ? "mega" : info?.mix === "standard" ? "standard" : "auto", caption_size: info?.caption_size === "large" ? "large" : "normal" };
 }
 
 export function parseRender(value: unknown): RenderInfo {
@@ -593,7 +653,7 @@ export function parseRender(value: unknown): RenderInfo {
   const overlays = obj(obj(info?.status)?.overlays);
   if (status && overlays) status.overlays = { graphics: overlays.graphics === true, captions: overlays.captions === true, music: String(overlays.music ?? ""),
     music_path: typeof overlays.music_path === "string" && overlays.music_path ? overlays.music_path : null, sfx: overlays.sfx !== false,
-    ...(typeof overlays.mix === "string" ? { mix: overlays.mix } : {}) };
+    ...(typeof overlays.mix === "string" ? { mix: overlays.mix } : {}), ...(typeof overlays.caption_size === "string" ? { caption_size: overlays.caption_size } : {}) };
   return { video: typeof info?.video === "string" ? info.video : null, status, options: parseRenderOptions(info?.options) };
 }
 
@@ -602,8 +662,96 @@ export function renderOptionsChanged(made: RenderOverlays | undefined, chosen: R
   if (!made) return false;
   return made.graphics !== chosen.graphics || made.captions !== chosen.captions || made.sfx !== chosen.sfx
     || (made.mix !== undefined && made.mix !== chosen.mix)
+    // Large captions only matter when captions are burned in (a draft from before #1201 made normal ones).
+    || (chosen.captions && (made.caption_size ?? "normal") !== chosen.caption_size)
     || (made.music !== "" && made.music !== chosen.music)
     || (made.music === "file" && chosen.music === "file" && made.music_path !== chosen.music_path);
+}
+
+/** The plan options the page sets (engine/dubflow/docu/planopts.py; MCP's set_plan_options sets every one). */
+export type PlanOptions = {
+  fly_in: boolean; max_slides: number | null; card_slides: boolean; max_routes: number; route_look: "satellite" | "chart"; still_motion: string;
+  /** Each option's limits as the engine gives them (``maximum``), for the page's choices. */
+  limits: { max_slides: number; max_routes: number };
+  /** The values that are not the defaults: what a plan made with these options records as ``options``. */
+  changed: Record<string, unknown>;
+};
+
+/** docu_plan_options' answer ({option: {value, default, maximum, …}}); null when it is not one. */
+export function parsePlanOptions(value: unknown): PlanOptions | null {
+  const info = obj(value);
+  const entry = (name: string) => obj(info?.[name]);
+  const names = ["fly_in", "max_slides", "card_slides", "max_routes", "route_look", "still_motion"];
+  if (!info || names.some(name => !entry(name))) return null;
+  const read = (name: string) => entry(name)!.value;
+  const maxSlides = read("max_slides"), maxRoutes = Number(read("max_routes"));
+  const changed = Object.fromEntries(Object.entries(info).flatMap(([name, raw]) => {
+    const item = obj(raw);
+    return item && "value" in item && JSON.stringify(item.value) !== JSON.stringify(item.default) ? [[name, item.value]] : [];
+  }));
+  return {
+    fly_in: read("fly_in") !== false, max_slides: Number.isInteger(maxSlides) ? maxSlides as number : null, card_slides: read("card_slides") !== false,
+    max_routes: Number.isInteger(maxRoutes) ? maxRoutes : 3, route_look: read("route_look") === "chart" ? "chart" : "satellite",
+    still_motion: typeof read("still_motion") === "string" ? read("still_motion") as string : "auto",
+    limits: { max_slides: Number(entry("max_slides")!.maximum) || 8, max_routes: Number(entry("max_routes")!.maximum) || 6 }, changed,
+  };
+}
+
+const sorted = (value: unknown): unknown => Array.isArray(value) ? value.map(sorted)
+  : obj(value) ? Object.fromEntries(Object.keys(value as object).sort().map(key => [key, sorted((value as Record<string, unknown>)[key])])) : value;
+
+/** Why the plan should be made again although its script and narration still match: the plan options changed since
+ * (engine/dubflow/docu/mcp_tools.py ``_replan_state``), or a scene's graphic was changed over MCP. */
+export function replanReasons(plan: VisualPlan | null, options: PlanOptions | null): string[] {
+  if (!plan) return [];
+  // "đồ họa cảnh sc_007 đã đổi" as the user reads it: "đồ họa cảnh 7 đã đổi".
+  const reasons = (plan.replan_needed ?? []).map(reason => reason.replace(/\bsc_0*(\d+)\b/g, "$1"));
+  if (options && JSON.stringify(sorted(plan.options ?? {})) !== JSON.stringify(sorted(options.changed))) reasons.push("tùy chọn kế hoạch đã đổi");
+  return reasons;
+}
+
+/** One licensed picture or film from "Kho ảnh/video có giấy phép" (engine/dubflow/docu/archives.py ``search``). */
+export type ArchiveItem = {
+  source: "commons" | "archive"; id: string; media: "image" | "video"; title: string; creator: string; date: string; description: string;
+  licence: string; page_url: string; width: number | null; height: number | null;
+};
+
+export function parseArchiveResults(value: unknown): ArchiveItem[] {
+  const results = obj(value)?.results;
+  return (Array.isArray(results) ? results : []).flatMap(raw => {
+    const item = obj(raw);
+    if (!item || (item.source !== "commons" && item.source !== "archive") || typeof item.id !== "string" || !item.id) return [];
+    const size = (key: string) => Number.isInteger(item[key]) ? item[key] as number : null;
+    return [{ source: item.source, id: item.id, media: item.media === "video" ? "video" : "image", title: cleanString(item.title, 120) || item.id,
+      creator: cleanString(item.creator, 120), date: cleanString(item.date, 40), description: cleanString(item.description, MAX_DESCRIPTION),
+      licence: cleanString(obj(item.licence)?.name, 60), page_url: string(item.page_url), width: size("width"), height: size("height") }];
+  });
+}
+
+/** The source docu_archive_download hands back, as the page's list holds it: a picture with its description, or a film. */
+export function archiveSource(value: unknown): SourceForm | null {
+  const answer = obj(value), source = obj(answer?.source);
+  if (!source) return null;
+  const title = cleanString(source.title, 120) || "Kho lưu trữ";
+  const extra = { licence: cleanString(obj(answer?.licence)?.name, 60), creator: cleanString(source.creator, 120) };
+  if (typeof source.image === "string" && absolute(source.image) && IMAGE_EXT.test(source.image)) {
+    return { kind: "image", image: source.image, description: cleanString(source.description, MAX_DESCRIPTION), title, ...extra };
+  }
+  if (typeof source.video === "string" && absolute(source.video) && VIDEO_EXT.test(source.video)) return { kind: "file", video: source.video, title, ...extra };
+  return null;
+}
+
+/** What the project's source list says of a source beyond its title: a still or a screen recording, who made it and
+ * its licence (TASL, ADR-0071). */
+export function sourceDetails(source: DocuSpecSource): string[] {
+  const credit = obj(source.credit), licence = obj(credit?.licence);
+  const details: string[] = [];
+  if (source.kind === "still") details.push("Ảnh tĩnh");
+  if (source.kind === "screen") details.push("Quay màn hình");
+  const creator = cleanString(credit?.creator, 120), name = cleanString(licence?.name, 60);
+  if (creator) details.push(creator);
+  if (name) details.push(name);
+  return details;
 }
 
 /** The chart kinds of a data slide (engine/dubflow/docu/infographic.py CHART_KINDS). */
@@ -691,7 +839,11 @@ const CALLOUT_LOOKS: Record<GraphicType, Partial<TextLook>> = {
   LABEL: { ...CARD, size: 44, align: "center", x: 0.5, y: 0.5, w: 0.4, animation: "fade" },
   // A chart or a route that no slide or map draws shows as a number card (ADR-0070).
   CHART: NUMBER_CARD, ROUTE: NUMBER_CARD,
+  // A tutorial step (#1201): a large banner, top left, for its whole scene.
+  STEP: { ...CARD, size: 60, align: "left", x: 0.3, y: 0.17, w: 0.52, animation: "fade" },
 };
+/** The STEP banner's word (engine/dubflow/docu/overlays.py STEP_WORD). */
+const STEP_WORD: Record<string, string> = { en: "STEP", de: "SCHRITT" };
 export const CALLOUT_SECONDS = 5;
 
 /**
@@ -701,7 +853,7 @@ export const CALLOUT_SECONDS = 5;
  * their lower third is a text, as in the film.
  */
 export function calloutTexts(script: DocuScript | null, timeline: NarrationTimeline | null, labels: readonly DocuLabel[] = [],
-  { graphics = true, skip = new Set<string>() }: { graphics?: boolean; skip?: ReadonlySet<string> } = {}): Callout[] {
+  { graphics = true, skip = new Set<string>(), language = "en" }: { graphics?: boolean; skip?: ReadonlySet<string>; language?: string } = {}): Callout[] {
   if (!script || !timeline) return [];
   const slots = new Map(timeline.scenes.map(scene => [scene.scene_id, scene]));
   // Labels are burned into the rough cut already; in the editor they are Chữ texts to move or restyle.
@@ -710,14 +862,23 @@ export function calloutTexts(script: DocuScript | null, timeline: NarrationTimel
     return scene ? [{ at: Math.round(scene.start * 1000) / 1000, seconds: Math.max(1, scene.slot_end - scene.start), text: label.text,
       look: { ...CALLOUT_LOOKS.LABEL, x: label.x, y: label.y, w: label.w, animation: "none" } as Partial<TextLook> }] : [];
   });
-  return [...(graphics ? calloutsOf(script, timeline, skip) : []), ...boxes];
+  return [...(graphics ? calloutsOf(script, timeline, skip, language) : []), ...boxes];
 }
 
-function calloutsOf(script: DocuScript, timeline: NarrationTimeline, skip: ReadonlySet<string>): Callout[] {
+function calloutsOf(script: DocuScript, timeline: NarrationTimeline, skip: ReadonlySet<string>, language: string): Callout[] {
   const times = new Map(timeline.scenes.map(scene => [scene.scene_id, scene]));
+  let steps = 0;
   return flattenScenes(script.chapters).flatMap(({ scene }) => {
     const graphic = scene.on_screen_graphic, timed = times.get(scene.scene_id);
     if (!graphic || !timed || (skip.has(scene.scene_id) && graphic.type !== "LOWER_THIRD")) return [];
+    if (graphic.type === "STEP") {
+      // "STEP n" over its instruction for the whole scene, numbered in film order unless its value is the number.
+      steps += 1;
+      const number = /^\d+$/.test(graphic.value.trim()) ? graphic.value.trim() : String(steps);
+      const at = Math.round((timed.start + 0.2) * 1000) / 1000;
+      const text = [`${STEP_WORD[language] ?? "STEP"} ${number}`, graphic.title.trim()].filter(Boolean).join("\n");
+      return [{ at, seconds: Math.max(1, timed.slot_end - at), text, look: CALLOUT_LOOKS.STEP }];
+    }
     const lines = graphic.type === "METRIC_CALLOUT" || graphic.type === "CHART" || graphic.type === "ROUTE" ? [graphic.value, graphic.title, graphic.subtext]
       : [graphic.title, graphic.value, graphic.subtext];
     const text = lines.map(line => line.trim()).filter(Boolean).join("\n");

@@ -6,6 +6,7 @@
  * ambience and cue, the cards, the captions and the act and scene markers.
  */
 import { calloutTexts, drawnScenes, type Callout, type OpenDocuRun } from "../docu/model.ts";
+import { filmLanguage } from "../docu/language.ts";
 
 export type Burned = { graphics: boolean; captions: boolean; music: string; sfx?: boolean; layered?: boolean };
 /** What docu_layers answers: what was burned before, the kept bed, and the full render kept for a layered draft. */
@@ -36,6 +37,6 @@ export function burnedWords(value: Burned): string {
  * captions as burned Phụ đề, the bed as a sound. */
 export function layersFrom(open: OpenDocuRun | null, split: Split): Layers {
   const texts = split.graphics && open
-    ? calloutTexts(open.script, open.narration.timeline, [], { graphics: true, skip: drawnScenes(open.visual.plan) }) : [];
+    ? calloutTexts(open.script, open.narration.timeline, [], { graphics: true, skip: drawnScenes(open.visual.plan), language: filmLanguage(open.spec) }) : [];
   return { texts, burnCaptions: split.captions, bed: split.bed };
 }
