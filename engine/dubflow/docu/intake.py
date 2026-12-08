@@ -56,8 +56,28 @@ RULES = (
     "Scenes of 20-50 words (at most 600 characters), each citing 1-4 matched_source_refs {source_id, start, end} copied from source_lines that show what is said; "
     "mix sources across consecutive scenes. narration_text is only the spoken words. visual_search_tags: 2-4 short English shot descriptions. "
     "on_screen_graphic only where the narration speaks a key number (METRIC_CALLOUT title/value/subtext) or names a place (LOWER_THIRD), else null. "
+    + "{chart} "
     "ambient_sfx_tag one listed tag or null; recommended_bgm_mood one listed mood per chapter. Stay close to each chapter's word_budget."
 )
+# CHART and ROUTE (ADR-0070), in both languages' rules.
+CHART_RULES = (
+    "Where a scene walks through three or more related figures from the sources (a value over the years, several "
+    "items side by side, the specs of two or three things), make it a CHART instead (title, optional value, "
+    "subtext for the source): style line for values over time (2-12 points), bar to compare 2-8 items (values of 0 "
+    "or more), table for 2-6 rows of up to 4 columns; points are {{label, value}} with value a plain number and the "
+    "unit once in unit ({unit_example}; a unit starting with $ goes before the number). Every value and table cell "
+    "comes from source_lines or quantity_facts in the film's units, else it is flagged; DubFlow draws the script's "
+    "charts first as full-screen data slides of 5-7.5 s. "
+    "Where a scene follows a journey, a line, a pipeline or a shipping route through named places, make it a ROUTE "
+    "(title, optional value such as the length from the sources): mode road, rail, ship, flight or walk, and 2-8 "
+    "stops {{name, lat, lng}} in travel order with their real coordinates (4 decimal places); DubFlow draws the stops "
+    "joined leg by leg (straight lines, arcs for flights) on satellite imagery, at most 3 routes a film."
+)
+RULES = RULES.replace("{chart}", CHART_RULES.format(unit_example="\"million passengers\", \"km\", \"%\", \"$ billion\""))
+GRAPHIC_FORMAT = ("null or {type, title, value, subtext}; type CHART adds chart {style: line|bar|table, unit?, points: "
+                  "[{label, value: number}] (line 2-12, bar 2-8) or columns: [2-4 names] and rows: [[one cell per column]] "
+                  "(2-6 rows)}; type ROUTE adds route {mode: road|rail|ship|flight|walk, stops: [{name, lat, lng}] (2-8, in "
+                  "travel order)}")
 # A German film (#1183, ADR-0069), from the Mega Project DE channel's rules: a DACH audience, metric units and euros,
 # German landmarks, a neutral register. The instructions stay English (the model reads them); the narration is German.
 WORDS_PER_MINUTE = {"en": 150, "de": 122}
@@ -88,6 +108,7 @@ RULES_DE = (
     "Scenes of 16-40 words (at most 600 characters), each citing 1-4 matched_source_refs {source_id, start, end} copied from source_lines that show what is said; "
     "mix sources across consecutive scenes. narration_text is only the spoken German words. visual_search_tags: 2-4 short English shot descriptions (English even in this German film: the picture planner matches them). "
     "on_screen_graphic only where the narration speaks a key number (METRIC_CALLOUT title/value/subtext, in German) or names a place (LOWER_THIRD), else null. "
+    + CHART_RULES.format(unit_example="\"Mio. Fahrgäste\", \"km\", \"%\", \"Mrd. €\"; titles, labels, cells and stop names in German") + " "
     "ambient_sfx_tag one listed tag or null; recommended_bgm_mood one listed mood per chapter. Stay close to each chapter's word_budget: German narration runs about 122 words a minute."
 )
 
@@ -350,13 +371,14 @@ def script_brief(run: Path) -> dict[str, Any]:
         project["language"] = "de"
     return {"project": project, "rules": RULES_DE if german else RULES,
             "story_rules": list(STORY_RULES_DE if german else STORY_RULES), "chapters": chapters, "moods": list(script.MOODS), "ambient_sfx_tags": list(script.SFX_TAGS),
-            "graphic_types": ["METRIC_CALLOUT", "LOWER_THIRD"],
+            "graphic_types": ["METRIC_CALLOUT", "LOWER_THIRD", "CHART", "ROUTE"],
             "sources": [{"source_id": item.id, "title": item.title, "duration": contexts[item.id].get("duration"),
                          "speech": bool(contexts[item.id].get("segments"))} for item in spec.sources],
             "source_lines": "\n".join(lines), "quantity_facts": "\n".join(facts) or "(none found)",
             "format": {"project_title": "string", "target_Coordinates_3D": "{lat, lng, location_name} of the exact site (the building or plant itself, 4 decimal places, not the city centre) or null",
                        "chapters": "[{chapter_type, recommended_bgm_mood, scenes: [{narration_text, matched_source_refs, visual_search_tags, "
-                                   "on_screen_graphic, ambient_sfx_tag, acknowledged_numbers?}]}]"}}
+                                   "on_screen_graphic, ambient_sfx_tag, acknowledged_numbers?}]}]",
+                       "on_screen_graphic": GRAPHIC_FORMAT}}
 
 
 def save_script(run: Path, draft: Any) -> dict[str, Any]:

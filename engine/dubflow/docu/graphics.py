@@ -10,6 +10,7 @@ so the slices still join without re-encoding.
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 import subprocess
 import time
@@ -86,6 +87,42 @@ def drawing(commands: str, tags: str = "") -> str:
     return f"{{\\p1{tags}}}{commands}{{\\p0}}"
 
 
+def stroke(a: tuple[float, float], b: tuple[float, float], width: float) -> str:
+    """A drawing command for a straight stroke from ``a`` to ``b``, ``width`` thick, reaching half the width past both
+    ends so that strokes meeting at a point join without a gap."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    length = math.hypot(dx, dy) or 1.0
+    ux, uy = dx / length * width / 2, dy / length * width / 2
+    x1, y1, x2, y2 = a[0] - ux, a[1] - uy, b[0] + ux, b[1] + uy
+    return (f"m {x1 - uy:.1f} {y1 + ux:.1f} l {x2 - uy:.1f} {y2 + ux:.1f} {x2 + uy:.1f} {y2 - ux:.1f} "
+            f"{x1 + uy:.1f} {y1 - ux:.1f}")
+
+
+def pen(path: Sequence[tuple[float, float]], start: float, finish: float, until: float, width: float, tags: str = "",
+        *, step: float = 16.0, dashed: bool = False, layer: int = 3) -> tuple[list[str], list[float]]:
+    """A line along ``path`` that draws itself at an even speed from ``start`` to ``finish``, then stays to ``until``:
+    one event per ``step`` pixels (every other one left out when ``dashed``). Also the time the pen reaches each point."""
+    legs = list(zip(path, path[1:]))
+    lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in legs]
+    total = sum(lengths) or 1.0
+    rows: list[str] = []
+    reached = [start]
+    done = 0.0
+    piece = 0
+    for (a, b), length in zip(legs, lengths):
+        pieces = max(1, math.ceil(length / step))
+        for j in range(pieces):
+            p = (a[0] + (b[0] - a[0]) * j / pieces, a[1] + (b[1] - a[1]) * j / pieces)
+            q = (a[0] + (b[0] - a[0]) * (j + 1) / pieces, a[1] + (b[1] - a[1]) * (j + 1) / pieces)
+            at = start + (finish - start) * (done + length * (j + 1) / pieces) / total
+            if not (dashed and piece % 2):
+                rows.append(event(at, until, drawing(stroke(p, q, width), f"\\an7\\pos(0,0){tags}"), layer=layer))
+            piece += 1
+        done += length
+        reached.append(start + (finish - start) * done / total)
+    return rows, reached
+
+
 def ease(value: float) -> float:
     """Smooth start and stop (smootherstep) of a 0..1 progress."""
     value = min(1.0, max(0.0, value))
@@ -99,9 +136,9 @@ def _shown(value: float, decimals: int, grouped: bool, german: bool) -> str:
 
 
 def count_up(start: float, end: float, final: str, x: int, y: int, style: str, tags: str = "", seconds: float = 0.9,
-             *, german: bool = False) -> list[str]:
+             *, german: bool = False, align: int = 7) -> list[str]:
     """``final`` (a figure such as "$238" or "1,323 tons", or with ``german`` "2,8 Mrd. €" or "12.000 Tonnen")
-    counting up from zero, then held to ``end``."""
+    counting up from zero, then held to ``end``; ``align`` is the ASS ``\\an`` of the point (x, y)."""
     import re
     if german:
         match = re.search(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?", final)
@@ -124,9 +161,9 @@ def count_up(start: float, end: float, final: str, x: int, y: int, style: str, t
             shown = _shown(value, decimals, grouped, german)
             text = final[:match.start()] + shown + final[match.end():]
             a, b = start + step * 2 / FPS, start + (step + 1) * 2 / FPS
-            rows.append(event(a, b, f"{{\\an7\\pos({x},{y}){tags}}}{escape(text)}", style, 4))
+            rows.append(event(a, b, f"{{\\an{align}\\pos({x},{y}){tags}}}{escape(text)}", style, 4))
         start += steps * 2 / FPS
-    rows.append(event(start, end, f"{{\\an7\\pos({x},{y}){tags}}}{escape(final)}", style, 4))
+    rows.append(event(start, end, f"{{\\an{align}\\pos({x},{y}){tags}}}{escape(final)}", style, 4))
     return rows
 
 

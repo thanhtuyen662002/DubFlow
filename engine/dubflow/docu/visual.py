@@ -711,8 +711,9 @@ def _hold(timed: list[dict[str, Any]], index: int) -> str:
 
 def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: dict[str, Any], place: dict[str, Any] | None,
                  *, language: str = "en") -> tuple[list[matcher.Scene], dict[str, dict[str, Any]]]:
-    """Reserve the satellite fly-in and up to four data slides in the scenes' slots (Tier-3); {ref: what to draw}.
-    A German film's map and slides carry ``"language": "de"`` (#1184), so they are drawn in German."""
+    """Reserve the satellite fly-in and the data slides (the script's charts first, ``infographic.select``) in the
+    scenes' slots (Tier-3); {ref: what to draw}. A German film's map and slides carry ``"language": "de"`` (#1184),
+    so they are drawn in German."""
     by_id = {scene["scene_id"]: (chapter.get("chapter_type"), scene) for chapter in script["chapters"] for scene in chapter["scenes"]}
     rows = []
     for planned in scenes:
@@ -731,7 +732,7 @@ def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: 
         else:
             map_index = None
     for number, (index, slide) in enumerate(infographic.select(rows, () if map_index is None else (map_index,), language).items(), 1):
-        spot = infographic.placement(rows[index]["slot"], matcher.shortest(scenes[index].max_slice))
+        spot = infographic.placement(rows[index]["slot"], matcher.shortest(scenes[index].max_slice), slide["kind"])
         if spot is None:
             continue
         ref = f"info_{number:02d}"
