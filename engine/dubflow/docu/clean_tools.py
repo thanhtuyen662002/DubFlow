@@ -164,6 +164,9 @@ def _intended(run: Path) -> list[str]:
             graphic = scene.get("on_screen_graphic")
             if isinstance(graphic, dict):
                 words += [str(graphic.get(key) or "") for key in ("title", "value", "subtext")]
+                if graphic.get("type") == "STEP":
+                    # The tutorial's step banner (#1201): "STEP 3" / "SCHRITT 3".
+                    words += list(overlays.STEP_WORD.values())
     words += [str(label.get("text") or "") for label in roughcut.load_labels(run)]
     spec = load_spec(spec_path(run))
     words += [roughcut.credit_line(item, language=spec.language) for item in roughcut.credits(spec)] + ["Footage", "Bildmaterial"]

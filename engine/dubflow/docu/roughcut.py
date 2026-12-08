@@ -298,6 +298,37 @@ def clean_filter(width: int, height: int, crop: Sequence[float], *, frames: int,
     return f"[0:v]{','.join(steps)}[video]"
 
 
+# A screen recording's frame round the fitted picture (#1201): a dark slate, not black, so the screen's own edge shows.
+SCREEN_PAD = "0x14161A"
+
+
+def screen_filter(width: int, height: int, *, frames: int, labels: str | None = None, bar: int = 0, matrix: str = "bt709",
+                  moved: dict[str, Any] | None = None) -> str:
+    """One slice of a screen recording (#1201): the whole screen fitted into the frame between any letterbox bars,
+    never cropped, covered or graded; its own motion (a focus zoom) when it has one."""
+    steps = [TO_BT709] if matrix == "bt601" else []
+    steps += [f"scale={WIDTH}:{HEIGHT - 2 * bar}:force_original_aspect_ratio=decrease:{SCALE_FLAGS}",
+              f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2:color={SCREEN_PAD}", "setsar=1"]
+    if moved is not None and motion.moves(moved):
+        steps.append(motion.video_step(moved, frames))
+    if bar:
+        steps.append(f"drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill")
+    if labels:
+        steps.append(f"subtitles={labels}")
+    steps.append(f"fps={FPS},format=yuv420p,setsar=1")
+    return f"[0:v]{','.join(steps)}[video]"
+
+
+def paced(graph: str, speed: float, frames: int) -> str:
+    """A slice's graph at ``speed`` (#1201): its source sped up or slowed down, the last frame held when the source
+    range runs out before the slice does. The held frames go through the rest of the graph, so labels, banners and
+    a focus zoom go on over them."""
+    if graph.count("[0:v]") != 1 or not graph.endswith("[video]"):
+        raise ValueError("a slice graph reads [0:v] and ends in [video]")
+    hold = f"tpad=stop_mode=clone:stop_duration={frames / FPS:.3f}"
+    return graph.replace("[0:v]", f"[0:v]setpts=(PTS-STARTPTS)/{speed:.4f},{hold},", 1)
+
+
 def still_argv(ffmpeg: Path, image: Path, frames: int, graph: str, encoder: str, output: Path) -> list[str]:
     """One still slice's encode from the original picture (ADR-0071); the graph converts it to BT.709 itself."""
     return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(image),
@@ -330,10 +361,14 @@ def still_graph(width: int, height: int, moved: dict[str, Any], *, frames: int, 
     return motion.still_graph(width, height, moved, frames, bounds=still_bounds(width, height, crop), after=",".join(after))
 
 
-def slice_argv(ffmpeg: Path, video: Path, start: float, frames: int, graph: str, encoder: str, output: Path) -> list[str]:
-    """One slice's encode. A graph that converts to BT.709 (``TO_BT709``) has the encoder tag the stream BT.709 too."""
+def slice_argv(ffmpeg: Path, video: Path, start: float, frames: int, graph: str, encoder: str, output: Path,
+               span: float | None = None) -> list[str]:
+    """One slice's encode. A graph that converts to BT.709 (``TO_BT709``) has the encoder tag the stream BT.709 too.
+    ``span``: the seconds of source a paced slice reads (#1201)."""
     tags = BT709_TAGS if TO_BT709 in graph else ()
-    return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", *h264.decode_args(encoder), "-ss", f"{start:.6f}", "-i", str(video),
+    limit = ["-t", f"{span:.6f}"] if span is not None else []
+    return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", *h264.decode_args(encoder), "-ss", f"{start:.6f}", *limit,
+            "-i", str(video),
             "-filter_complex", graph, "-map", "[video]", "-an", "-frames:v", str(frames),
             *h264.film_args(encoder), *tags, *resources.ffmpeg_thread_args(), "-r", str(FPS), "-video_track_timescale", "15360",
             "-movflags", "+faststart", "-f", "mp4", str(output)]
@@ -654,6 +689,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
             raise DocuError("Không tìm thấy narration.wav; hãy tạo lại lời đọc")
         videos = {source.id: source.video for source in spec.sources}
         pictures = {source.id: source.image for source in spec.sources if source.kind == "still" and source.image is not None}
+        screens = {source.id for source in spec.sources if source.kind == "screen"}
         still_count = 0
         framings = {source["id"]: source["framing"] for source in plan["sources"]}
         preset = plan.get("cinematic_framing_preset") or spec.cinematic_framing_preset
@@ -792,7 +828,10 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 # The clean framing never covers: a slice without its own window shows the whole 16:9 frame.
                 crop = [0.0, 0.0, 1.0]
             moved = piece.get("motion") if isinstance(piece.get("motion"), dict) else None
-            if crop is not None:
+            if source_id in screens:
+                # A screen recording (#1201): the whole screen, fitted, never cropped or covered.
+                graph = screen_filter(width, height, frames=count, labels=ass, bar=bar, matrix=matrix, moved=moved)
+            elif crop is not None:
                 graph = clean_filter(width, height, crop, frames=count, ken_burns=moving, zoom_push=push, labels=ass, matrix=matrix,
                                      moved=moved)
             else:
@@ -800,19 +839,27 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 framing = cover_framing(framings.get(source_id, {}), piece.get("cover"), preset)
                 graph = video_filter(width, height, framing, frames=count, ken_burns=moving, zoom_push=push, labels=ass,
                                      reused=(1 if index % 2 else -1) if piece.get("reused") else 0, matrix=matrix, moved=moved)
+            span = None
+            speed = piece.get("speed")
+            if isinstance(speed, (int, float)) and not isinstance(speed, bool) and speed > 0 and abs(float(speed) - 1.0) > 1e-6:
+                # Its own pace (#1201): it reads its source range at that speed and holds the last frame after it.
+                graph = paced(graph, float(speed), count)
+                span = max(1.0 / FPS, float(piece["end"]) - float(piece["start"]))
             # Seeking on the film's frame grid (ADR-0062): every source frame of a joint shows once.
             start = seek_time(start, float(piece["at"]))
             stat = video.stat()
             output = work / name
             key = {"recipe": RECIPE, "video": [str(video), stat.st_size, stat.st_mtime_ns], "start": round(start, 6),
                    "frames": count, "graph": graph, "labels": shown, "overlay": overlay}
+            if span is not None:
+                key["span"] = round(span, 6)
             if piece.get("reused"):
                 # Only repeats carry it, so the slices of a 1.1.75 plan keep their receipts and are not rendered again.
                 key["variation"] = "alt_crop"
             receipt = work / f"slice-{index:04d}.json"
             saved = _receipt(receipt)
-            make = (lambda chosen, video=video, start=start, count=count, graph=graph, name=name:
-                    slice_argv(ffmpeg, video, start, count, graph, chosen, work / f"{name}.partial.mp4"))
+            make = (lambda chosen, video=video, start=start, count=count, graph=graph, name=name, span=span:
+                    slice_argv(ffmpeg, video, start, count, graph, chosen, work / f"{name}.partial.mp4", span))
             # Slices are joined without re-encoding, so they must all come from one encoder.
             if not (output.is_file() and saved and saved.get("key") == key and saved.get("encoder") == encoder):
                 encoder = _encode(ffmpeg_runner, encoders, encoder, work, cancel.exists, make, work / f"{name}.partial.mp4", output)

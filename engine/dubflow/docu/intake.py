@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
@@ -74,11 +75,19 @@ CHART_RULES = (
     "joined leg by leg (straight lines, arcs for flights) on satellite imagery as a 5.5-8 s map opening the scene, "
     "so give that scene at least 5.5 s of narration; at most 3 routes a film."
 )
-RULES = RULES.replace("{chart}", CHART_RULES.format(unit_example="\"million passengers\", \"km\", \"%\", \"$ billion\""))
+# Tutorials (#1201): a screen recording's steps, in both languages' rules.
+STEP_RULES = (
+    "A source of kind screen is a screen recording whose source_lines are its steps (\"Step 2: Open Settings\"). In a "
+    "tutorial, one scene is one step: cite that step's range of the recording, in order, and give the scene a STEP "
+    "graphic (title: the instruction in a few plain words, value: the step number); DubFlow plays the cited range in "
+    "order at 0.5-3x to fit the narration and shows the step as a large banner for the whole scene. Write for viewers "
+    "of 50 and over: one action per scene, the exact name of each button or menu, no jargon."
+)
+RULES = RULES.replace("{chart}", CHART_RULES.format(unit_example="\"million passengers\", \"km\", \"%\", \"$ billion\"") + " " + STEP_RULES)
 GRAPHIC_FORMAT = ("null or {type, title, value, subtext}; type CHART adds chart {style: line|bar|table, unit?, points: "
                   "[{label, value: number}] (line 2-12, bar 2-8) or columns: [2-4 names] and rows: [[one cell per column]] "
                   "(2-6 rows)}; type ROUTE adds route {mode: road|rail|ship|flight|walk, stops: [{name, lat, lng}] (2-8, in "
-                  "travel order)}")
+                  "travel order)}; type STEP is a tutorial step (title: the instruction, value: the step number)")
 # A German film (#1183, ADR-0069), from the Mega Project DE channel's rules: a DACH audience, metric units and euros,
 # German landmarks, a neutral register. The instructions stay English (the model reads them); the narration is German.
 WORDS_PER_MINUTE = {"en": 150, "de": 122}
@@ -110,6 +119,7 @@ RULES_DE = (
     "mix sources across consecutive scenes. narration_text is only the spoken German words. visual_search_tags: 2-4 short English shot descriptions (English even in this German film: the picture planner matches them). "
     "on_screen_graphic only where the narration speaks a key number (METRIC_CALLOUT title/value/subtext, in German) or names a place (LOWER_THIRD), else null. "
     + CHART_RULES.format(unit_example="\"Mio. Fahrgäste\", \"km\", \"%\", \"Mrd. €\"; titles, labels, cells and stop names in German") + " "
+    + STEP_RULES + " The STEP title is German; the banner reads SCHRITT. "
     "ambient_sfx_tag one listed tag or null; recommended_bgm_mood one listed mood per chapter. Stay close to each chapter's word_budget: German narration runs about 122 words a minute."
 )
 
@@ -191,6 +201,14 @@ def _with_download(item: dict[str, Any]) -> dict[str, Any]:
                        ("description", info.get("description") if archived else None)):
         if not filled.get(key) and isinstance(saved, str) and saved.strip():
             filled[key] = saved.strip()
+    if not filled.get("kind") and info.get("kind") == "screen" and not filled.get("image"):
+        # A DubFlow screen recording (record_screen, #1201): a screen source with its step marks as its lines.
+        filled["kind"] = "screen"
+        steps = _media(item).parent / "steps.srt"
+        if not filled.get("subtitles") and steps.is_file():
+            filled["subtitles"] = str(steps)
+        if not filled.get("title") and isinstance(info.get("title"), str) and info["title"].strip():
+            filled["title"] = info["title"].strip()
     if not filled.get("licence") and info.get("licence"):
         try:
             licence = archives.checked_licence(info["licence"])
@@ -257,7 +275,7 @@ def create_project(*, title: str, topic: str, target_minutes: int, framing: str,
         probe = lambda video: probe_duration_ms(ffprobe, video)  # noqa: E731
     summary = context.build_all(run, spec, probe)
     result: dict[str, Any] = {"project": str(run), "sources": _kinds(summary, spec)}
-    pictures = {source.id for source in spec.sources if source.kind == "still"}
+    pictures = {source.id for source in spec.sources if source.kind in ("still", "screen")}
     silent = [item["id"] for item in summary if not item["speech"] and item["id"] not in pictures]
     if silent:
         # Drone, stock and timelapse clips are pictures only: they join the B-roll pool, with no lines to cite or numbers to vouch for.
@@ -266,6 +284,10 @@ def create_project(*, title: str, topic: str, target_minutes: int, framing: str,
     if pictures:
         notes.append(f"{', '.join(sorted(pictures))}: ảnh tĩnh, dựng từ ảnh gốc với chuyển động Ken Burns (set_slice_motion để "
                      "chọn chuyển động); mô tả ảnh (description) là câu nguồn duy nhất của ảnh")
+    screens = sorted(source.id for source in spec.sources if source.kind == "screen")
+    if screens:
+        notes.append(f"{', '.join(screens)}: quay màn hình, giữ nguyên cả khung (không cắt, không che); cảnh nào trích một bước "
+                     "của nó chiếu đúng đoạn đó theo thứ tự, nhanh hoặc chậm 0,5-3 lần cho vừa lời đọc")
     if notes:
         result["notes"] = notes
     return result
@@ -294,12 +316,34 @@ def _spec_source(run: Path, source_id: str, item: dict[str, Any], *, app_root: P
         notes.extend(f"{source_id}: {note}" for note in made["notes"])
         return {**entry, "video": str(made["video"]), "transcript": str(made["transcript"]), **tail, "kind": "still",
                 "image": str(media)}
+    kind = "screen" if item.get("kind") == "screen" else "video"
+    if subtitles is None and (kind == "screen" or has_audio(ffprobe, media) is False):
+        # A screen recording's text is on screen, and a video with no sound has no speech: neither is recognised
+        # (#1201). Without step marks or an .srt it is a source of pictures only.
+        subtitles = work_dir(run) / "sources" / source_id / "transcript.json"
+        write_json(subtitles, {"schema_version": 1, "source": kind, "language": "", "speech": False, "cues": []})
+        if kind == "video":
+            notes.append(f"{source_id}: video không có tiếng, không cần nhận dạng lời; dùng làm hình")
     if subtitles is None:
         if progress:
             progress(f"Đang nhận dạng lời của {source_id} ({media.name})…")
         subtitles = transcribe.transcribe(media, work_dir(run) / "sources" / source_id, app_root=app_root, model_root=model_root,
                                           ffmpeg=ffmpeg, language=language, recognise=recognise)
-    return {**entry, "video": str(media), "transcript": str(subtitles), **tail}
+    return {**entry, "video": str(media), "transcript": str(subtitles), **tail, **({"kind": "screen"} if kind == "screen" else {})}
+
+
+def has_audio(ffprobe: Path, video: Path) -> bool | None:
+    """Whether ``video`` has a sound track; None when ffprobe cannot say (then its speech is recognised as before)."""
+    try:
+        result = subprocess.run([str(ffprobe), "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "json",
+                                 str(video)], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if result.returncode != 0 or not isinstance(result.stdout, str):
+            return None
+        streams = json.loads(result.stdout or "{}").get("streams")
+        return bool(streams) if isinstance(streams, list) else None
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError):
+        return None
 
 
 def _check_sources(sources: list[Any]) -> None:
@@ -309,6 +353,10 @@ def _check_sources(sources: list[Any]) -> None:
                 or (isinstance(item, dict) and item.get("image") and item.get("video")):
             raise DocuError(f"Nguồn {index}: cần đường dẫn đầy đủ tới một video MP4, MOV, MKV, WEBM, AVI, M4V, FLV, MPG, OGV hoặc một ảnh "
                             "JPG, PNG, WEBP, BMP, TIFF có thật (video hoặc image, không cả hai)")
+        if isinstance(item, dict) and item.get("kind") not in (None, "video", "screen"):
+            raise DocuError(f"Nguồn {index}: kind là video hoặc screen (ảnh tĩnh dùng image)")
+        if isinstance(item, dict) and item.get("kind") == "screen" and item.get("image"):
+            raise DocuError(f"Nguồn {index}: nguồn screen là video quay màn hình, không phải ảnh")
         description = item.get("description")
         if description is not None and (not isinstance(description, str) or len(description) > 2000):
             raise DocuError(f"Nguồn {index}: description tối đa 2000 ký tự")
@@ -442,9 +490,10 @@ def script_brief(run: Path) -> dict[str, Any]:
         project["language"] = "de"
     return {"project": project, "rules": RULES_DE if german else RULES,
             "story_rules": list(STORY_RULES_DE if german else STORY_RULES), "chapters": chapters, "moods": list(script.MOODS), "ambient_sfx_tags": list(script.SFX_TAGS),
-            "graphic_types": ["METRIC_CALLOUT", "LOWER_THIRD", "CHART", "ROUTE"],
+            "graphic_types": ["METRIC_CALLOUT", "LOWER_THIRD", "CHART", "ROUTE", "STEP"],
             "sources": [{"source_id": item.id, "title": item.title, "duration": contexts[item.id].get("duration"),
-                         "speech": bool(contexts[item.id].get("segments"))} for item in spec.sources],
+                         "speech": bool(contexts[item.id].get("segments")), **({"kind": item.kind} if item.kind != "video" else {})}
+                        for item in spec.sources],
             "source_lines": "\n".join(lines), "quantity_facts": "\n".join(facts) or "(none found)",
             "format": {"project_title": "string", "target_Coordinates_3D": "{lat, lng, location_name} of the exact site (the building or plant itself, 4 decimal places, not the city centre) or null",
                        "chapters": "[{chapter_type, recommended_bgm_mood, scenes: [{narration_text, matched_source_refs, visual_search_tags, "

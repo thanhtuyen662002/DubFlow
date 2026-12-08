@@ -291,7 +291,7 @@ class BriefTests(unittest.TestCase):
             spec = load_spec(spec_path(run))
             context.build_all(run, spec, lambda path: 20_000 if path.name == "a.mp4" else 9_000)
             brief = intake.script_brief(run)
-        self.assertEqual(brief["graphic_types"], ["METRIC_CALLOUT", "LOWER_THIRD", "CHART", "ROUTE"])
+        self.assertEqual(brief["graphic_types"], ["METRIC_CALLOUT", "LOWER_THIRD", "CHART", "ROUTE", "STEP"])
         self.assertIn("CHART", brief["rules"])
         self.assertIn("ROUTE", brief["rules"])
         self.assertIn("\"$ billion\"", brief["rules"])
@@ -314,7 +314,7 @@ class BriefTests(unittest.TestCase):
         self.assertIn(f"at most {infographic.MOST_SLIDES}", plan)
         self.assertIn(f"({infographic.CHART_MIN:g}-{infographic.CHART_MAX:g} s each)", plan)
         self.assertIn(f"({infographic.MIN_SECONDS:g}-{infographic.MAX_SECONDS:g} s)", plan)
-        self.assertEqual(script.GRAPHIC_TYPES[-2:], ("CHART", "ROUTE"))
+        self.assertEqual(script.GRAPHIC_TYPES[-3:], ("CHART", "ROUTE", "STEP"))
 
     def test_the_page_writes_charts_and_routes_by_the_same_rules(self):
         # #1194: the desktop page's AI (features/docu/ai.ts) carries the English film's rules word for word.

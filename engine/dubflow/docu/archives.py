@@ -399,7 +399,7 @@ def _linked(path: Path) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
-def _folder(base: Path, name: str) -> Path:
+def safe_folder(base: Path, name: str) -> Path:
     """``base``\\``name``, created, with no link (symlink or junction) on the way from ``base``."""
     if not base.is_absolute():
         raise ArchiveError("folder phải là đường dẫn thư mục đầy đủ")
@@ -469,7 +469,7 @@ def download(source: Any, item_id: Any, *, folder: Path, file: Any = None, http:
     suffix = Path(name).suffix.casefold()
     if suffix not in IMAGE_SUFFIXES + VIDEO_SUFFIXES:
         raise ArchiveError(f"DubFlow không dùng được file {suffix or 'không đuôi'}")
-    target = _folder(folder, f"{source}-{_SAFE.sub('_', str(item_id).removeprefix('File:'))[:80].strip('._') or 'item'}")
+    target = safe_folder(folder, f"{source}-{_SAFE.sub('_', str(item_id).removeprefix('File:'))[:80].strip('._') or 'item'}")
     path = target / _safe_name(name)
     if _linked(path):
         raise ArchiveError(f"{path.name} là liên kết; DubFlow không ghi qua liên kết")

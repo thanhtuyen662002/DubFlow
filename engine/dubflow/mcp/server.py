@@ -14,7 +14,8 @@ from typing import Any, Callable, TextIO
 
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, default_path
-from engine.dubflow.docu import archives, capcut_draft, clean_tools, edit_layers, intake, mcp_tools, motion, overlays, roughcut, stills, visual
+from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, intake, mcp_tools, motion, overlays, roughcut,
+                                 screenrec, stills, visual)
 from engine.dubflow.docu.project import DocuError, load_spec, set_language, spec_path
 
 PROTOCOL = "2025-06-18"
@@ -43,7 +44,8 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "Documentary projects (Phim tài liệu): "
                 "search_sources -> download_video (2-15 sources, 6-12 give the richest B-roll; search_archives -> "
                 "download_archive_item adds licensed archive photos and films from Wikimedia Commons and the Internet Archive, "
-                "credited with their licence; a picture becomes a still with Ken Burns motion) -> "
+                "credited with their licence; a picture becomes a still with Ken Burns motion; a tutorial records the screen with "
+                "record_screen, marking each step, and adds it as a screen source) -> "
                 "create_project (speech is recognised when a source has no .srt; music-only B-roll is fine) -> get_script_brief -> "
                 "write the script yourself and "
                 "save_script -> narrate -> plan_visuals -> render_rough_cut. An existing one: list_projects, then inspect_timeline_state. "
@@ -114,6 +116,9 @@ _MOTION = {"type": ["object", "null"], "additionalProperties": False,
                "length": {"type": "number", "minimum": 0.1, "maximum": 60,
                           "description": "Seconds the move takes, then it holds (e.g. 0.8 for a focus zoom); default to the slice's end"}}}
 _CUT_SOURCE = {"type": "string", "description": "src_01… (inspect_timeline_state lists the sources and their durations)"}
+_SPEED = {"type": "number", "minimum": visual.SPEED_RANGE[0], "maximum": visual.SPEED_RANGE[1],
+          "description": f"Playback speed of the footage ({visual.SPEED_RANGE[0]:g}-{visual.SPEED_RANGE[1]:g}x; 1 its own pace): the "
+                         "cut reads speed x its length of its source; a screen step sped up or slowed down"}
 _CUT_START = {"type": "number", "minimum": 0, "description": "Seconds into the source where the cut's footage starts"}
 _SCENE_CUT = {"type": "object", "additionalProperties": False, "properties": {
     "source_id": _CUT_SOURCE, "start": _CUT_START,
@@ -123,10 +128,10 @@ _SCENE_CUT = {"type": "object", "additionalProperties": False, "properties": {
                "cut runs to the end of the scene"},
     "planned": {"type": "integer", "minimum": 0, "description": "Keep the plan's slice with this index as planned (its footage, or "
                 "the satellite map / data slide drawn there) instead of giving source_id and start"},
-    "cover": _COVER, "crop": _CROP, "motion": _MOTION}}
+    "cover": _COVER, "crop": _CROP, "motion": _MOTION, "speed": _SPEED}}
 _TIMELINE_CUT = {"type": "object", "additionalProperties": False, "required": ["at", "source_id", "start"], "properties": {
     "at": {"type": "number", "minimum": 0, "description": "Film seconds where the cut starts; it runs until the next cut's at"},
-    "source_id": _CUT_SOURCE, "start": _CUT_START, "cover": _COVER, "crop": _CROP}}
+    "source_id": _CUT_SOURCE, "start": _CUT_START, "cover": _COVER, "crop": _CROP, "motion": _MOTION, "speed": _SPEED}}
 
 _SOURCE = {"type": "object", "additionalProperties": False, "properties": {
     "video": {"type": "string", "description": "Absolute path of the video (e.g. from download_video), or of a still picture"},
@@ -138,7 +143,10 @@ _SOURCE = {"type": "object", "additionalProperties": False, "properties": {
     "subtitles": {"type": "string", "description": "Optional .srt of its speech; without it DubFlow recognises the speech (minutes)"},
     "title": {"type": "string", "maxLength": 120}, "url": {"type": "string"}, "creator": {"type": "string"},
     "licence": {"type": ["string", "object"], "description": "Its licence for the credits, e.g. CC BY-SA 4.0, or {name, url}; "
-                "download_archive_item's file brings its own"}}}
+                "download_archive_item's file brings its own"},
+    "kind": {"type": "string", "enum": ["video", "screen"], "description": "screen: a screen recording (record_screen's comes "
+             "marked): no speech recognised, never cropped or covered, shown whole; a scene citing one of its steps plays that "
+             "range in order. A video with no sound track is never sent to speech recognition either"}}}
 _ARCHIVE_SOURCE = {"type": "string", "enum": ["commons", "archive"],
                    "description": "commons: Wikimedia Commons; archive: the Internet Archive"}
 
@@ -181,6 +189,25 @@ TOOLS = [
                     "default the item's largest picture or film"},
            "folder": {"type": "string", "description": "An existing folder to save into instead of Videos\\DubFlow Sources"}},
           ["source", "id"]),
+    _tool("record_screen", "Record the screen for a tutorial (one recording at a time) with the bundled FFmpeg's gdigrab: "
+          "start (area desktop, region [x, y, width, height] or window by its title; fps, mouse pointer, max_minutes as a hard "
+          "limit), mark (label: one step, e.g. Open Settings; step N runs from its mark to the next), status, stop, windows (the "
+          "open windows to record). stop writes recording.mp4, steps.srt and info.json into Videos\\DubFlow Recordings\\<name> "
+          "<time> (or folder) and returns source for create_project / add_sources: a screen source whose steps the script cites.",
+          {"action": {"type": "string", "enum": ["start", "mark", "stop", "status", "windows"]},
+           "area": {"type": "string", "enum": list(screenrec.AREAS), "description": "start: default desktop (every screen)"},
+           "region": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "integer"},
+                      "description": "start with area region: x, y, width, height in screen pixels"},
+           "window": {"type": "string", "maxLength": 200, "description": "start with area window: its exact title (action windows)"},
+           "fps": {"type": "integer", "minimum": screenrec.FPS_MIN, "maximum": screenrec.FPS_MAX,
+                   "description": f"start: default {screenrec.FPS_DEFAULT}"},
+           "mouse": {"type": "boolean", "description": "start: draw the mouse pointer (default true)"},
+           "max_minutes": {"type": "integer", "minimum": 1, "maximum": screenrec.MINUTES_MAX,
+                           "description": f"start: FFmpeg stops by itself after this (default {screenrec.MINUTES_DEFAULT})"},
+           "name": {"type": "string", "maxLength": screenrec.NAME_CHARS, "description": "start: the recording's name"},
+           "folder": {"type": "string", "description": "start: an existing folder instead of Videos\\DubFlow Recordings"},
+           "label": {"type": "string", "maxLength": screenrec.LABEL_CHARS, "description": "mark: the step's name"}},
+          ["action"]),
     _tool("create_project", "Create a documentary project from 2-15 local videos or still pictures (6-12 give a rich B-roll pool), like "
           "the page's Tạo dự án. A still (image, e.g. an archive photo) gets Ken Burns motion from its original picture; its "
           "description is its one source line. "
@@ -247,7 +274,10 @@ TOOLS = [
           "revisit, off_subject, person); when the pool runs short the warnings ask for more sources (add_sources). "
           "The plan's flow gives A/B/A splits, jump cuts, short slices and repeats; subjects gives each source's subject. "
           "A still source fills its slices from its original picture with a Ken Burns motion (motion on the slice; "
-          "set_slice_motion changes it). Hand-picked slices and motions are kept.", {"project": _PROJECT}, ["project"]),
+          "set_slice_motion changes it). A screen source is shown whole, never cropped or covered; a scene citing its steps plays "
+          "the cited ranges in order as one piece, at 0.5-3x to fit the narration (speed and step on the slice), and the "
+          "script's STEP graphic draws a large step banner for the whole scene. Hand-picked slices, motions and speeds are "
+          "kept.", {"project": _PROJECT}, ["project"]),
     _tool("set_source_subject", "Say by hand what a source shows, for the next plan_visuals: names (e.g. [\"Beipanjiang\"] for "
           "a video of another bridge no scene cites; its footage then fills only scenes that name it; [] makes it footage of "
           "the film's main subject), and people: the [start, end] stretches (source seconds) showing a presenter or an "
@@ -291,13 +321,14 @@ TOOLS = [
           {"project": _PROJECT, "cuts": {"type": "array", "minItems": 1, "maxItems": 400, "items": _TIMELINE_CUT},
            "until": {"type": "number", "minimum": 0, "description": "Film seconds where the last cut ends: the end of a scene"}},
           ["project", "cuts"]),
-    _tool("set_slice_motion", "Set one slice's motion (ADR-0071): a still's Ken Burns move (zoom_in, zoom_out, pan_left/right/up/down "
-          "with amount and focus, or explicit from/to windows) or a video slice's own move, such as a quick focus zoom onto the "
-          "part that matters (to {x, y, zoom: 2}, start 0.3, length 0.8). preset none holds a still; motion null gives the slice "
-          "back to the planner. Kept across a new plan while the slice shows the same source. Check the windows with get_frame "
-          "on the source; re-render to see it.",
+    _tool("set_slice_motion", "Set one slice's motion and/or speed (ADR-0071): a still's Ken Burns move (zoom_in, zoom_out, "
+          "pan_left/right/up/down with amount and focus, or explicit from/to windows) or a video or screen slice's own move, such as "
+          "a quick focus zoom onto the button that matters (to {x, y, zoom: 2}, start 0.3, length 0.8). preset none holds a still; "
+          "motion null gives the slice back to the planner. speed plays a video or screen slice faster or slower (it then reads "
+          "speed x its length of the source; null or 1 its own pace). Give motion, speed or both; the other stays. Kept across a "
+          "new plan while the slice shows the same source. Check the windows with get_frame on the source; re-render to see it.",
           {"project": _PROJECT, "scene_id": {"type": "string"}, "clip_index": {"type": "integer", "minimum": 0},
-           "motion": _MOTION}, ["project", "scene_id", "clip_index", "motion"]),
+           "motion": _MOTION, "speed": {**_SPEED, "type": ["number", "null"]}}, ["project", "scene_id", "clip_index"]),
     _tool("reset_scene_cuts", "Give scenes back to the automatic plan: forget their hand cuts (edit_scene_cuts, edit_timeline_cuts, "
           "the editor), replaced slices (replace_timeline_clip) and slice motions (set_slice_motion), then plan again.",
           {"project": _PROJECT, "scene_ids": {"type": "array", "items": {"type": "string"}, "description": "Omit for every scene"}},
@@ -340,6 +371,8 @@ TOOLS = [
           "library when installed (render/audio_mix_report.json lists every level); standard and mega are the earlier mixes.",
           {"project": _PROJECT, "graphics": {"type": "boolean"}, "captions": {"type": "boolean"}, "sfx": {"type": "boolean"},
            "mix": {"type": "string", "enum": ["auto", "standard", "mega"]},
+           "caption_size": {"type": "string", "enum": list(overlays.CAPTION_SIZES), "description": "Burned captions: normal, or "
+                            "large (66 px on a solid box, for viewers of 50 and over); default normal"},
            "music": {"type": "string", "enum": ["generated", "file", "none"]},
            "music_path": {"type": "string", "description": "Absolute path of the user's own music file (MP3, WAV, M4A, AAC, FLAC, OGG, OPUS)"}},
           ["project"]),
@@ -490,10 +523,33 @@ class Server:
         # Read on every call, so a results folder changed in the app counts at once.
         self.roots = roots or self.default_roots
         self.chosen: list[Path] = []  # roots passed to list_projects or made by create_project, canonical
+        self.recorder: screenrec.Recorder | None = None  # record_screen (#1201): one recording at a time
 
     def default_roots(self) -> list[Path]:
         """Videos\\DubFlow Output and, when the active profile sets one, <its output_folder>\\DubFlow Output."""
         return mcp_tools.default_roots(profiles.output_folder(self.install.model_root.parent))
+
+    def _record(self, args: dict[str, Any]) -> dict[str, Any]:
+        """``record_screen``: one recorder per server, so a recording outlives the call that started it (#1201)."""
+        action = args.get("action")
+        if action == "windows":
+            return {"windows": screenrec.windows()}
+        if self.recorder is None:
+            self.recorder = screenrec.Recorder(self.install.ffmpeg, self.install.ffprobe)
+        if action == "start":
+            data_root = self.install.model_root.parent
+            base = intake.results_base(args["folder"], store=data_root / "source-media", what="folder") if args.get("folder") \
+                else screenrec.default_folder()
+            return self.recorder.start(base, area=args.get("area", "desktop"), region=args.get("region"), window=args.get("window"),
+                                       fps=args.get("fps", screenrec.FPS_DEFAULT), mouse=args.get("mouse", True),
+                                       max_minutes=args.get("max_minutes", screenrec.MINUTES_DEFAULT), name=args.get("name"))
+        if action == "mark":
+            return self.recorder.mark(args.get("label"))
+        if action == "stop":
+            return self.recorder.stop()
+        if action == "status":
+            return self.recorder.status()
+        raise DocuError("action phải là start, mark, stop, status hoặc windows")
 
     def results_base(self, given: Any = None) -> Path | None:
         """Where a new result goes (it gets ``DubFlow Output``), as the app's pages choose it: ``output_root`` when given,
@@ -697,6 +753,8 @@ class Server:
                 result["credit_missing"] = True
                 result["note"] = "Không tìm được tác giả gốc: truyền creator khi create_project/add_sources hoặc gọi set_source_credit"
             return _text(result)
+        if name == "record_screen":
+            return _text(self._record(args))
         if name == "search_archives":
             return _text(archives.search(args.get("query"), source=args.get("source", "all"), media=args.get("media", "image"),
                                          limit=args.get("limit", archives.DEFAULT_LIMIT),
@@ -772,7 +830,9 @@ class Server:
         if name == "edit_timeline_cuts":
             return _text(mcp_tools.edit_timeline_cuts(run, args.get("cuts"), args.get("until")))
         if name == "set_slice_motion":
-            return _text({**visual.set_motion(run, args.get("scene_id"), args.get("clip_index"), args.get("motion")),
+            return _text({**visual.set_motion(run, args.get("scene_id"), args.get("clip_index"),
+                                              args["motion"] if "motion" in args else visual.UNSET,
+                                              args["speed"] if "speed" in args else visual.UNSET),
                           "note": "Dựng lại bản nháp (render_rough_cut) để thấy chuyển động; lập lại kế hoạch vẫn giữ nó"})
         if name == "reset_scene_cuts":
             return _text(mcp_tools.reset_scene_cuts(run, args.get("scene_ids"), replan=self._replan))
@@ -787,7 +847,7 @@ class Server:
         if name == "set_render_options":
             chosen = overlays.save_options(run, graphics=args.get("graphics"), captions=args.get("captions"),
                                            music_path=args.get("music_path"), music=args.get("music"), sfx=args.get("sfx"),
-                                           mix=args.get("mix"))
+                                           mix=args.get("mix"), caption_size=args.get("caption_size"))
             return _text({"options": overlays.describe(chosen), "note": "Dựng lại bản nháp (render_rough_cut) để áp dụng"})
         if name == "set_framing":
             return _text({**visual.reframe(run, args.get("preset")), "note": "Dựng lại bản nháp (render_rough_cut) để thấy khung mới"})
