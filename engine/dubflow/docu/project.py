@@ -23,6 +23,10 @@ MIN_MINUTES, MAX_MINUTES = 3, 20
 LANGUAGES = ("en", "de")
 LANGUAGE_NAMES = {"en": "tiếng Anh", "de": "tiếng Đức"}
 TRANSCRIPT_SUFFIXES = frozenset({".json", ".srt"})
+# What a source is (ADR-0071): a video (the default, never written), a still photo shown with Ken Burns motion from
+# its original ``image`` (``video`` is then its still clip), or a screen recording played in step order.
+SOURCE_KINDS = ("video", "still", "screen")
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff")
 _SOURCE_ID = re.compile(r"src_\d{2}")
 
 
@@ -40,6 +44,8 @@ class Source:
     transcript: Path
     origin_url: str | None
     credit: dict[str, Any] | None
+    kind: str = "video"
+    image: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -94,9 +100,15 @@ def load_spec(path: Path) -> Spec:
     parsed: list[Source] = []
     for index, item in enumerate(sources, 1):
         keys = {"id", "title", "video", "transcript", "origin_url", "credit"}
-        if type(item) is not dict or set(item) != keys or item["id"] != f"src_{index:02d}" \
-                or not _SOURCE_ID.fullmatch(str(item["id"])):
+        if type(item) is not dict or not keys <= set(item) or set(item) - keys - {"kind", "image"} \
+                or item["id"] != f"src_{index:02d}" or not _SOURCE_ID.fullmatch(str(item["id"])):
             raise DocuError(f"Nguồn {index} không hợp lệ")
+        kind = item.get("kind", "video")
+        if kind not in SOURCE_KINDS:
+            raise DocuError(f"Loại của nguồn {index} phải là video, still hoặc screen")
+        image = _path(item["image"], f"Ảnh của nguồn {index}") if "image" in item else None
+        if (kind == "still") != (image is not None) or (image is not None and image.suffix.casefold() not in IMAGE_SUFFIXES):
+            raise DocuError(f"Nguồn ảnh {index} cần đường dẫn ảnh JPG, PNG, WEBP, BMP hoặc TIFF")
         transcript = _path(item["transcript"], f"Lời gốc của nguồn {index}")
         if transcript.suffix.casefold() not in TRANSCRIPT_SUFFIXES:
             raise DocuError(f"Lời gốc của nguồn {index} phải là transcript.json hoặc .srt")
@@ -107,7 +119,7 @@ def load_spec(path: Path) -> Spec:
         if credit is not None and type(credit) is not dict:
             raise DocuError(f"Ghi nguồn của nguồn {index} không hợp lệ")
         parsed.append(Source(item["id"], clean_text(item["title"], f"Tên nguồn {index}", 120, required=True, lines=False),
-                             _path(item["video"], f"Video của nguồn {index}"), transcript, url, credit))
+                             _path(item["video"], f"Video của nguồn {index}"), transcript, url, credit, kind, image))
     return Spec(clean_text(value["title"], "Tên phim", 120, required=True, lines=False),
                 clean_text(value["topic"], "Chủ đề", 600), minutes, value["cinematic_framing_preset"],
                 value["burn_end_credits"], tuple(parsed), language)

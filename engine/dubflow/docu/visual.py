@@ -13,7 +13,7 @@ import traceback
 from typing import Any, Callable
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import clean, continuity, faces, infographic, keywords, look, mapgen, matcher, routemap, safezone, shots, subject
+from . import clean, continuity, faces, infographic, keywords, look, mapgen, matcher, motion, routemap, safezone, shots, stills, subject
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
@@ -83,28 +83,28 @@ OVERRIDES = "overrides.json"
 
 
 def load_overrides(run_dir: Path) -> dict[str, Any]:
+    """Hand edits kept across plans: replaced slices, hand-cut scenes and (ADR-0071) slice motions set by MCP."""
     try:
         value = json.loads((work_dir(run_dir) / OVERRIDES).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"schema_version": 1, "script_sha256": None, "slices": {}, "scenes": {}}
-    slices = value.get("slices") if isinstance(value, dict) and isinstance(value.get("slices"), dict) else {}
-    scenes = value.get("scenes") if isinstance(value, dict) and isinstance(value.get("scenes"), dict) else {}
-    return {"schema_version": 1, "script_sha256": value.get("script_sha256") if isinstance(value, dict) else None, "slices": slices,
-            "scenes": scenes}
+        return {"schema_version": 1, "script_sha256": None, "slices": {}, "scenes": {}, "motions": {}}
+    parts = {key: value.get(key) if isinstance(value, dict) and isinstance(value.get(key), dict) else {}
+             for key in ("slices", "scenes", "motions")}
+    return {"schema_version": 1, "script_sha256": value.get("script_sha256") if isinstance(value, dict) else None, **parts}
 
 
 def save_override(run_dir: Path, script_sha256: str | None, scene_id: str, index: int, source_id: str, start: float,
                   crop: list[float] | None = None) -> None:
     saved = load_overrides(run_dir)
     if saved["script_sha256"] != script_sha256:
-        saved = {"schema_version": 1, "script_sha256": script_sha256, "slices": {}, "scenes": {}}
+        saved = {"schema_version": 1, "script_sha256": script_sha256, "slices": {}, "scenes": {}, "motions": {}}
     cut = saved["scenes"].get(scene_id)
     if isinstance(cut, dict) and isinstance(cut.get("slices"), list) and 0 <= index < len(cut["slices"]):
         # The scene was cut by hand (#630): the new footage goes into that cut, at its length.
         piece = cut["slices"][index]
         length = float(piece["end"]) - float(piece["start"])
         piece.update({"source_id": source_id, "start": round(float(start), 3), "end": round(float(start) + length, 3), "tier": -1})
-        for key in ("reused", "variation", "kind", "ref", "crossed", "crop"):
+        for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion"):
             piece.pop(key, None)
         if crop is not None:
             piece["crop"] = crop
@@ -146,7 +146,7 @@ def apply_overrides(run_dir: Path, plan: dict[str, Any]) -> list[str]:
             piece.update({"source_id": source_id, "start": round(start, 3), "end": round(start + length, 3), "tier": -1})
             # Footage picked by hand is the user's call: framed as planned, not as a repeat; it replaces a generated
             # picture (map, data slide) too.
-            for key in ("reused", "variation", "kind", "ref", "crossed", "crop"):
+            for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion"):
                 piece.pop(key, None)
             crop = chosen.get("crop")
             if isinstance(crop, list) and len(crop) == 3:
@@ -178,6 +178,109 @@ def apply_overrides(run_dir: Path, plan: dict[str, Any]) -> list[str]:
                     piece.pop(key, None)
         scene["slices"] = kept
     return [f"{dropped} lát cắt đã thay tay không còn chỗ trong kế hoạch mới"] if dropped else []
+
+
+def join_stills(plan: dict[str, Any], stills_of: dict[str, tuple[int, int]]) -> None:
+    """Back-to-back slices of one still in a scene become one slice (ADR-0071): one picture, one unbroken move."""
+    durations = {source["id"]: float(source["duration"]) for source in plan["sources"]}
+    for scene in plan["scenes"]:
+        joined: list[dict[str, Any]] = []
+        for piece in scene["slices"]:
+            last = joined[-1] if joined else None
+            if (last is not None and not piece.get("kind") and not last.get("kind") and piece["source_id"] in stills_of
+                    and last["source_id"] == piece["source_id"]):
+                duration = round(float(last["duration"]) + float(piece["duration"]), 3)
+                last["duration"] = duration
+                # Inside the still clip, which is as long as a still is ever shown.
+                last["start"] = round(max(0.0, min(float(last["start"]), durations[piece["source_id"]] - duration)), 3)
+                last["end"] = round(float(last["start"]) + duration, 3)
+                for key in ("flags",):
+                    if piece.get(key):
+                        last[key] = sorted(set(last.get(key, [])) | set(piece[key]))
+                continue
+            joined.append(piece)
+        scene["slices"] = joined
+
+
+def still_motions(run_dir: Path, plan: dict[str, Any], stills_of: dict[str, tuple[int, int]]) -> None:
+    """Every still slice without a motion gets the planner's (``motion.auto``), in film order (ADR-0071)."""
+    count = 0
+    for scene in plan["scenes"]:
+        for piece in scene["slices"]:
+            size = stills_of.get(piece.get("source_id")) if not piece.get("kind") else None
+            if size is None:
+                continue
+            if not piece.get("motion"):
+                piece["motion"] = motion.auto(size[0], size[1], count)
+            count += 1
+
+
+def set_motion(run_dir: Path, scene_id: Any, index: Any, chosen: Any) -> dict[str, Any]:
+    """One slice's motion set by hand (MCP ``set_slice_motion``): kept in ``overrides.json``, so a new plan keeps it
+    while the slice shows the same source; ``None`` gives it back to the planner."""
+    plan_path = run_dir / PLAN
+    try:
+        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise DocuError("Dự án chưa có kế hoạch hình ảnh: gọi plan_visuals trước") from error
+    scene = next((item for item in plan["scenes"] if item["scene_id"] == scene_id), None)
+    if scene is None or type(index) is not int or not 0 <= index < len(scene["slices"]):
+        raise DocuError("Không có lát cắt đó trong cảnh (scene_id, clip_index từ inspect_timeline_state)")
+    piece = scene["slices"][index]
+    if piece.get("kind"):
+        raise DocuError("Lát cắt này là bản đồ/đồ họa, không có chuyển động khung hình")
+    try:
+        checked = motion.checked(chosen)
+    except motion.MotionError as error:
+        raise DocuError(str(error)) from error
+    saved = load_overrides(run_dir)
+    if saved["script_sha256"] != plan.get("script_sha256"):
+        saved = {"schema_version": 1, "script_sha256": plan.get("script_sha256"), "slices": {}, "scenes": {}, "motions": {}}
+    cut = saved["scenes"].get(scene_id)
+    if isinstance(cut, dict) and isinstance(cut.get("slices"), list) and 0 <= index < len(cut["slices"]):
+        # A scene cut by hand keeps its motions in its cut.
+        target = cut["slices"][index]
+        if checked is None:
+            target.pop("motion", None)
+        else:
+            target["motion"] = checked
+    elif checked is None:
+        saved["motions"].get(scene_id, {}).pop(str(index), None)
+    else:
+        saved["motions"].setdefault(scene_id, {})[str(index)] = {"source_id": piece["source_id"], "motion": checked}
+    piece.pop("motion", None)
+    if checked is not None:
+        piece["motion"] = checked
+    else:
+        sizes = {item["id"]: tuple(item["still"]["size"]) for item in plan["sources"] if isinstance(item.get("still"), dict)}
+        still_motions(run_dir, plan, sizes)
+    write_json(plan_path, plan)
+    write_json(work_dir(run_dir) / OVERRIDES, saved)
+    return {"scene_id": scene_id, "clip_index": index, "source_id": piece["source_id"], "motion": piece.get("motion"),
+            "still": piece["source_id"] in {item["id"] for item in plan["sources"] if item.get("kind") == "still"}}
+
+
+def apply_motions(run_dir: Path, plan: dict[str, Any]) -> list[str]:
+    """Hand-set motions back on a new plan, on the slice that still shows the same source. Returns warnings."""
+    saved = load_overrides(run_dir)
+    if not saved["motions"] or saved["script_sha256"] != plan.get("script_sha256"):
+        return []
+    scenes = {scene["scene_id"]: scene for scene in plan["scenes"]}
+    dropped = 0
+    for scene_id, items in saved["motions"].items():
+        for index, chosen in (items.items() if isinstance(items, dict) else ()):
+            scene = scenes.get(scene_id)
+            position = int(index) if str(index).isdigit() else -1
+            piece = scene["slices"][position] if scene is not None and 0 <= position < len(scene["slices"]) else None
+            try:
+                checked = motion.checked(chosen.get("motion")) if isinstance(chosen, dict) else None
+            except motion.MotionError:
+                checked = None
+            if piece is None or piece.get("kind") or checked is None or piece.get("source_id") != chosen.get("source_id"):
+                dropped += 1
+                continue
+            piece["motion"] = checked
+    return [f"{dropped} chuyển động đặt tay không còn khớp lát cắt trong kế hoạch mới"] if dropped else []
 
 
 # Subjects and sharpness (ADR-0064).
@@ -510,7 +613,7 @@ def set_cover(run_dir: Path, source_id: str, band: Any, logos: Any) -> dict[str,
 # from the plan only while it still shows the planned footage.
 MIN_CUT = 0.5
 MAX_CUTS = 400
-PLANNED_KEYS = ("kind", "ref", "reused", "variation", "crossed", "flags")
+PLANNED_KEYS = ("kind", "ref", "reused", "variation", "crossed", "flags", "motion")
 GENERATED_KINDS = ("map", "infographic")
 
 
@@ -594,6 +697,12 @@ def _edited_scene(scene: dict[str, Any], items: Any, originals: dict[tuple[str, 
             # Its own text-free window of the source (ADR-0062): no cover is drawn on it.
             piece["crop"] = crop
             piece.pop("cover", None)
+        if item.get("motion") is not None:
+            # Its own motion (ADR-0071): a still's Ken Burns move, or a video's focus zoom.
+            try:
+                piece["motion"] = motion.checked(item["motion"])
+            except motion.MotionError as error:
+                raise DocuError(str(error)) from error
         pieces.append(piece)
     return pieces
 
@@ -633,11 +742,12 @@ def edit_slices(run_dir: Path, request: Any) -> dict[str, Any]:
     write_json(plan_path, plan)
     saved = load_overrides(run_dir)
     if saved["script_sha256"] != plan.get("script_sha256"):
-        saved = {"schema_version": 1, "script_sha256": plan.get("script_sha256"), "slices": {}, "scenes": {}}
+        saved = {"schema_version": 1, "script_sha256": plan.get("script_sha256"), "slices": {}, "scenes": {}, "motions": {}}
     cuts = saved.get("scenes") if isinstance(saved.get("scenes"), dict) else {}
     for scene_id, pieces in edited.items():
-        # The whole scene as cut by hand wins over single replaced slices in it.
+        # The whole scene as cut by hand wins over single replaced slices (and their motions) in it.
         saved["slices"].pop(scene_id, None)
+        saved["motions"].pop(scene_id, None)
         cuts[scene_id] = {"start": scenes[scene_id]["start"], "end": scenes[scene_id]["end"], "slices": pieces}
     saved["scenes"] = cuts
     write_json(work_dir(run_dir) / OVERRIDES, saved)
@@ -648,11 +758,12 @@ def reset_cuts(run_dir: Path, scene_ids: list[str] | None = None) -> int:
     """Forget hand edits (replaced slices and hand-cut scenes) of ``scene_ids`` (every scene: None), so the next plan cuts
     them again. Returns how many scenes had one."""
     saved = load_overrides(run_dir)
-    touched = set(saved["slices"]) | set(saved["scenes"])
+    touched = set(saved["slices"]) | set(saved["scenes"]) | set(saved["motions"])
     chosen = touched if scene_ids is None else touched & set(scene_ids)
     for scene_id in chosen:
         saved["slices"].pop(scene_id, None)
         saved["scenes"].pop(scene_id, None)
+        saved["motions"].pop(scene_id, None)
     if chosen:
         write_json(work_dir(run_dir) / OVERRIDES, saved)
     return len(chosen)
@@ -877,7 +988,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                                                              people_found)))
                 continue
             band, size, logos, texts = None, None, [], []
-            if scanner is not None and ocr_identity is not None:
+            # A still is drawn from its original picture with its own motion (ADR-0071): no caption band or logo to frame.
+            if scanner is not None and ocr_identity is not None and source.kind != "still":
                 status.write(done=done, message=f"Đang dò phụ đề gốc của {source.id}…")
                 speech = [(float(s["start"]), float(s["end"])) for s in contexts[source.id]["segments"]]
                 stat = source.video.stat()
@@ -939,6 +1051,12 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             status.write(done=done, message="Đang tải ảnh vệ tinh cho bản đồ lộ trình…")
             for route in routes:
                 routemap.fetch_tiles(route, mapgen.tile_folder(work_dir(run_dir)), cancelled=cancel.exists)
+        kinds = {source.id: source.kind for source in spec.sources}
+        stills_of = {}
+        for source in spec.sources:
+            found = stills.info(run_dir, source.id) if source.kind == "still" else None
+            if found is not None:
+                stills_of[source.id] = (int(found["size"][0]), int(found["size"][1]))
         try:
             planned = matcher.plan(scenes, sources)
         except ValueError as error:
@@ -955,6 +1073,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                       "hold_max": matcher.HOLD_MAX},
             "sources": [{"id": source.id, "duration": source.duration, "shots": len(source.cuts) + 1, "framing": framings[source.id],
                          "heavy_watermark": source.heavy, "usable": source.usable,
+                         **({"kind": kinds[source.id]} if kinds[source.id] != "video" else {}),
+                         **({"still": {"size": list(stills_of[source.id])}} if source.id in stills_of else {}),
                          **({"look": looks[source.id]} if source.id in looks else {}),
                          **({"people": [list(span) for span in source.people]} if source.people else {})} for source in sources],
             "subjects": {**subjects.to_dict(), "hand": sorted(key for key, item in hand.items() if "names" in item),
@@ -976,10 +1096,13 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                         crop = clean.window_crop(windows_of.get(piece["source_id"], []), piece["start"], piece["end"])
                         if crop is not None:
                             piece["crop"] = crop
+        join_stills(plan, stills_of)
         warning = pool_warning(planned)
         if warning:
             plan["warnings"].append(warning)
         plan["warnings"] += apply_overrides(run_dir, plan)
+        plan["warnings"] += apply_motions(run_dir, plan)
+        still_motions(run_dir, plan, stills_of)
         plan["flow"] = continuity.analyse(plan, {source.id: source.cuts for source in sources})["summary"]
         write_json(run_dir / PLAN, plan)
         count = sum(len(scene["slices"]) for scene in plan["scenes"])

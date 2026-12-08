@@ -21,7 +21,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import audiolib, automix, clean, graphics, infographic, mapgen, overlays, routemap, safezone, soundscape
+from . import audiolib, automix, clean, graphics, infographic, mapgen, motion, overlays, routemap, safezone, soundscape, stills
 from .narration import _Status
 from .project import DocuError, Spec, replace, script_path, work_dir, write_json
 from .script import CHAPTERS, load_draft
@@ -160,11 +160,13 @@ def _visible_box(framed: "safezone.Framing", logo: Sequence[float]) -> tuple[tup
 
 
 def video_filter(width: int, height: int, framing: dict[str, Any], *, frames: int, ken_burns: bool,
-                 zoom_push: float = KEN_BURNS_ZOOM, labels: str | None = None, reused: int = 0, matrix: str = "bt709") -> str:
+                 zoom_push: float = KEN_BURNS_ZOOM, labels: str | None = None, reused: int = 0, matrix: str = "bt709",
+                 moved: dict[str, Any] | None = None) -> str:
     """One slice's picture: cover the caption band if framing cannot clear it, frame, fill 1080p, look, motion, bars.
 
     ``reused``: 0 for fresh footage; 1 or -1 for a repeat, framed with ``_alt_crop`` to that side. ``matrix``: the
-    source's colour matrix; a "bt601" source is converted to BT.709 before anything else (``TO_BT709``).
+    source's colour matrix; a "bt601" source is converted to BT.709 before anything else (``TO_BT709``). ``moved``: the
+    slice's own motion (ADR-0071, MCP ``set_slice_motion``) instead of the planned push.
     """
     steps: list[str] = []
     graph: list[str] = []
@@ -227,7 +229,7 @@ def video_filter(width: int, height: int, framing: dict[str, Any], *, frames: in
     x = max(0, min(width - crop_w, int(round((width - crop_w) / 2 + float(framing.get("shift_x") or 0.0) * width))))
     y = max(0, min(height - crop_h, int(round((height - crop_h) / 2 - shift * height))))
     pull = 0.0
-    if reused:
+    if reused and moved is None:
         # With motion (a long enough shot and Ken Burns on): the extra crop is the pull-out's end point and zoompan
         # supplies the rest; without, a still crop.
         start_zoom, end_zoom = REUSED_PULL
@@ -250,7 +252,10 @@ def video_filter(width: int, height: int, framing: dict[str, Any], *, frames: in
     after = [LOOK]
     # zoompan (d=1) turns each input frame into one output frame: it gets the film's rate first, or 25 fps footage plays
     # 1.2x fast and runs on into the next shot.
-    if pull:
+    if moved is not None:
+        if motion.moves(moved):
+            after.append(motion.video_step(moved, frames))
+    elif pull:
         # The reverse of the first appearance's push: start tight, ease back out.
         after.append(f"fps={FPS},scale={WIDTH * 2}:{HEIGHT * 2},zoompan=z='{1 + pull:.4f}-{pull:.4f}*on/{max(1, frames - 1)}':d=1"
                      f":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':s={WIDTH}x{HEIGHT}:fps={FPS}")
@@ -270,7 +275,8 @@ def video_filter(width: int, height: int, framing: dict[str, Any], *, frames: in
 
 
 def clean_filter(width: int, height: int, crop: Sequence[float], *, frames: int, ken_burns: bool,
-                 zoom_push: float = KEN_BURNS_ZOOM, labels: str | None = None, matrix: str = "bt709") -> str:
+                 zoom_push: float = KEN_BURNS_ZOOM, labels: str | None = None, matrix: str = "bt709",
+                 moved: dict[str, Any] | None = None) -> str:
     """One slice in the clean framing (ADR-0062): its own crop window of the source filling 1080p, never a cover,
     a blur or a bar. ``crop`` is ``[x, y, size]`` of the source's 16:9 frame (``clean.crop_pixels``); a "bt601"
     ``matrix`` is converted to BT.709 first (``TO_BT709``)."""
@@ -280,13 +286,48 @@ def clean_filter(width: int, height: int, crop: Sequence[float], *, frames: int,
     steps += [f"crop={crop_w}:{crop_h}:{x}:{y}",
               f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:{SCALE_FLAGS},crop={WIDTH}:{HEIGHT}{sharpen},setsar=1",
               LOOK]
-    if ken_burns and zoom_push > 0:
+    if moved is not None:
+        if motion.moves(moved):
+            steps.append(motion.video_step(moved, frames))
+    elif ken_burns and zoom_push > 0:
         steps.append(f"fps={FPS},scale={WIDTH * 2}:{HEIGHT * 2},zoompan=z='1+{zoom_push:g}*on/{max(1, frames - 1)}':d=1"
                      f":x='iw/2-iw/zoom/2':y='ih/2-ih/zoom/2':s={WIDTH}x{HEIGHT}:fps={FPS}")
     if labels:
         steps.append(f"subtitles={labels}")
     steps.append(f"fps={FPS},format=yuv420p,setsar=1")
     return f"[0:v]{','.join(steps)}[video]"
+
+
+def still_argv(ffmpeg: Path, image: Path, frames: int, graph: str, encoder: str, output: Path) -> list[str]:
+    """One still slice's encode from the original picture (ADR-0071); the graph converts it to BT.709 itself."""
+    return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", "-i", str(image),
+            "-filter_complex", graph, "-map", "[video]", "-an", "-frames:v", str(frames),
+            *h264.film_args(encoder), *BT709_TAGS, *resources.ffmpeg_thread_args(), "-r", str(FPS), "-video_track_timescale", "15360",
+            "-movflags", "+faststart", "-f", "mp4", str(output)]
+
+
+def still_bounds(width: int, height: int, crop: Sequence[float] | None) -> tuple[float, float, float, float] | None:
+    """The part of a still's picture a clean-framing crop allows (``crop`` is of its still clip, the picture's middle
+    16:9 window); None for the whole picture."""
+    if crop is None or [float(part) for part in crop] == [0.0, 0.0, 1.0]:
+        return None
+    frame_w, frame_h = motion.frame_size(width, height)
+    crop_w, crop_h, x, y = clean.crop_pixels(WIDTH, HEIGHT, crop)
+    scale = frame_w / WIDTH
+    left, top = (width - frame_w) / 2 + x * scale, (height - frame_h) / 2 + y * scale
+    return left, top, left + crop_w * scale, top + crop_h * scale
+
+
+def still_graph(width: int, height: int, moved: dict[str, Any], *, frames: int, crop: Sequence[float] | None,
+                labels: str | None, bar: int) -> str:
+    """One still slice: the original picture moved over (``motion.still_graph``), then the look, labels and bars."""
+    after = [LOOK]
+    if bar:
+        after.append(f"drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill")
+    if labels:
+        after.append(f"subtitles={labels}")
+    after.append(f"fps={FPS},format=yuv420p,setsar=1")
+    return motion.still_graph(width, height, moved, frames, bounds=still_bounds(width, height, crop), after=",".join(after))
 
 
 def slice_argv(ffmpeg: Path, video: Path, start: float, frames: int, graph: str, encoder: str, output: Path) -> list[str]:
@@ -604,6 +645,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         if not narration.is_file():
             raise DocuError("Không tìm thấy narration.wav; hãy tạo lại lời đọc")
         videos = {source.id: source.video for source in spec.sources}
+        pictures = {source.id: source.image for source in spec.sources if source.kind == "still" and source.image is not None}
+        still_count = 0
         framings = {source["id"]: source["framing"] for source in plan["sources"]}
         preset = plan.get("cinematic_framing_preset") or spec.cinematic_framing_preset
         cuts: dict[str, list[float]] = {}
@@ -679,6 +722,42 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 status.write(done=index, message=f"Đang dựng lát cắt {index}/{len(slices)}")
                 continue
             source_id = piece["source_id"]
+            if source_id in pictures:
+                # A still (ADR-0071): drawn from its original picture with its motion, never from its still clip.
+                image = pictures[source_id]
+                if not image.is_file():
+                    raise DocuError(f"Không tìm thấy ảnh của {source_id}: {image.name}")
+                if source_id not in sizes:
+                    found = stills.info(run_dir, source_id)
+                    sizes[source_id] = tuple(found["size"]) if found else probe(image)[:2]
+                width, height = sizes[source_id][:2]
+                name = f"slice-{index:04d}.mp4"
+                scene_id, position = scene_of[id(piece)]
+                shown = [label for label in labels if label.get("scene_id") == scene_id
+                         and label.get("clip_index", position) == position]
+                overlay = overlays.overlay_rows(events, float(piece["at"]), count / FPS)
+                ass = None
+                if shown or overlay:
+                    ass = f"slice-{index:04d}.ass"
+                    (work / ass).write_text(labels_ass(shown, count / FPS, overlay, bar), encoding="utf-8")
+                moved = piece.get("motion") or motion.auto(width, height, still_count)
+                still_count += 1
+                graph = still_graph(width, height, moved, frames=count, crop=piece.get("crop"), labels=ass, bar=bar)
+                stat = image.stat()
+                output = work / name
+                key = {"recipe": RECIPE, "image": [str(image), stat.st_size, stat.st_mtime_ns], "frames": count, "graph": graph,
+                       "labels": shown, "overlay": overlay}
+                receipt = work / f"slice-{index:04d}.json"
+                saved = _receipt(receipt)
+                make = (lambda chosen, image=image, count=count, graph=graph, name=name:
+                        still_argv(ffmpeg, image, count, graph, chosen, work / f"{name}.partial.mp4"))
+                if not (output.is_file() and saved and saved.get("key") == key and saved.get("encoder") == encoder):
+                    encoder = _encode(ffmpeg_runner, encoders, encoder, work, cancel.exists, make, work / f"{name}.partial.mp4", output)
+                    write_json(receipt, {"key": key, "encoder": encoder})
+                made.append((name, make, receipt, key, encoder, ffmpeg_runner))
+                parts.append(name)
+                status.write(done=index, message=f"Đang dựng lát cắt {index}/{len(slices)}")
+                continue
             video = videos.get(source_id)
             if video is None or not video.is_file():
                 raise DocuError(f"Không tìm thấy video của {source_id}")
@@ -704,13 +783,15 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
             if crop is None and preset == "clean":
                 # The clean framing never covers: a slice without its own window shows the whole 16:9 frame.
                 crop = [0.0, 0.0, 1.0]
+            moved = piece.get("motion") if isinstance(piece.get("motion"), dict) else None
             if crop is not None:
-                graph = clean_filter(width, height, crop, frames=count, ken_burns=moving, zoom_push=push, labels=ass, matrix=matrix)
+                graph = clean_filter(width, height, crop, frames=count, ken_burns=moving, zoom_push=push, labels=ass, matrix=matrix,
+                                     moved=moved)
             else:
                 # A cut with its own cover (#630) is framed with it; the others with their source's.
                 framing = cover_framing(framings.get(source_id, {}), piece.get("cover"), preset)
                 graph = video_filter(width, height, framing, frames=count, ken_burns=moving, zoom_push=push, labels=ass,
-                                     reused=(1 if index % 2 else -1) if piece.get("reused") else 0, matrix=matrix)
+                                     reused=(1 if index % 2 else -1) if piece.get("reused") else 0, matrix=matrix, moved=moved)
             # Seeking on the film's frame grid (ADR-0062): every source frame of a joint shows once.
             start = seek_time(start, float(piece["at"]))
             stat = video.stat()

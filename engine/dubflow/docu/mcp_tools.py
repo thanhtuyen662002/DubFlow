@@ -191,6 +191,8 @@ def inspect(run: Path) -> dict[str, Any]:
     return {"project": str(run), "title": script.get("project_title") or spec.title, "framing": spec.cinematic_framing_preset,
             "narration_seconds": timeline.get("duration"),
             "sources": [{"source_id": item["id"], "duration": item["duration"], "framing": item.get("framing"),
+                         **({"kind": item["kind"]} if item.get("kind") else {}),
+                         **({"picture_size": item["still"]["size"]} if isinstance(item.get("still"), dict) else {}),
                          **_credit_state(spec, item["id"])} for item in plan.get("sources", [])],
             "plan_warnings": plan.get("warnings", []), "plan_flow": plan.get("flow"), "subjects": plan.get("subjects"),
             "unplaced_graphics": roughcut.unplaced_graphics(plan), "pacing": visual.load_pacing(run), "chapters": chapters,
@@ -211,6 +213,9 @@ def _slice_state(index: int, piece: dict[str, Any]) -> dict[str, Any]:
     if piece.get("flags"):
         # What the plan needed for it when fresh, sharp, on-subject footage ran out (ADR-0064).
         state["flags"] = piece["flags"]
+    if piece.get("motion"):
+        # Its own motion (ADR-0071): a still's Ken Burns move or a hand-set one (set_slice_motion).
+        state["motion"] = piece["motion"]
     return state
 
 
@@ -438,10 +443,14 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     chosen = _auto_crop(run, plan, source_id, float(start), float(start) + length, crop)
     piece.update({"source_id": source_id, "start": round(float(start), 3), "end": round(float(start) + length, 3), "tier": -1})
     # Hand-picked footage is framed as planned, not as a repeat, and replaces a generated picture (map, data slide) too.
-    for key in ("reused", "variation", "kind", "ref", "crossed", "crop"):
+    for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion"):
         piece.pop(key, None)
     if chosen is not None:
         piece["crop"] = chosen
+    sizes = {item["id"]: tuple(item["still"]["size"]) for item in plan["sources"] if isinstance(item.get("still"), dict)}
+    if sizes:
+        # A still put here gets the planner's motion (ADR-0071).
+        visual.still_motions(run, plan, sizes)
     _publish(plan_path, plan)
     # Remembered, so a new plan (pacing, framing, a fresh scan) keeps the choice.
     work_dir(run).joinpath(visual.OVERRIDES + ".partial").unlink(missing_ok=True)

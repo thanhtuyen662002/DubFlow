@@ -14,7 +14,7 @@ from typing import Any, Callable, TextIO
 
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, default_path
-from engine.dubflow.docu import capcut_draft, clean_tools, edit_layers, intake, mcp_tools, overlays, roughcut, visual
+from engine.dubflow.docu import capcut_draft, clean_tools, edit_layers, intake, mcp_tools, motion, overlays, roughcut, stills, visual
 from engine.dubflow.docu.project import DocuError, load_spec, set_language, spec_path
 
 PROTOCOL = "2025-06-18"
@@ -90,6 +90,27 @@ _CROP = {"type": ["object", "null"], "additionalProperties": False, "required": 
                         "covered. Omit: in the clean framing the text-free one the scan allows; null: the whole frame",
          "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1},
                         "size": {"type": "number", "minimum": 0.6, "maximum": 1}}}
+_WINDOW = {"type": "object", "additionalProperties": False, "description": "A 16:9 window over the picture: centre x and y "
+           "(fractions of its width and height) and zoom (1 = the largest 16:9 window that fits, 2 = half as wide)",
+           "properties": {"x": {"type": "number", "minimum": 0, "maximum": 1}, "y": {"type": "number", "minimum": 0, "maximum": 1},
+                          "zoom": {"type": "number", "minimum": 1, "maximum": motion.MAX_ZOOM}}}
+_MOTION = {"type": ["object", "null"], "additionalProperties": False,
+           "description": "The slice's motion (ADR-0071): a preset, or from/to windows. A still is never shown frozen: without "
+                          "one it gets the planner's Ken Burns move (a pan along a panorama, a tilt up a tall picture, else "
+                          f"zoom in, pan right, zoom out, pan left in turn, {motion.STILL_AMOUNT * 100:g} %); a video slice keeps "
+                          "the plan's gentle push. "
+                          "Windows never leave the picture. null gives the slice back to the planner",
+           "properties": {
+               "preset": {"type": "string", "enum": list(motion.PRESETS)},
+               "amount": {"type": "number", "minimum": 0, "maximum": motion.MAX_AMOUNT,
+                          "description": f"Strength: a zoom's push or a pan's zoom (0.12 = 12 %); default {motion.STILL_AMOUNT:g}"},
+               "focus": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": 0, "maximum": 1},
+                         "description": "Where a zoom goes in, or the middle of a pan: [x, y] of the picture; default [0.5, 0.5]"},
+               "from": _WINDOW, "to": _WINDOW,
+               "ease": {"type": "string", "enum": list(motion.EASES), "description": "Default smooth (eases in and out)"},
+               "start": {"type": "number", "minimum": 0, "maximum": 60, "description": "Seconds into the slice the move starts; default 0"},
+               "length": {"type": "number", "minimum": 0.1, "maximum": 60,
+                          "description": "Seconds the move takes, then it holds (e.g. 0.8 for a focus zoom); default to the slice's end"}}}
 _CUT_SOURCE = {"type": "string", "description": "src_01… (inspect_timeline_state lists the sources and their durations)"}
 _CUT_START = {"type": "number", "minimum": 0, "description": "Seconds into the source where the cut's footage starts"}
 _SCENE_CUT = {"type": "object", "additionalProperties": False, "properties": {
@@ -100,13 +121,18 @@ _SCENE_CUT = {"type": "object", "additionalProperties": False, "properties": {
                "cut runs to the end of the scene"},
     "planned": {"type": "integer", "minimum": 0, "description": "Keep the plan's slice with this index as planned (its footage, or "
                 "the satellite map / data slide drawn there) instead of giving source_id and start"},
-    "cover": _COVER, "crop": _CROP}}
+    "cover": _COVER, "crop": _CROP, "motion": _MOTION}}
 _TIMELINE_CUT = {"type": "object", "additionalProperties": False, "required": ["at", "source_id", "start"], "properties": {
     "at": {"type": "number", "minimum": 0, "description": "Film seconds where the cut starts; it runs until the next cut's at"},
     "source_id": _CUT_SOURCE, "start": _CUT_START, "cover": _COVER, "crop": _CROP}}
 
-_SOURCE = {"type": "object", "additionalProperties": False, "required": ["video"], "properties": {
-    "video": {"type": "string", "description": "Absolute path of the video (e.g. from download_video)"},
+_SOURCE = {"type": "object", "additionalProperties": False, "properties": {
+    "video": {"type": "string", "description": "Absolute path of the video (e.g. from download_video), or of a still picture"},
+    "image": {"type": "string", "description": "Absolute path of a still picture (" + ", ".join(s.lstrip(".").upper() for s in
+              stills.SUFFIXES) + f"; short side at least {stills.MIN_SIDE} px, at most {stills.MAX_PIXELS // 1_000_000} "
+              "megapixels) instead of video: shown with Ken Burns motion from the original picture, no speech recognised"},
+    "description": {"type": "string", "maxLength": 2000, "description": "A still's caption (what, where, when): its one source line, "
+                    "so the script can cite the photo and its facts; without it the still is speechless B-roll"},
     "subtitles": {"type": "string", "description": "Optional .srt of its speech; without it DubFlow recognises the speech (minutes)"},
     "title": {"type": "string", "maxLength": 120}, "url": {"type": "string"}, "creator": {"type": "string"}}}
 
@@ -121,7 +147,9 @@ TOOLS = [
           "with a saved session, direct media links. Returns the file and its width, height and quality. Only use footage you have the "
           "right to use.",
           {"url": {"type": "string"}}, ["url"]),
-    _tool("create_project", "Create a documentary project from 2-15 local videos (6-12 give a rich B-roll pool), like the page's Tạo dự án. "
+    _tool("create_project", "Create a documentary project from 2-15 local videos or still pictures (6-12 give a rich B-roll pool), like "
+          "the page's Tạo dự án. A still (image, e.g. an archive photo) gets Ken Burns motion from its original picture; its "
+          "description is its one source line. "
           "A source without subtitles has its speech recognised (faster-whisper on this computer, a few minutes per video). "
           "Music-only B-roll (drone, stock, timelapse) needs no .srt: a source with no speech is kept as pictures, marked "
           "speech false in the result's sources (with a note), and has no source lines to cite or numbers to vouch for. "
@@ -184,7 +212,8 @@ TOOLS = [
           "pixels, cached; a minute or two per source the first time). Each slice says what it needed (flags: soft, short, "
           "revisit, off_subject, person); when the pool runs short the warnings ask for more sources (add_sources). "
           "The plan's flow gives A/B/A splits, jump cuts, short slices and repeats; subjects gives each source's subject. "
-          "Hand-picked slices are kept.", {"project": _PROJECT}, ["project"]),
+          "A still source fills its slices from its original picture with a Ken Burns motion (motion on the slice; "
+          "set_slice_motion changes it). Hand-picked slices and motions are kept.", {"project": _PROJECT}, ["project"]),
     _tool("set_source_subject", "Say by hand what a source shows, for the next plan_visuals: names (e.g. [\"Beipanjiang\"] for "
           "a video of another bridge no scene cites; its footage then fills only scenes that name it; [] makes it footage of "
           "the film's main subject), and people: the [start, end] stretches (source seconds) showing a presenter or an "
@@ -228,8 +257,15 @@ TOOLS = [
           {"project": _PROJECT, "cuts": {"type": "array", "minItems": 1, "maxItems": 400, "items": _TIMELINE_CUT},
            "until": {"type": "number", "minimum": 0, "description": "Film seconds where the last cut ends: the end of a scene"}},
           ["project", "cuts"]),
+    _tool("set_slice_motion", "Set one slice's motion (ADR-0071): a still's Ken Burns move (zoom_in, zoom_out, pan_left/right/up/down "
+          "with amount and focus, or explicit from/to windows) or a video slice's own move, such as a quick focus zoom onto the "
+          "part that matters (to {x, y, zoom: 2}, start 0.3, length 0.8). preset none holds a still; motion null gives the slice "
+          "back to the planner. Kept across a new plan while the slice shows the same source. Check the windows with get_frame "
+          "on the source; re-render to see it.",
+          {"project": _PROJECT, "scene_id": {"type": "string"}, "clip_index": {"type": "integer", "minimum": 0},
+           "motion": _MOTION}, ["project", "scene_id", "clip_index", "motion"]),
     _tool("reset_scene_cuts", "Give scenes back to the automatic plan: forget their hand cuts (edit_scene_cuts, edit_timeline_cuts, "
-          "the editor) and replaced slices (replace_timeline_clip), then plan again.",
+          "the editor), replaced slices (replace_timeline_clip) and slice motions (set_slice_motion), then plan again.",
           {"project": _PROJECT, "scene_ids": {"type": "array", "items": {"type": "string"}, "description": "Omit for every scene"}},
           ["project"]),
     _tool("set_source_cover", "Set one source's burned-in caption band and logo boxes by hand, as the editor's cover tool does; "
@@ -292,7 +328,7 @@ TOOLS = [
                             "documentary.mp4 when it was rendered clean"},
            "install": {"type": "boolean", "description": "Default true; false only writes the draft and its report"}},
           ["project", "full_render"]),
-    _tool("add_sources", "Add videos to a project's B-roll pool (up to 40 sources in all) without starting over: they get the next "
+    _tool("add_sources", "Add videos or still pictures to a project's B-roll pool (up to 40 sources in all) without starting over: they get the next "
           "source ids, speech is recognised when no .srt is given; script, narration and hand cuts stay. Run plan_visuals again "
           "to use them.",
           {"project": _PROJECT, "sources": {"type": "array", "minItems": 1, "maxItems": 25, "items": _SOURCE},
@@ -683,6 +719,9 @@ class Server:
             return _text(mcp_tools.edit_scene_cuts(run, args.get("scenes")))
         if name == "edit_timeline_cuts":
             return _text(mcp_tools.edit_timeline_cuts(run, args.get("cuts"), args.get("until")))
+        if name == "set_slice_motion":
+            return _text({**visual.set_motion(run, args.get("scene_id"), args.get("clip_index"), args.get("motion")),
+                          "note": "Dựng lại bản nháp (render_rough_cut) để thấy chuyển động; lập lại kế hoạch vẫn giữ nó"})
         if name == "reset_scene_cuts":
             return _text(mcp_tools.reset_scene_cuts(run, args.get("scene_ids"), replan=self._replan))
         if name == "set_source_cover":
