@@ -1,6 +1,6 @@
 # ADR-0070: Route maps and charts from data in documentaries
 
-Status: Accepted. Issues #1192 (charts) and #1193 (route maps), epic #1191. Extends ADR-0049 (documentary projects, the script format and the Tier-3
+Status: Accepted. Issues #1192 (charts), #1193 (route maps) and #1194 (the desktop page), epic #1191. Extends ADR-0049 (documentary projects, the script format and the Tier-3
 generated pictures) and ADR-0069 (a German film's words on the picture).
 
 ## Context
@@ -107,6 +107,20 @@ stops had nowhere to go. The desktop page and the editor dropped anything else.
      Its rules (`intake.CHART_RULES`, in the English and German rules) say when to use them and with which limits.
    - The MCP descriptions of `get_script_brief`, `save_script` and `plan_visuals` say the same; `plan_visuals` also
      says how many route maps a film gets and how long they last.
+   - The Phim tài liệu page's AI (`features/docu/ai.ts`) may write `CHART` and `ROUTE`: its schema has both, and an
+     English film's prompt carries `CHART_RULES` word for word (a German film's comes from the brief).
+9. **The desktop page** (#1194, `features/docu`).
+   - The page keeps a script's `CHART` and `ROUTE` with their data when it loads and saves the script, with the
+     engine's limits (`CHART_LIMITS`).
+   - "Đồ họa trên màn hình" offers Biểu đồ and Bản đồ lộ trình. A chart has its style (Đường, Cột, Bảng), its unit
+     and a data box with one `label; value` per line, or the column names and then one row per line, cells split by
+     `;`. A route has its mode and a box with one `name; lat, lng` per line. Values and coordinates are plain numbers
+     with a decimal point.
+   - A line the box cannot use is listed under it with the reason, and stays in the box while the scene is edited.
+   - A slice of the plan says what it draws: Bản đồ vệ tinh, Bản đồ lộ trình, Biểu đồ or Đồ họa số liệu.
+   - The editor's first draft and a reopened draft treat `CHART` and `ROUTE` like number cards. A scene whose
+     figure a slide or a route map shows full screen gets no card text, as in the film (`drawnScenes`, like
+     `roughcut.slide_scenes`).
 
 ## Compatibility
 
@@ -116,8 +130,8 @@ stops had nowhere to go. The desktop page and the editor dropped anything else.
 - A plan's slide graphics keep the `infographic` slice kind and `info_NN` refs; a chart slide's graphic has `kind`
   `line`, `bar` or `table` and the chart's data. A route map is a `map` slice with a `route_NN` ref whose graphic has
   `kind` `route`, `mode`, `stops`, `title` and `value`. Plans and render receipts of earlier films are unchanged.
-- The desktop page drops a graphic type it does not know when it saves a script. #1194 teaches it `CHART` and `ROUTE`
-  in the same release.
+- Before #1194 the desktop page dropped a graphic type it did not know when it saved a script. It keeps `CHART` and
+  `ROUTE` in the same release; a script without them reads and saves as before.
 
 ## Consequences
 

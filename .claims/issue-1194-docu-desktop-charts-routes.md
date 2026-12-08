@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1194
 Lease-Owner: Claude/issue-1194-docu-desktop-charts-routes
-Lease-Heartbeat: 2026-12-08T12:21:19Z
-Tested-Base-SHA: 8cc587da432f474773a4a65a1051194a963dba47
+Lease-Heartbeat: 2026-12-08T12:31:47Z
+Tested-Base-SHA: e5d3a175781e28ef8470dfb09ccd783f6d92aa46
 Conflict-Domains: desktop-docu-page, desktop-edit-docu-layers
 Expected-Paths:
 - .claims/issue-1194-docu-desktop-charts-routes.md

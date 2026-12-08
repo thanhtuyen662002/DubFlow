@@ -442,3 +442,101 @@ assert.equal(parseMcpActivity({ updated: "x", current: null, recent: [] }).curre
   assert.match(JSON.parse(request.parts[0].text).chapter.purpose, /3A Structure[\s\S]*3B Automation[\s\S]*3C Containment/);
   console.log("docu tier-2 prompt and hint tests passed");
 }
+
+// #1194 (ADR-0070): CHART and ROUTE graphics on the page, in the editor, from the page's AI and in the plan.
+{
+  const {
+    CHART_LIMITS, GRAPHIC_NAMES, GRAPHIC_TYPES, chartText, drawnName, drawnScenes, normalizeChart, normalizeGraphic, normalizeRoute,
+    parseChartText, parseRouteText, routeText,
+  } = await import("../src/features/docu/model.ts");
+  const { CHART_RULES, chapterRequest } = await import("../src/features/docu/ai.ts");
+  assert.deepEqual(GRAPHIC_TYPES.slice(-2), ["CHART", "ROUTE"]);
+  assert.equal(GRAPHIC_NAMES.CHART, "Biểu đồ");
+  assert.equal(GRAPHIC_NAMES.ROUTE, "Bản đồ lộ trình");
+
+  // Kept with their data when the page loads and saves a script.
+  const chart = { style: "line", unit: " million  passengers ", points: [{ label: "2015", value: 3.1 }, { label: "2016", value: "4" }, { label: "", value: 2 },
+    { label: "2017", value: true }, { label: 2018, value: 5 }, { label: "2019", value: 6.5 }] };
+  const route = { mode: "rail", stops: [{ name: "Berlin", lat: 52.52, lng: 13.405 }, { name: "Munich", lat: 48.137, lon: 11.575 }, { name: "North", lat: 86, lng: 0 }] };
+  const loaded = normalizeScript({ chapters: [{ chapter_type: "HOOK", scenes: [
+    { narration_text: "Riders came back.", on_screen_graphic: { type: "CHART", title: "Riders", value: "6.5 million", subtext: "", chart } },
+    { narration_text: "The line runs south.", on_screen_graphic: { type: "ROUTE", title: "Sprinter", value: "4 h", subtext: "", route } },
+    { narration_text: "A plain card.", on_screen_graphic: { type: "METRIC_CALLOUT", title: "T", value: "1", subtext: "", chart } }] }] }, sourceIds);
+  const [charted, routed, card] = loaded.chapters[0].scenes.map(scene => scene.on_screen_graphic);
+  assert.deepEqual(charted.chart, { style: "line", unit: "million passengers", points: [{ label: "2015", value: 3.1 }, { label: "2019", value: 6.5 }] });
+  assert.deepEqual(routed.route, { mode: "rail", stops: [{ name: "Berlin", lat: 52.52, lng: 13.405 }, { name: "Munich", lat: 48.137, lng: 11.575 }] });
+  assert.equal("chart" in card, false, "only a CHART carries a chart");
+  assert.deepEqual(normalizeGraphic({ type: "CHART", title: "x" }).chart, { style: "line", points: [] }, "a CHART without data gets an empty one to fill in");
+  assert.deepEqual(normalizeRoute({ mode: "hovercraft", stops: "x" }), { mode: "road", stops: [] });
+  assert.equal(normalizeChart({ style: "bar", points: Array.from({ length: 10 }, (_, n) => ({ label: `B${n}`, value: n })) }).points.length, CHART_LIMITS.points.bar);
+  assert.deepEqual(normalizeChart({ style: "table", columns: ["A", "B", "C", "D", "E"], rows: [["1", 2, 3.5, "x", "y"], "bad", ["2"]] }),
+    { style: "table", columns: ["A", "B", "C", "D"], rows: [["1", "2", "3.5", "x"], ["2"]] });
+
+  // The editor's data box: one point per line, bad lines shown with why.
+  const read = parseChartText("bar", "Tokyo; 37.4\nDelhi 31\nShanghai; 27,1\nOsaka; -2\n\nCairo; 21.3", "million");
+  assert.deepEqual(read.chart, { style: "bar", unit: "million", points: [{ label: "Tokyo", value: 37.4 }, { label: "Cairo", value: 21.3 }] });
+  assert.deepEqual(read.bad.map(item => [item.line, item.text]), [[2, "Delhi 31"], [3, "Shanghai; 27,1"], [4, "Osaka; -2"]]);
+  assert.match(read.bad[1].reason, /dấu chấm thập phân/);
+  assert.match(read.bad[2].reason, /không vẽ giá trị âm/);
+  assert.deepEqual(read.notes, []);
+  assert.deepEqual(parseChartText("line", "2015; 3").notes, ["Biểu đồ cần ít nhất 2 điểm."]);
+  const many = parseChartText("line", Array.from({ length: 14 }, (_, n) => `${2000 + n}; ${n}`).join("\n"));
+  assert.equal(many.chart.points.length, 12);
+  assert.deepEqual(many.bad.map(item => item.line), [13, 14]);
+  assert.equal(chartText(read.chart), "Tokyo; 37.4\nCairo; 21.3");
+  assert.deepEqual(parseChartText("line", chartText(charted.chart), "million passengers").chart, charted.chart, "the box reads back what it shows");
+  const table = parseChartText("table", "Bridge; Length; Opened\nHZMB; 55 km; 2018\nØresund; 7.8 km\nDanyang; 164.8 km; 2011");
+  assert.deepEqual(table.chart, { style: "table", columns: ["Bridge", "Length", "Opened"], rows: [["HZMB", "55 km", "2018"], ["Danyang", "164.8 km", "2011"]] });
+  assert.deepEqual(table.bad.map(item => item.line), [3]);
+  assert.equal(chartText(table.chart), "Bridge; Length; Opened\nHZMB; 55 km; 2018\nDanyang; 164.8 km; 2011");
+  assert.match(parseChartText("table", "Only one column\nx").bad[0].reason, /tên cột/);
+  assert.deepEqual(parseChartText("table", "").notes, ["Dòng đầu là tên các cột, mỗi dòng sau là một hàng."]);
+
+  const stops = parseRouteText("flight", "Frankfurt; 50.0379, 8.5622\nDubai 25.25, 55.36\nDubai; 25.25 55.36\nNorth Pole; 89.9, 0\nWest; 10, 200\nSingapore; 1.3644, 103.9915");
+  assert.deepEqual(stops.route, { mode: "flight", stops: [{ name: "Frankfurt", lat: 50.0379, lng: 8.5622 }, { name: "Singapore", lat: 1.3644, lng: 103.9915 }] });
+  assert.deepEqual(stops.bad.map(item => item.line), [2, 3, 4, 5]);
+  assert.match(stops.bad[2].reason, /vĩ độ/);
+  assert.match(stops.bad[3].reason, /kinh độ/);
+  assert.equal(routeText(stops.route), "Frankfurt; 50.0379, 8.5622\nSingapore; 1.3644, 103.9915");
+  assert.deepEqual(parseRouteText("road", "Berlin; 52.52, 13.405").notes, ["Lộ trình cần ít nhất 2 điểm dừng."]);
+
+  // The plan names what each generated slice draws, and which scenes show their figure full screen.
+  const plan = parseVisual({ plan: { script_sha256: "abc", duration: 40, warnings: [], graphics: {
+    map_01: { kind: "map", scene_id: "sc_002" }, route_01: { kind: "route", scene_id: "sc_001" }, info_01: { kind: "line", scene_id: "sc_003" },
+    info_02: { kind: "share", scene_id: "sc_004" }, info_03: { kind: "bar", scene_id: "sc_005" }, bad: 5 }, scenes: [
+    { scene_id: "sc_001", start: 0, end: 10, warnings: [], slices: [{ source_id: "", start: 0, end: 7, at: 0, duration: 7, tier: 0, kind: "map", ref: "route_01" }] },
+    { scene_id: "sc_002", start: 10, end: 20, warnings: [], slices: [{ source_id: "", start: 0, end: 6, at: 10, duration: 6, tier: 0, kind: "map", ref: "map_01" }] },
+    { scene_id: "sc_003", start: 20, end: 30, warnings: [], slices: [{ source_id: "src_01", start: 0, end: 6.5, at: 20, duration: 6.5, tier: 0, kind: "infographic", ref: "info_01" }] },
+    { scene_id: "sc_004", start: 30, end: 40, warnings: [], slices: [{ source_id: "src_01", start: 0, end: 4, at: 30, duration: 4, tier: 0, kind: "infographic", ref: "info_02" }] }] } }).plan;
+  assert.deepEqual(Object.keys(plan.graphics), ["map_01", "route_01", "info_01", "info_02", "info_03"]);
+  assert.deepEqual(plan.scenes.map(scene => drawnName(scene.slices[0], plan)), ["Bản đồ lộ trình", "Bản đồ vệ tinh", "Biểu đồ", "Đồ họa số liệu"]);
+  assert.equal(drawnName({ kind: "map" }, null), "Bản đồ vệ tinh", "a plan from before #1193 named the fly-in only");
+  assert.deepEqual([...drawnScenes(plan)].sort(), ["sc_001", "sc_003", "sc_004"], "info_03 is in no slice; the fly-in leaves its card");
+  assert.deepEqual([...drawnScenes(null)], []);
+
+  // An undrawn chart or route is a number card (value first); a drawn one has no card, its lower third still does.
+  const scene = (id, on_screen_graphic) => ({ scene_id: id, narration_text: "x", matched_source_refs: [], visual_search_tags: [], ambient_sfx_tag: null,
+    needs_review: false, review_notes: [], review_numbers: [], acknowledged_numbers: [], on_screen_graphic });
+  const script = { project_title: "T", target_Coordinates_3D: null, chapters: [{ chapter_type: "HOOK", scenes: [
+    scene("sc_001", routed), scene("sc_002", { type: "LOWER_THIRD", title: "Berlin", value: "", subtext: "" }), scene("sc_003", charted)] }] };
+  const times = { ...timed, scenes: ["sc_001", "sc_002", "sc_003"].map((scene_id, n) => ({ scene_id, chapter_type: "HOOK", start: 10 * n, end: 10 * n + 8, slot_end: 10 * n + 10, exact_duration_ms: 8000 })) };
+  const cards = calloutTexts(script, times);
+  assert.deepEqual(cards.map(item => item.text), ["4 h\nSprinter", "Berlin", "6.5 million\nRiders"]);
+  assert.equal(cards[0].look.size, 54);
+  assert.deepEqual(calloutTexts(script, times, [], { skip: new Set(["sc_001", "sc_002"]) }).map(item => item.text), ["Berlin", "6.5 million\nRiders"]);
+
+  // The page's AI may write CHART and ROUTE, under the engine's rules.
+  const english = chapterRequest({ title: "T", topic: "", targetMinutes: 10 }, "PROBLEM", contexts, []);
+  assert.ok(english.system.includes(CHART_RULES));
+  const graphic = english.schema.properties.scenes.items.properties.on_screen_graphic.anyOf;
+  assert.deepEqual(graphic.map(item => item.properties?.type.enum ?? item.type), [["METRIC_CALLOUT", "LOWER_THIRD"], ["CHART"], ["ROUTE"], "null"]);
+  assert.deepEqual(graphic[1].properties.chart.required, ["style", "unit", "points", "columns", "rows"]);
+  const german = chapterRequest({ title: "T", topic: "", targetMinutes: 10, brief: { language: "de", rules: "RULES_DE", chapters: CHAPTER_ORDER.map(chapter_type => ({
+    chapter_type, purpose: "p", target_seconds: 60, word_budget: 140 })), source_lines: "", quantity_facts: "" } }, "PROBLEM", contexts, []);
+  assert.match(german.system, /RULES_DE\nA CHART of style line or bar leaves columns and rows empty/);
+  const act = await writeChapter("gemini", "k", { project: { title: "T", topic: "", targetMinutes: 10 }, chapter: "PROBLEM", contexts, previous: [] }, async () => ({
+    recommended_bgm_mood: "dark_suspense", scenes: [{ narration_text: "Ridership grew every year after the line opened.", matched_source_refs: [], visual_search_tags: [], ambient_sfx_tag: null,
+      on_screen_graphic: { type: "CHART", title: "Riders", value: "", subtext: "", chart: { style: "line", unit: "", points: [{ label: "2015", value: 3.1 }, { label: "2016", value: 4.2 }], columns: [], rows: [] } } }] }));
+  assert.deepEqual(act.scenes[0].on_screen_graphic.chart, { style: "line", points: [{ label: "2015", value: 3.1 }, { label: "2016", value: 4.2 }] });
+  console.log("docu charts and routes tests passed");
+}

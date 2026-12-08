@@ -14,6 +14,8 @@ from engine.dubflow.mcp.server import TOOLS
 from test_docu import make_run
 from test_german_picture import texts
 
+ROOT = Path(__file__).resolve().parents[2]
+
 
 def line(*values: float, unit: str = "") -> dict:
     return {"style": "line", **({"unit": unit} if unit else {}),
@@ -313,6 +315,20 @@ class BriefTests(unittest.TestCase):
         self.assertIn(f"({infographic.CHART_MIN:g}-{infographic.CHART_MAX:g} s each)", plan)
         self.assertIn(f"({infographic.MIN_SECONDS:g}-{infographic.MAX_SECONDS:g} s)", plan)
         self.assertEqual(script.GRAPHIC_TYPES[-2:], ("CHART", "ROUTE"))
+
+    def test_the_page_writes_charts_and_routes_by_the_same_rules(self):
+        # #1194: the desktop page's AI (features/docu/ai.ts) carries the English film's rules word for word.
+        english = intake.CHART_RULES.format(unit_example='"million passengers", "km", "%", "$ billion"')
+        self.assertIn(english, intake.RULES)
+        page = (ROOT / "apps/desktop/src/features/docu/ai.ts").read_text(encoding="utf-8")
+        self.assertIn(f"export const CHART_RULES = {json.dumps(english)};", page)
+        model = (ROOT / "apps/desktop/src/features/docu/model.ts").read_text(encoding="utf-8")
+        self.assertIn(f'CHART_STYLES = [{", ".join(json.dumps(style) for style in charts.CHART_STYLES)}] as const', model)
+        self.assertIn(f'ROUTE_MODES = [{", ".join(json.dumps(mode) for mode in charts.ROUTE_MODES)}] as const', model)
+        self.assertIn(f"points: {{ line: {charts.MAX_POINTS['line']}, bar: {charts.MAX_POINTS['bar']} }}, minPoints: {charts.MIN_POINTS}, "
+                      f"columns: [{charts.MIN_COLUMNS}, {charts.MAX_COLUMNS}], rows: [{charts.MIN_ROWS}, {charts.MAX_ROWS}], "
+                      f"stops: [{charts.MIN_STOPS}, {charts.MAX_STOPS}], label: {charts.LABEL_CHARS}, unit: {charts.UNIT_CHARS}, "
+                      f"cell: {charts.CELL_CHARS}, stop: {charts.STOP_CHARS} }}", model)
 
 
 if __name__ == "__main__":

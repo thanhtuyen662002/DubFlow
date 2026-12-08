@@ -5,7 +5,7 @@
  * comes back as the layered draft of ADR-0063 instead: every music span,
  * ambience and cue, the cards, the captions and the act and scene markers.
  */
-import { calloutTexts, type Callout, type OpenDocuRun } from "../docu/model.ts";
+import { calloutTexts, drawnScenes, type Callout, type OpenDocuRun } from "../docu/model.ts";
 
 export type Burned = { graphics: boolean; captions: boolean; music: string; sfx?: boolean; layered?: boolean };
 /** What docu_layers answers: what was burned before, the kept bed, and the full render kept for a layered draft. */
@@ -32,8 +32,10 @@ export function burnedWords(value: Burned): string {
   return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} và ${parts.at(-1)}` : parts[0] ?? "";
 }
 
-/** The number cards as Chữ texts (only those the film drew), the captions as burned Phụ đề, the bed as a sound. */
+/** The number cards as Chữ texts (only those the film drew: none where a slide or a route map shows the figure), the
+ * captions as burned Phụ đề, the bed as a sound. */
 export function layersFrom(open: OpenDocuRun | null, split: Split): Layers {
-  const texts = split.graphics && open ? calloutTexts(open.script, open.narration.timeline, [], { graphics: true }) : [];
+  const texts = split.graphics && open
+    ? calloutTexts(open.script, open.narration.timeline, [], { graphics: true, skip: drawnScenes(open.visual.plan) }) : [];
   return { texts, burnCaptions: split.captions, bed: split.bed };
 }
