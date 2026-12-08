@@ -19,9 +19,9 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import context, script, transcribe, units
-from .project import (FRAMING_PRESETS, LANGUAGES, MAX_POOL, MAX_SOURCES, MIN_SOURCES, DocuError, load_spec, script_path, spec_path,
-                      work_dir, write_json)
+from . import context, script, stills, transcribe, units
+from .project import (FRAMING_PRESETS, IMAGE_SUFFIXES, LANGUAGES, MAX_POOL, MAX_SOURCES, MIN_SOURCES, DocuError, load_spec,
+                      script_path, spec_path, work_dir, write_json)
 from .script import CHAPTERS
 
 PREFIX = "Phim tai lieu - "
@@ -175,9 +175,14 @@ def downloaded_info(video: Path) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _media(item: Any) -> Path:
+    """The file a source names: its still ``image`` (ADR-0071), else its ``video`` (which may be a picture too)."""
+    return Path(str(item.get("image") or item.get("video") or "")) if isinstance(item, dict) else Path()
+
+
 def _with_download(item: dict[str, Any]) -> dict[str, Any]:
     """A source as given, its url, creator and platform filled from its download record when left out (ADR-0062)."""
-    info = downloaded_info(Path(str(item.get("video") or "")))
+    info = downloaded_info(_media(item))
     filled = dict(item)
     for key, saved in (("url", info.get("page_url") or info.get("url")), ("creator", info.get("creator")),
                        ("platform", info.get("platform"))):
@@ -216,18 +221,10 @@ def create_project(*, title: str, topic: str, target_minutes: int, framing: str,
         raise DocuError("Không tạo dự án trong kho source-media của DubFlow")
     (work_dir(run)).mkdir(parents=True)
     spec_sources = []
+    notes: list[str] = []
     for index, item in enumerate(sources, 1):
-        source_id = f"src_{index:02d}"
-        video = Path(item["video"])
-        if item.get("subtitles"):
-            transcript = Path(item["subtitles"])
-        else:
-            if progress:
-                progress(f"Đang nhận dạng lời của {source_id} ({video.name})…")
-            transcript = transcribe.transcribe(video, work_dir(run) / "sources" / source_id, app_root=app_root, model_root=model_root,
-                                               ffmpeg=ffmpeg, language=language, recognise=recognise)
-        spec_sources.append({"id": source_id, "title": str(item.get("title") or video.stem)[:120], "video": str(video),
-                             "transcript": str(transcript), "origin_url": item.get("url") or None, "credit": _credit(item)})
+        spec_sources.append(_spec_source(run, f"src_{index:02d}", item, app_root=app_root, model_root=model_root, ffmpeg=ffmpeg,
+                                         ffprobe=ffprobe, language=language, recognise=recognise, progress=progress, notes=notes))
     request = {"schema_version": 1, "title": title, "topic": topic, "target_minutes": target_minutes,
                "cinematic_framing_preset": framing, "burn_end_credits": burn_end_credits, "sources": spec_sources}
     if film_language != "en":
@@ -238,20 +235,62 @@ def create_project(*, title: str, topic: str, target_minutes: int, framing: str,
         from engine.dubflow.product.job import probe_duration_ms
         probe = lambda video: probe_duration_ms(ffprobe, video)  # noqa: E731
     summary = context.build_all(run, spec, probe)
-    result: dict[str, Any] = {"project": str(run), "sources": summary}
-    silent = [item["id"] for item in summary if not item["speech"]]
+    result: dict[str, Any] = {"project": str(run), "sources": _kinds(summary, spec)}
+    pictures = {source.id for source in spec.sources if source.kind == "still"}
+    silent = [item["id"] for item in summary if not item["speech"] and item["id"] not in pictures]
     if silent:
         # Drone, stock and timelapse clips are pictures only: they join the B-roll pool, with no lines to cite or numbers to vouch for.
-        result["notes"] = [f"{', '.join(silent)}: không nghe thấy lời nói (B-roll chỉ có nhạc/tiếng nền); vẫn dùng làm hình, "
-                           "nhưng không có câu nguồn nào để trích hay để xác nhận số liệu"]
+        notes.insert(0, f"{', '.join(silent)}: không nghe thấy lời nói (B-roll chỉ có nhạc/tiếng nền); vẫn dùng làm hình, "
+                        "nhưng không có câu nguồn nào để trích hay để xác nhận số liệu")
+    if pictures:
+        notes.append(f"{', '.join(sorted(pictures))}: ảnh tĩnh, dựng từ ảnh gốc với chuyển động Ken Burns (set_slice_motion để "
+                     "chọn chuyển động); mô tả ảnh (description) là câu nguồn duy nhất của ảnh")
+    if notes:
+        result["notes"] = notes
     return result
+
+
+def _kinds(summary: list[dict[str, Any]], spec: Any) -> list[dict[str, Any]]:
+    """The context summary with each still's kind (ADR-0071)."""
+    kinds = {source.id: source.kind for source in spec.sources}
+    return [{**item, "kind": kinds[item["id"]]} if kinds.get(item["id"], "video") != "video" else item for item in summary]
+
+
+def _spec_source(run: Path, source_id: str, item: dict[str, Any], *, app_root: Path, model_root: Path, ffmpeg: Path, ffprobe: Path,
+                 language: str, recognise: Callable[..., Any] | None, progress: Callable[[str], None] | None,
+                 notes: list[str]) -> dict[str, Any]:
+    """One source's spec entry: a video with its transcript (recognised when no .srt is given), or a still photo with its
+    still clip and its description as its line (ADR-0071)."""
+    media = _media(item)
+    entry: dict[str, Any] = {"id": source_id, "title": str(item.get("title") or media.stem)[:120]}
+    tail = {"origin_url": item.get("url") or None, "credit": _credit(item)}
+    subtitles = Path(item["subtitles"]) if item.get("subtitles") else None
+    if stills.is_still(media):
+        if progress:
+            progress(f"Đang chuẩn bị ảnh {source_id} ({media.name})…")
+        made = stills.prepare(run, source_id, media, ffmpeg=ffmpeg, ffprobe=ffprobe, description=str(item.get("description") or ""),
+                              subtitles=subtitles)
+        notes.extend(f"{source_id}: {note}" for note in made["notes"])
+        return {**entry, "video": str(made["video"]), "transcript": str(made["transcript"]), **tail, "kind": "still",
+                "image": str(media)}
+    if subtitles is None:
+        if progress:
+            progress(f"Đang nhận dạng lời của {source_id} ({media.name})…")
+        subtitles = transcribe.transcribe(media, work_dir(run) / "sources" / source_id, app_root=app_root, model_root=model_root,
+                                          ffmpeg=ffmpeg, language=language, recognise=recognise)
+    return {**entry, "video": str(media), "transcript": str(subtitles), **tail}
 
 
 def _check_sources(sources: list[Any]) -> None:
     for index, item in enumerate(sources, 1):
-        video = Path(str(item.get("video") or "")) if isinstance(item, dict) else Path()
-        if not video.is_absolute() or video.suffix.casefold() not in VIDEO_SUFFIXES or not video.is_file():
-            raise DocuError(f"Nguồn {index}: cần đường dẫn đầy đủ tới một video MP4, MOV, MKV, WEBM, AVI, M4V hoặc FLV có thật")
+        media = _media(item)
+        if not media.is_absolute() or media.suffix.casefold() not in VIDEO_SUFFIXES + IMAGE_SUFFIXES or not media.is_file() \
+                or (isinstance(item, dict) and item.get("image") and item.get("video")):
+            raise DocuError(f"Nguồn {index}: cần đường dẫn đầy đủ tới một video MP4, MOV, MKV, WEBM, AVI, M4V, FLV hoặc một ảnh "
+                            "JPG, PNG, WEBP, BMP, TIFF có thật (video hoặc image, không cả hai)")
+        description = item.get("description")
+        if description is not None and (not isinstance(description, str) or len(description) > 2000):
+            raise DocuError(f"Nguồn {index}: description tối đa 2000 ký tự")
         subtitles = item.get("subtitles")
         if subtitles and (not Path(subtitles).is_absolute() or Path(subtitles).suffix.casefold() != ".srt" or not Path(subtitles).is_file()):
             raise DocuError(f"Nguồn {index}: phụ đề phải là file .srt có đường dẫn đầy đủ")
@@ -269,23 +308,19 @@ def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ff
     have = raw.get("sources") or []
     if len(have) + len(sources) > MAX_POOL:
         raise DocuError(f"Dự án có {len(have)} nguồn; tối đa {MAX_POOL}")
-    known = {str(Path(item.get("video") or "")).casefold() for item in have}
+    known = {str(Path(item.get("image") or item.get("video") or "")).casefold() for item in have}
     numbers = [int(item["id"][4:]) for item in have if re.fullmatch(r"src_\d+", str(item.get("id") or ""))]
     added = []
+    notes: list[str] = []
     for item in (_with_download(item) for item in sources):
-        video = Path(item["video"])
-        if str(video).casefold() in known:
+        media = _media(item)
+        if str(media).casefold() in known:
             continue
-        known.add(str(video).casefold())
+        known.add(str(media).casefold())
         source_id = f"src_{max(numbers, default=0) + 1:02d}"
         numbers.append(int(source_id[4:]))
-        if item.get("subtitles"):
-            transcript = Path(item["subtitles"])
-        else:
-            transcript = transcribe.transcribe(video, work_dir(run) / "sources" / source_id, app_root=app_root, model_root=model_root,
-                                               ffmpeg=ffmpeg, language=language, recognise=recognise)
-        have.append({"id": source_id, "title": str(item.get("title") or video.stem)[:120], "video": str(video),
-                     "transcript": str(transcript), "origin_url": item.get("url") or None, "credit": _credit(item)})
+        have.append(_spec_source(run, source_id, item, app_root=app_root, model_root=model_root, ffmpeg=ffmpeg, ffprobe=ffprobe,
+                                 language=language, recognise=recognise, progress=None, notes=notes))
         added.append(source_id)
     raw["sources"] = have
     write_json(path, raw)
@@ -294,12 +329,14 @@ def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ff
         from engine.dubflow.product.job import probe_duration_ms
         probe = lambda video: probe_duration_ms(ffprobe, video)  # noqa: E731
     summary = context.build_all(run, spec, probe)
-    result: dict[str, Any] = {"project": str(run), "added": [item for item in summary if item["id"] in added],
+    result: dict[str, Any] = {"project": str(run), "added": [item for item in _kinds(summary, spec) if item["id"] in added],
                               "sources": len(spec.sources),
                               "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để dùng nguồn mới; kịch bản và lời đọc giữ nguyên"}
     missing = [item["id"] for item in have if item["id"] in added and not ((item.get("credit") or {}).get("creator"))]
     if missing:
         result["credit_missing"] = missing
+    if notes:
+        result["notes"] = notes
     return result
 
 

@@ -74,6 +74,7 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "inspect_timeline_state": lambda: "Xem dòng thời gian",
         "replace_timeline_clip": lambda: f"Thay lát cắt {arg('scene_id', 20)} #{arg('clip_index', 4)} bằng {arg('new_source_id', 10)} từ {arg('start_time', 10)} s",
         "edit_scene_cuts": lambda: f"Cắt lại {len(args.get('scenes') or [])} cảnh theo ý agent",
+        "set_slice_motion": lambda: f"Đặt chuyển động cho lát cắt {arg('scene_id', 20)} #{arg('clip_index', 4)}",
         "edit_timeline_cuts": lambda: f"Đặt {len(args.get('cuts') or [])} đoạn cắt theo thời gian phim",
         "reset_scene_cuts": lambda: "Trả " + (f"{len(args.get('scene_ids') or [])} cảnh" if args.get("scene_ids") else "mọi cảnh")
                                     + " về kế hoạch tự động",
