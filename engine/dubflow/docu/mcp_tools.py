@@ -216,6 +216,11 @@ def _slice_state(index: int, piece: dict[str, Any]) -> dict[str, Any]:
     if piece.get("motion"):
         # Its own motion (ADR-0071): a still's Ken Burns move or a hand-set one (set_slice_motion).
         state["motion"] = piece["motion"]
+    if piece.get("speed"):
+        # Its own pace (#1201): a tutorial step's, or one set by hand.
+        state["speed"] = piece["speed"]
+    if piece.get("step"):
+        state["step"] = True
     return state
 
 
@@ -310,6 +315,10 @@ def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
                 piece.update({"source_id": cut.get("source_id"), "start": cut.get("start")})
             if cut.get("crop") is not None:
                 piece["crop"] = clean.checked_crop(cut.get("crop"))
+            # Its own motion (ADR-0071) and speed (#1201).
+            for key in ("motion", "speed"):
+                if cut.get(key) is not None:
+                    piece[key] = cut[key]
             pieces.append(piece)
             length = cut.get("length")
             if length is None:
@@ -337,7 +346,7 @@ def _fill_clean_crops(run: Path, plan: dict[str, Any], request: list[dict[str, A
                 continue
             if not isinstance(end, (int, float)) or not isinstance(piece.get("at"), (int, float)):
                 continue
-            length = float(end) - float(piece["at"])
+            length = (float(end) - float(piece["at"])) * float(piece.get("speed") or 1.0)
             found = visual.clean_crop(run, plan, str(piece.get("source_id")), float(piece["start"]), float(piece["start"]) + length)
             if found is not None:
                 piece["crop"] = found
@@ -386,15 +395,20 @@ def edit_timeline_cuts(run: Path, cuts: Any, until: Any = None) -> dict[str, Any
             start = cut.get("start")
             if isinstance(start, bool) or not isinstance(start, (int, float)):
                 raise DocuError("Điểm bắt đầu trong video nguồn (start) không hợp lệ")
-            piece = {"at": at, "stop": stop, "source_id": cut.get("source_id"), "start": float(start) + (at - left),
+            speed = visual.checked_speed(cut.get("speed")) or 1.0
+            # A cut across a scene boundary plays on: the next scene's part starts where this one's footage got to.
+            piece = {"at": at, "stop": stop, "source_id": cut.get("source_id"), "start": float(start) + (at - left) * speed,
                      "from": None, "cover": cut.get("cover")}
             if cut.get("crop") is not None:
                 piece["crop"] = clean.checked_crop(cut.get("crop"))
+            for key in ("motion", "speed"):
+                if cut.get(key) is not None:
+                    piece[key] = cut[key]
             pieces.append(piece)
         # A sliver a boundary left (shorter than a cut may be) goes to its neighbour in the scene.
         if len(pieces) > 1 and pieces[0]["stop"] - pieces[0]["at"] < visual.MIN_CUT:
             sliver = pieces.pop(0)
-            pieces[0]["start"] = max(0.0, pieces[0]["start"] - (pieces[0]["at"] - sliver["at"]))
+            pieces[0]["start"] = max(0.0, pieces[0]["start"] - (pieces[0]["at"] - sliver["at"]) * float(pieces[0].get("speed") or 1.0))
             pieces[0]["at"] = sliver["at"]
         if len(pieces) > 1 and pieces[-1]["stop"] - pieces[-1]["at"] < visual.MIN_CUT:
             pieces.pop()
@@ -445,7 +459,8 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     chosen = _auto_crop(run, plan, source_id, float(start), float(start) + length, crop)
     piece.update({"source_id": source_id, "start": round(float(start), 3), "end": round(float(start) + length, 3), "tier": -1})
     # Hand-picked footage is framed as planned, not as a repeat, and replaces a generated picture (map, data slide) too.
-    for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion"):
+    # It keeps the slice's speed (#1201): ``length`` is what it reads of its source.
+    for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion", "step"):
         piece.pop(key, None)
     if chosen is not None:
         piece["crop"] = chosen

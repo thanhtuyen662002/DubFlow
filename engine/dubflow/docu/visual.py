@@ -104,7 +104,7 @@ def save_override(run_dir: Path, script_sha256: str | None, scene_id: str, index
         piece = cut["slices"][index]
         length = float(piece["end"]) - float(piece["start"])
         piece.update({"source_id": source_id, "start": round(float(start), 3), "end": round(float(start) + length, 3), "tier": -1})
-        for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion"):
+        for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion", "step"):
             piece.pop(key, None)
         if crop is not None:
             piece["crop"] = crop
@@ -138,7 +138,8 @@ def apply_overrides(run_dir: Path, plan: dict[str, Any]) -> list[str]:
                 dropped += 1
                 continue
             piece = scene["slices"][position]
-            length = float(piece["end"]) - float(piece["start"])
+            # Hand-picked footage plays at its own pace for the slice's film length (a tutorial step's speed goes).
+            length = float(piece.get("duration") or float(piece["end"]) - float(piece["start"])) if piece.get("speed") else                 float(piece["end"]) - float(piece["start"])
             start = min(max(0.0, float(chosen.get("start") or 0.0)), durations[source_id] - length)
             if start < 0:
                 dropped += 1
@@ -146,7 +147,7 @@ def apply_overrides(run_dir: Path, plan: dict[str, Any]) -> list[str]:
             piece.update({"source_id": source_id, "start": round(start, 3), "end": round(start + length, 3), "tier": -1})
             # Footage picked by hand is the user's call: framed as planned, not as a repeat; it replaces a generated
             # picture (map, data slide) too.
-            for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion"):
+            for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion", "speed", "step"):
                 piece.pop(key, None)
             crop = chosen.get("crop")
             if isinstance(crop, list) and len(crop) == 3:
@@ -202,6 +203,76 @@ def join_stills(plan: dict[str, Any], stills_of: dict[str, tuple[int, int]]) -> 
         scene["slices"] = joined
 
 
+# Tutorials (#1201): a scene citing a screen recording plays the cited range in order, at 0.5-3x to fit its narration.
+STEP_SPEED = (0.5, 3.0)
+# Any footage slice's own speed, set over MCP.
+SPEED_RANGE = (0.25, 4.0)
+# A screen source is shown whole: no caption band, logo or crop, and its own fitted frame in the render.
+SCREEN_FRAMING = {"band": None, "zoom": 1.0, "shift": 0.0, "letterbox": 0.0, "clear": True, "shift_x": 0.0, "frame_size": None,
+                  "portrait": False, "logos": [], "text_spans": [], "heavy_watermark": False, "usable": True, "fit": True}
+
+
+def checked_speed(value: Any) -> float | None:
+    """A slice's speed (``SPEED_RANGE``); None or 1 for its own pace."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not SPEED_RANGE[0] <= value <= SPEED_RANGE[1]:
+        raise DocuError(f"speed phải từ {SPEED_RANGE[0]:g} đến {SPEED_RANGE[1]:g} (1 = tốc độ gốc)")
+    return None if abs(float(value) - 1.0) < 1e-6 else round(float(value), 4)
+
+
+def step_order(plan: dict[str, Any], script: dict[str, Any], screens: set[str]) -> list[str]:
+    """Each scene that cites a screen source shows the cited ranges in order, as one piece (#1201).
+
+    The ranges play back to back, sped up or slowed down together to the scene's length within ``STEP_SPEED``. A
+    longer range is cut from its start (its end is not reached), a shorter one holds its last frame. The matcher's
+    shot rules do not apply. A scene with a map or data slide keeps its plan. Returns warnings."""
+    if not screens:
+        return []
+    durations = {source["id"]: float(source["duration"]) for source in plan["sources"]}
+    cited = {scene.get("scene_id"): scene.get("matched_source_refs") or [] for chapter in script.get("chapters", [])
+             for scene in chapter.get("scenes", [])}
+    warnings: list[str] = []
+    for scene in plan["scenes"]:
+        refs = []
+        for ref in cited.get(scene["scene_id"], []):
+            if not isinstance(ref, dict) or ref.get("source_id") not in screens:
+                continue
+            start = max(0.0, float(ref["start"]))
+            end = min(float(ref["end"]), durations.get(ref["source_id"], 0.0))
+            if end - start > 0.05:
+                refs.append((ref["source_id"], start, end))
+        if not refs:
+            continue
+        if any(piece.get("kind") for piece in scene["slices"]):
+            warnings.append(f"{scene['scene_id']}: cảnh có bản đồ/biểu đồ nên không chiếu bước quay màn hình theo thứ tự")
+            continue
+        begin, finish = float(scene["start"]), float(scene["end"])
+        length = finish - begin
+        if length <= 0:
+            continue
+        total = sum(end - start for _, start, end in refs)
+        speed = min(STEP_SPEED[1], max(STEP_SPEED[0], total / length))
+        pieces: list[dict[str, Any]] = []
+        at = begin
+        for number, (source_id, start, end) in enumerate(refs):
+            film = (end - start) / speed
+            last = number == len(refs) - 1 or at + film >= finish - MIN_CUT
+            if last:
+                film = finish - at
+            shown = min(end, start + film * speed)
+            pieces.append({"source_id": source_id, "start": round(start, 3), "end": round(shown, 3), "at": round(at, 3),
+                           "duration": round(film, 3), "tier": 0, "speed": round(speed, 4), "step": True})
+            at += film
+            if last:
+                break
+        scene["slices"] = pieces
+        if total / length > STEP_SPEED[1]:
+            warnings.append(f"{scene['scene_id']}: đoạn quay màn hình dài {total:.1f} s, lời đọc {length:.1f} s: chiếu nhanh "
+                            f"{STEP_SPEED[1]:g} lần và cắt bớt phần cuối; viết lời dài hơn hoặc trích đoạn ngắn hơn")
+    return warnings
+
+
 def still_motions(run_dir: Path, plan: dict[str, Any], stills_of: dict[str, tuple[int, int]]) -> None:
     """Every still slice without a motion gets the planner's (``motion.auto``), in film order (ADR-0071)."""
     count = 0
@@ -215,9 +286,30 @@ def still_motions(run_dir: Path, plan: dict[str, Any], stills_of: dict[str, tupl
             count += 1
 
 
-def set_motion(run_dir: Path, scene_id: Any, index: Any, chosen: Any) -> dict[str, Any]:
-    """One slice's motion set by hand (MCP ``set_slice_motion``): kept in ``overrides.json``, so a new plan keeps it
-    while the slice shows the same source; ``None`` gives it back to the planner."""
+UNSET: Any = object()
+
+
+def _paced(piece: dict[str, Any], speed: float | None, duration: float) -> None:
+    """``piece`` at ``speed`` (None: its own pace): it reads speed x its length of its source from its start, moved
+    earlier when that would run past the source's end."""
+    length = float(piece.get("duration") or float(piece["end"]) - float(piece["start"]))
+    reads = length * (speed or 1.0)
+    if reads > duration + 1e-3:
+        raise DocuError(f"Video {piece['source_id']} chỉ dài {duration:.1f} s: lát cắt {length:.1f} s ở tốc độ {speed:g} cần {reads:.1f} s")
+    start = round(max(0.0, min(float(piece["start"]), duration - reads)), 3)
+    piece.update({"start": start, "end": round(start + reads, 3), "duration": round(length, 3)})
+    piece.pop("step", None)
+    piece.pop("speed", None)
+    if speed is not None:
+        piece["speed"] = speed
+
+
+def set_motion(run_dir: Path, scene_id: Any, index: Any, chosen: Any = UNSET, speed: Any = UNSET) -> dict[str, Any]:
+    """One slice's motion and/or speed set by hand (MCP ``set_slice_motion``): kept in ``overrides.json``, so a new plan
+    keeps them while the slice shows the same source. Motion ``None`` gives it back to the planner; speed ``None`` or 1
+    plays the source at its own pace (#1201)."""
+    if chosen is UNSET and speed is UNSET:
+        raise DocuError("Cần motion hoặc speed")
     plan_path = run_dir / PLAN
     try:
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
@@ -229,43 +321,70 @@ def set_motion(run_dir: Path, scene_id: Any, index: Any, chosen: Any) -> dict[st
     piece = scene["slices"][index]
     if piece.get("kind"):
         raise DocuError("Lát cắt này là bản đồ/đồ họa, không có chuyển động khung hình")
+    still = piece["source_id"] in {item["id"] for item in plan["sources"] if item.get("kind") == "still"}
     try:
-        checked = motion.checked(chosen)
+        checked = motion.checked(chosen) if chosen is not UNSET else UNSET
     except motion.MotionError as error:
         raise DocuError(str(error)) from error
+    pace = checked_speed(speed) if speed is not UNSET else UNSET
+    if pace is not UNSET and pace is not None and still:
+        raise DocuError("Ảnh tĩnh không có tốc độ: chuyển động của ảnh có start và length riêng")
+    durations = {item["id"]: float(item["duration"]) for item in plan["sources"]}
     saved = load_overrides(run_dir)
     if saved["script_sha256"] != plan.get("script_sha256"):
         saved = {"schema_version": 1, "script_sha256": plan.get("script_sha256"), "slices": {}, "scenes": {}, "motions": {}}
     cut = saved["scenes"].get(scene_id)
+    if pace is not UNSET:
+        _paced(piece, pace, durations.get(piece["source_id"], 0.0))
     if isinstance(cut, dict) and isinstance(cut.get("slices"), list) and 0 <= index < len(cut["slices"]):
-        # A scene cut by hand keeps its motions in its cut.
+        # A scene cut by hand keeps its motions and speeds in its cut.
         target = cut["slices"][index]
-        if checked is None:
+        if checked is not UNSET:
             target.pop("motion", None)
+            if checked is not None:
+                target["motion"] = checked
+        if pace is not UNSET:
+            target.update({key: piece[key] for key in ("start", "end", "duration")})
+            target.pop("speed", None)
+            target.pop("step", None)
+            if pace is not None:
+                target["speed"] = pace
+    else:
+        entry = dict(saved["motions"].get(scene_id, {}).get(str(index)) or {})
+        if entry.get("source_id") != piece["source_id"]:
+            entry = {}
+        if checked is not UNSET:
+            entry.pop("motion", None)
+            if checked is not None:
+                entry["motion"] = checked
+        if pace is not UNSET:
+            entry.pop("speed", None)
+            if pace is not None:
+                entry["speed"] = pace
+        if "motion" in entry or "speed" in entry:
+            saved["motions"].setdefault(scene_id, {})[str(index)] = {**entry, "source_id": piece["source_id"]}
         else:
-            target["motion"] = checked
-    elif checked is None:
-        saved["motions"].get(scene_id, {}).pop(str(index), None)
-    else:
-        saved["motions"].setdefault(scene_id, {})[str(index)] = {"source_id": piece["source_id"], "motion": checked}
-    piece.pop("motion", None)
-    if checked is not None:
-        piece["motion"] = checked
-    else:
-        sizes = {item["id"]: tuple(item["still"]["size"]) for item in plan["sources"] if isinstance(item.get("still"), dict)}
-        still_motions(run_dir, plan, sizes)
+            saved["motions"].get(scene_id, {}).pop(str(index), None)
+    if checked is not UNSET:
+        piece.pop("motion", None)
+        if checked is not None:
+            piece["motion"] = checked
+        else:
+            sizes = {item["id"]: tuple(item["still"]["size"]) for item in plan["sources"] if isinstance(item.get("still"), dict)}
+            still_motions(run_dir, plan, sizes)
     write_json(plan_path, plan)
     write_json(work_dir(run_dir) / OVERRIDES, saved)
     return {"scene_id": scene_id, "clip_index": index, "source_id": piece["source_id"], "motion": piece.get("motion"),
-            "still": piece["source_id"] in {item["id"] for item in plan["sources"] if item.get("kind") == "still"}}
+            "speed": piece.get("speed", 1.0), "start": piece["start"], "end": piece["end"], "still": still}
 
 
 def apply_motions(run_dir: Path, plan: dict[str, Any]) -> list[str]:
-    """Hand-set motions back on a new plan, on the slice that still shows the same source. Returns warnings."""
+    """Hand-set motions and speeds back on a new plan, on the slice that still shows the same source. Returns warnings."""
     saved = load_overrides(run_dir)
     if not saved["motions"] or saved["script_sha256"] != plan.get("script_sha256"):
         return []
     scenes = {scene["scene_id"]: scene for scene in plan["scenes"]}
+    durations = {item["id"]: float(item["duration"]) for item in plan["sources"]}
     dropped = 0
     for scene_id, items in saved["motions"].items():
         for index, chosen in (items.items() if isinstance(items, dict) else ()):
@@ -274,16 +393,22 @@ def apply_motions(run_dir: Path, plan: dict[str, Any]) -> list[str]:
             piece = scene["slices"][position] if scene is not None and 0 <= position < len(scene["slices"]) else None
             try:
                 checked = motion.checked(chosen.get("motion")) if isinstance(chosen, dict) else None
-            except motion.MotionError:
-                checked = None
-            if piece is None or piece.get("kind") or checked is None or piece.get("source_id") != chosen.get("source_id"):
+                pace = checked_speed(chosen.get("speed")) if isinstance(chosen, dict) else None
+            except (motion.MotionError, DocuError):
+                checked = pace = None
+            if piece is None or piece.get("kind") or (checked is None and pace is None) or piece.get("source_id") != chosen.get("source_id"):
                 dropped += 1
                 continue
-            piece["motion"] = checked
-    return [f"{dropped} chuyển động đặt tay không còn khớp lát cắt trong kế hoạch mới"] if dropped else []
+            if checked is not None:
+                piece["motion"] = checked
+            if pace is not None:
+                try:
+                    _paced(piece, pace, durations.get(piece["source_id"], 0.0))
+                except DocuError:
+                    dropped += 1
+    return [f"{dropped} chuyển động/tốc độ đặt tay không còn khớp lát cắt trong kế hoạch mới"] if dropped else []
 
 
-# Subjects and sharpness (ADR-0064).
 def load_subjects(run_dir: Path) -> dict[str, dict[str, Any]]:
     """Subjects set by hand per source (``set_source_subject``): {source: {"names": [...], "people": [[start, end]]}}."""
     try:
@@ -613,7 +738,7 @@ def set_cover(run_dir: Path, source_id: str, band: Any, logos: Any) -> dict[str,
 # from the plan only while it still shows the planned footage.
 MIN_CUT = 0.5
 MAX_CUTS = 400
-PLANNED_KEYS = ("kind", "ref", "reused", "variation", "crossed", "flags", "motion")
+PLANNED_KEYS = ("kind", "ref", "reused", "variation", "crossed", "flags", "motion", "speed", "step")
 GENERATED_KINDS = ("map", "infographic")
 
 
@@ -677,18 +802,37 @@ def _edited_scene(scene: dict[str, Any], items: Any, originals: dict[tuple[str, 
         start = item.get("start")
         if not isinstance(start, (int, float)) or start < 0:
             raise DocuError("Điểm bắt đầu trong video nguồn không hợp lệ")
-        if length > durations[source_id] + 1e-3:
-            raise DocuError(f"Video {source_id} ngắn hơn lát cắt ({length:.1f} s)")
+        same = bool(planned and planned.get("source_id") == source_id and abs(float(planned.get("start", -1)) - float(start)) < 2e-3)
+        # Its own speed (#1201), else the planned one while it shows the planned footage (a tutorial step's).
+        speed = checked_speed(item["speed"]) if item.get("speed") is not None else (planned.get("speed") if same else None)
+        # A tutorial step keeps the range it was given and holds its last frame: a planned one while it is not given
+        # another speed, or one kept in a hand-cut scene.
+        if item.get("step") and isinstance(item.get("end"), (int, float)) and speed is not None:
+            kept: float | None = float(item["end"]) - float(start)
+        elif same and planned.get("step") and item.get("speed") is None:
+            kept = float(planned["end"]) - float(planned["start"])
+        else:
+            kept = None
+        step = kept is not None
+        # A sped-up cut reads more of its source.
+        reads = round(min(kept, length * float(speed)), 3) if kept is not None and speed is not None else \
+            round(length * float(speed or 1.0), 3)
+        if reads > durations[source_id] + 1e-3:
+            raise DocuError(f"Video {source_id} ngắn hơn lát cắt ({reads:.1f} s nguồn)")
         # A cut that grew past the end of its footage starts earlier instead.
-        start = round(max(0.0, min(float(start), durations[source_id] - length)), 3)
-        piece: dict[str, Any] = {"source_id": source_id, "start": start, "end": round(start + length, 3), "at": round(at, 3),
+        start = round(max(0.0, min(float(start), durations[source_id] - reads)), 3)
+        piece: dict[str, Any] = {"source_id": source_id, "start": start, "end": round(start + reads, 3), "at": round(at, 3),
                                  "duration": length, "tier": -1}
         if planned and planned.get("source_id") == source_id and abs(float(planned.get("start", -1)) - start) < 2e-3:
             # Still the planned footage: it keeps how it was planned (a map, a data slide, a repeat's other crop).
             piece["tier"] = planned.get("tier", 0)
-            piece.update({key: planned[key] for key in PLANNED_KEYS if key in planned})
+            piece.update({key: planned[key] for key in PLANNED_KEYS if key in planned and key not in ("speed", "step")})
             if planned.get("crop") and item.get("crop") is None:
                 piece["crop"] = planned["crop"]
+        if speed is not None:
+            piece["speed"] = speed
+        if step:
+            piece["step"] = True
         cover = _checked_cover(item.get("cover"))
         if cover is not None:
             piece["cover"] = cover
@@ -958,6 +1102,14 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             if not source.video.is_file():
                 raise DocuError(f"Không tìm thấy video của {source.id}: {source.video.name}")
             duration = float(contexts[source.id]["duration"])
+            if source.kind == "screen":
+                # A screen recording (#1201): its text is the content. No shot, caption, logo or clean-window scan: it
+                # is shown whole, never cropped or covered.
+                framings[source.id] = dict(SCREEN_FRAMING)
+                sources.append(matcher.Source(source.id, duration, (), lines=source_lines(contexts[source.id]),
+                                              clean=((0.0, duration),) if clean_mode else None))
+                done += 2 if clean_mode else 1
+                continue
             status.write(done=done, message=f"Đang tách cảnh {source.id}…")
             cuts = shots.detect(source.video, duration, context_path(run_dir, source.id).with_name("shots.json"),
                                 ffmpeg=ffmpeg, run=ffmpeg_runner, cancelled=cancel.exists)
@@ -1097,6 +1249,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                         if crop is not None:
                             piece["crop"] = crop
         join_stills(plan, stills_of)
+        plan["warnings"] += step_order(plan, script, {source.id for source in spec.sources if source.kind == "screen"})
         warning = pool_warning(planned)
         if warning:
             plan["warnings"].append(warning)

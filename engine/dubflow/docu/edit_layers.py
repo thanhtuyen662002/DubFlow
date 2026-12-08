@@ -75,6 +75,8 @@ CARD = {"font": "Segoe UI", "color": "#FFFFFF", "outline": "#38BDF8", "outline_w
         "bold": True, "italic": False, "animation": "pop", "anim_duration": 0.4, "size": 54, "align": "center",
         "x": 0.76, "y": 0.2, "w": 0.36, "shadow": 0}
 HERO = {**CARD, "size": 64, "x": 0.27, "y": 0.5, "w": 0.4, "animation": "slide-up"}
+# A tutorial's STEP banner (#1201), top left as the render draws it.
+STEP = {**CARD, "outline": "#FAC822", "size": 56, "align": "left", "x": 0.25, "y": 0.14, "w": 0.46, "animation": "fade"}
 THIRD = {"font": "Segoe UI", "color": "#FFFFFF", "outline": "#000000", "outline_width": 0, "box": "#0F172A", "box_opacity": 0.85,
          "bold": True, "italic": False, "animation": "fade", "anim_duration": 0.25, "size": 40, "align": "left", "shadow": 0}
 SUB_STYLE = {"font": "Segoe UI", "size": 1, "primary": "#FFFFFF", "outline": "#000000", "box": "#000000", "box_opacity": 0.65,
@@ -334,12 +336,13 @@ def cue_layers(run: Path, report: dict[str, Any], folder: Path, probe: Probe) ->
 
 
 # ----------------------------------------------------------------------------------------------------------- texts
-def graphic_events(script: dict[str, Any], timeline: dict[str, Any], plan: dict[str, Any]) -> list[overlays.Event]:
+def graphic_events(script: dict[str, Any], timeline: dict[str, Any], plan: dict[str, Any], language: str = "en") -> list[overlays.Event]:
     """The number cards, hero card and lower thirds the full render drew, at their film times (roughcut.run's events)."""
     bar = max((roughcut._even(float(item["framing"].get("letterbox") or 0.0) * roughcut.HEIGHT)
                for item in plan.get("sources", []) if isinstance(item.get("framing"), dict) and item["framing"].get("letterbox")), default=0)
     # A scene shown as a data slide a slice still draws gets no card, as in the render (#1173).
-    return overlays.clear_spans(overlays.graphic_events(script, timeline, bar, roughcut.slide_scenes(plan)), roughcut.generated_spans(plan))
+    return overlays.clear_spans(overlays.graphic_events(script, timeline, bar, roughcut.slide_scenes(plan), language),
+                                roughcut.generated_spans(plan))
 
 
 def text_items(events: Sequence[overlays.Event]) -> list[dict[str, Any]]:
@@ -347,7 +350,7 @@ def text_items(events: Sequence[overlays.Event]) -> list[dict[str, Any]]:
     groups: list[dict[str, Any]] = []
     for event in sorted(events, key=lambda item: (item.start, item.style)):
         kind = ("hero" if event.style.startswith("Hero") else "card" if event.style.startswith("Card")
-                else "third" if event.style.startswith("Third") else None)
+                else "third" if event.style.startswith("Third") else "step" if event.style.startswith("Step") else None)
         if kind is None:
             continue
         group = next((item for item in groups if item["kind"] == kind and abs(item["at"] - event.start) < 0.02), None)
@@ -363,7 +366,10 @@ def text_items(events: Sequence[overlays.Event]) -> list[dict[str, Any]]:
     texts = []
     for group in sorted(groups, key=lambda item: item["at"]):
         parts = group["parts"]
-        if group["kind"] == "third":
+        if group["kind"] == "step":
+            text = "\n".join(value for value in (parts.get("StepTag"), parts.get("StepText")) if value)
+            look = dict(STEP)
+        elif group["kind"] == "third":
             text = "\n".join(value for value in (parts.get("ThirdTitle"), parts.get("ThirdValue")) if value)
             width = min(0.6, max(0.12, 0.012 * max(len(row) for row in text.split("\n")) + 0.04))
             x, y = group["pos"] or (110, roughcut.HEIGHT - 120)
@@ -652,7 +658,7 @@ def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Pat
         dropped = set(order[:len(clips) - MAX_AUDIO])
         notes.append(f"Chỉnh sửa giữ tối đa {MAX_AUDIO} âm thanh: bỏ {len(dropped)} tiếng nhỏ nhất")
         clips = [clip for index, clip in enumerate(clips) if index not in dropped]
-    texts = text_items(graphic_events(script, timeline, plan)) if full_options["graphics"] else []
+    texts = text_items(graphic_events(script, timeline, plan, project_language(run))) if full_options["graphics"] else []
     if len(texts) > MAX_TEXTS:
         notes.append(f"Chỉnh sửa giữ tối đa {MAX_TEXTS} chữ: bỏ {len(texts) - MAX_TEXTS} thẻ cuối")
         texts = texts[:MAX_TEXTS]

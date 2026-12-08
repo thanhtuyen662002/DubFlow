@@ -35,7 +35,9 @@ from .units import BENCHMARKS, BENCHMARKS_DE
 
 OPTIONS = "render_options.json"
 DEFAULTS: dict[str, Any] = {"graphics": True, "captions": False, "music": "generated", "music_path": None, "sfx": True,
-                            "mix": "auto"}
+                            "mix": "auto", "caption_size": "normal"}
+# Burned captions (#1201): normal, or large on a solid box for viewers of 50 and over.
+CAPTION_SIZES = ("normal", "large")
 MUSIC_CHOICES = ("generated", "file", "none")
 # "mega" (#632): Oscar's retention mix for Mega Projects videos: a light
 # compressor keeps the voice even, the bed sits lower (-24 LUFS, between his
@@ -50,6 +52,9 @@ MEGA_SFX_CEILING = 0.178  # -15 dBFS
 VOICE_COMPRESSOR = "acompressor=threshold=0.125:ratio=2.5:attack=15:release=250:makeup=1.4"
 CALLOUT_SECONDS = 6.0
 LOWER_THIRD_SECONDS = 5.0
+# A tutorial's STEP banner (#1201): the whole scene, top left, its instruction broken onto a second line past this.
+STEP_LINE_CHARS = 34
+STEP_WORD = {"en": "STEP", "de": "SCHRITT"}
 FADE_MS = 250
 WIDTH, HEIGHT = 1920, 1080
 # Loudness of the bed before ducking; the narration sits at -16 LUFS. Ducking leaves it about 10 dB under the voice.
@@ -73,13 +78,16 @@ def load_options(run_dir: Path) -> dict[str, Any]:
             options["music_path"] = value["music_path"]
         if value.get("mix") in MIX_CHOICES:
             options["mix"] = value["mix"]
+        if value.get("caption_size") in CAPTION_SIZES:
+            options["caption_size"] = value["caption_size"]
     if options["music"] == "file" and not options["music_path"]:
         options["music"] = "generated"
     return options
 
 
 def save_options(run_dir: Path, *, graphics: bool | None = None, captions: bool | None = None, music: str | None = None,
-                 music_path: str | None = None, sfx: bool | None = None, mix: str | None = None) -> dict[str, Any]:
+                 music_path: str | None = None, sfx: bool | None = None, mix: str | None = None,
+                 caption_size: str | None = None) -> dict[str, Any]:
     options = load_options(run_dir)
     for key, value in (("graphics", graphics), ("captions", captions), ("sfx", sfx)):
         if value is not None:
@@ -101,6 +109,10 @@ def save_options(run_dir: Path, *, graphics: bool | None = None, captions: bool 
         if mix not in MIX_CHOICES:
             raise DocuError("mix phải là auto, standard hoặc mega")
         options["mix"] = mix
+    if caption_size is not None:
+        if caption_size not in CAPTION_SIZES:
+            raise DocuError("caption_size phải là normal hoặc large")
+        options["caption_size"] = caption_size
     write_json(work_dir(run_dir) / OPTIONS, {"schema_version": 1, **options})
     return options
 
@@ -127,7 +139,7 @@ _LANDMARKS = tuple(alias.casefold() for benchmark in BENCHMARKS + BENCHMARKS_DE 
 
 def is_hero(graphic: dict[str, Any], chapter_type: str, first_in_hook: bool) -> bool:
     """The hook's first number card, or a card that compares its number with a US or DACH landmark ("Kölner Dom")."""
-    if graphic.get("type") == "LOWER_THIRD":
+    if graphic.get("type") in ("LOWER_THIRD", "STEP"):
         return False
     words = " ".join(str(graphic.get(key) or "") for key in ("title", "value", "subtext")).casefold()
     return (chapter_type == "HOOK" and first_in_hook) or any(name in words for name in _LANDMARKS)
@@ -143,12 +155,25 @@ def _ass_text(text: str) -> str:
     return text.replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", "\\N")
 
 
-def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, skip: frozenset[str] = frozenset()) -> list[Event]:
+def step_lines(text: str) -> str:
+    """A STEP instruction on at most two lines, broken at a word near the middle when it is long."""
+    words = text.split()
+    if len(text) <= STEP_LINE_CHARS or len(words) < 2:
+        return text
+    best = min(range(1, len(words)), key=lambda cut: abs(len(" ".join(words[:cut])) - len(text) / 2))
+    return " ".join(words[:best]) + "\n" + " ".join(words[best:])
+
+
+def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, skip: frozenset[str] = frozenset(),
+                   language: str = "en") -> list[Event]:
     """The script's on-screen graphics while their scene is narrated; inside the picture when there are letterbox bars.
 
-    Scenes in ``skip`` show their figure as a full-screen data slide (Tier-3), so their card is not drawn."""
+    Scenes in ``skip`` show their figure as a full-screen data slide (Tier-3), so their card is not drawn. A STEP
+    (#1201) is a large banner for its whole scene: "STEP n" ("SCHRITT n") over its instruction, numbered in film order
+    unless its value is the number."""
     times = {scene["scene_id"]: scene for scene in timeline.get("scenes", [])}
     events: list[Event] = []
+    steps = 0
     for chapter in script.get("chapters", []):
         kind = str(chapter.get("chapter_type") or "")
         cards = hero_done = 0
@@ -159,6 +184,14 @@ def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, s
             title, value, subtext = (str(graphic.get(key) or "").strip() for key in ("title", "value", "subtext"))
             begin = float(timed["start"])
             stop = float(timed.get("slot_end") or timed["end"])
+            if graphic.get("type") == "STEP":
+                steps += 1
+                number = value if value.isdigit() else str(steps)
+                y = bar + 44
+                events.append(Event(begin + 0.2, stop, "StepTag", f"{STEP_WORD.get(language, 'STEP')} {number}", (72, y)))
+                if title:
+                    events.append(Event(begin + 0.2, stop, "StepText", step_lines(title), (72, y + 84)))
+                continue
             if graphic.get("type") == "LOWER_THIRD":
                 start, end = begin + 0.4, min(stop, begin + 0.4 + LOWER_THIRD_SECONDS)
                 y = HEIGHT - bar - 120
@@ -193,8 +226,9 @@ def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, s
     return [event for event in events if event.end - event.start >= 1.0]
 
 
-def caption_events(srt: str) -> list[Event]:
-    return [Event(start / 1000, end / 1000, "Caption", text) for start, end, text in parse_srt(srt)]
+def caption_events(srt: str, size: str = "normal") -> list[Event]:
+    style = "CaptionLarge" if size == "large" else "Caption"
+    return [Event(start / 1000, end / 1000, style, text) for start, end, text in parse_srt(srt)]
 
 
 def hero_starts(events: Sequence[Event]) -> list[float]:
@@ -208,7 +242,7 @@ def clear_spans(events: Sequence[Event], spans: Sequence[tuple[float, float]]) -
     kept = []
     for event in events:
         start, end = event.start, event.end
-        if event.style != "Caption":
+        if not event.style.startswith("Caption"):
             for a, b in spans:
                 if start < b and end > a:
                     if start < a:
@@ -223,10 +257,10 @@ def clear_spans(events: Sequence[Event], spans: Sequence[tuple[float, float]]) -
 def all_events(run_dir: Path, script: dict[str, Any], timeline: dict[str, Any], options: dict[str, Any], bar: int,
                skip: frozenset[str] = frozenset(), language: str = "en") -> list[Event]:
     """The cards and, when burned in, the captions of the film's language (``captions_de.srt`` for a German film)."""
-    events = graphic_events(script, timeline, bar, skip) if options["graphics"] else []
+    events = graphic_events(script, timeline, bar, skip, language) if options["graphics"] else []
     if options["captions"]:
         try:
-            events += caption_events((run_dir / captions_name(language)).read_text(encoding="utf-8"))
+            events += caption_events((run_dir / captions_name(language)).read_text(encoding="utf-8"), options.get("caption_size", "normal"))
         except OSError:
             pass
     return events
@@ -250,7 +284,11 @@ def styles(bar: int) -> str:
             "Style: HeroValue,Segoe UI,132,&H00FFFFFF,&H00000000,&H802A170F,1,0,1,5,3,7,0,0,0\n"
             "Style: HeroSub,Segoe UI,40,&H00EEEEEE,&H00000000,&H802A170F,0,0,1,3,2,7,0,0,0\n"
             "Style: Accent,Segoe UI,20,&H0022C8FA,&H00000000,&H00000000,0,0,1,0,0,7,0,0,0\n"
-            f"Style: Caption,Segoe UI,46,&H00FFFFFF,&H00000000,&H80000000,1,0,1,3,1,2,160,160,{caption_margin}\n")
+            f"Style: Caption,Segoe UI,46,&H00FFFFFF,&H00000000,&H80000000,1,0,1,3,1,2,160,160,{caption_margin}\n"
+            # #1201: large captions on a solid box, and a tutorial's STEP banner (yellow number, white instruction).
+            f"Style: CaptionLarge,Segoe UI,66,&H00FFFFFF,&H00000000,&H00141414,1,0,3,16,0,2,120,120,{caption_margin}\n"
+            "Style: StepTag,Segoe UI,58,&H0022C8FA,&H00000000,&H0D2A170F,1,0,3,18,0,7,0,0,0\n"
+            "Style: StepText,Segoe UI,62,&H00FFFFFF,&H00000000,&H0D2A170F,1,0,3,18,0,7,0,0,0\n")
 
 
 def dialogue(event: Event, *, fade_in: bool, fade_out: bool) -> str:
@@ -386,5 +424,6 @@ def ducked_mix(bed: bool = True, ambience: int | None = None, mega: bool = False
 def describe(options: dict[str, Any]) -> dict[str, Any]:
     music = options["music"]
     return {"graphics": options["graphics"], "captions": options["captions"], "music": music,
-            "music_path": options["music_path"] if music == "file" else None, "sfx": options["sfx"], "mix": options.get("mix", "standard")}
+            "music_path": options["music_path"] if music == "file" else None, "sfx": options["sfx"], "mix": options.get("mix", "standard"),
+            "caption_size": options.get("caption_size", "normal")}
 

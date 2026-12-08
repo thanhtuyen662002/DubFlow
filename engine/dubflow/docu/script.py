@@ -32,7 +32,7 @@ SFX_TAGS = ("wind_high_altitude", "heavy_machinery_hum", "water_turbine_roar", "
             "desert_wind_sand", "electrical_hv_hum", "underground_cavern_rumble", "server_room_cooling", "ocean_waves_offshore",
             "steel_bridge_creak", "steam_pressure_hiss", "sub_zero_ice_crack")
 # CHART and ROUTE carry data (ADR-0070): a chart of figures from the sources, a journey through named stops.
-GRAPHIC_TYPES = ("METRIC_CALLOUT", "LOWER_THIRD", "LABEL", "CHART", "ROUTE")
+GRAPHIC_TYPES = ("METRIC_CALLOUT", "LOWER_THIRD", "LABEL", "CHART", "ROUTE", "STEP")
 MAX_SCENES = 160
 MAX_NARRATION = 600
 MAX_REFS = 6
@@ -228,7 +228,8 @@ def check(draft: Any, spec: Spec, contexts: dict[str, dict[str, Any]]) -> dict[s
                 if type(raw.get("acknowledged_numbers")) is list else []
             # A chart's values (with their unit, in the film's number format) and table cells are checked like the
             # narration (ADR-0070); its point labels and a route's coordinates are not figures.
-            spoken = " ".join([narration] + ([graphic["title"], graphic["value"], graphic["subtext"],
+            # A STEP's value is the step's number (#1201), not a figure.
+            spoken = " ".join([narration] + ([graphic["title"], "" if graphic["type"] == "STEP" else graphic["value"], graphic["subtext"],
                                               "; ".join(charts.figures(graphic, language))] if graphic else []))
             flagged = units.unverified(spoken, quantities, acknowledged, language)
             for number in flagged:

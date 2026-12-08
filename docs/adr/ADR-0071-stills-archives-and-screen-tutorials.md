@@ -1,7 +1,8 @@
 # ADR-0071: Still pictures, licensed archives and screen tutorials in documentaries
 
-Status: Accepted. Issue #1199 (stills and slice motion), epic #1198. Extends ADR-0049 (documentary projects, the
-visual plan and the rough cut) and ADR-0062 (clean framing, hand cuts and credits).
+Status: Accepted. Issues #1199 (stills and slice motion), #1200 (licensed archives) and #1201 (screen tutorials),
+epic #1198. Extends ADR-0049 (documentary projects, the visual plan and the rough cut) and ADR-0062 (clean framing,
+hand cuts and credits).
 
 ## Context
 
@@ -117,6 +118,46 @@ once for the whole project. MCP could choose a slice's footage and crop, but not
    - **Restrictions.** A Commons file with personality or trademark restrictions comes back with them, and its
      download carries a warning.
 
+9. **Screen tutorials** (`screenrec.py`, #1201).
+   - **Recording.** MCP `record_screen` records with the bundled FFmpeg's `gdigrab`. It runs one recording at a time
+     per server, with these actions:
+     - `start`: the whole desktop, a region or one window by its title; 5-60 fps, the mouse pointer on or off, and a
+       hard limit of 1-120 minutes. Each H.264 encoder from `encoders.h264_encoders` is tried in turn until one is
+       still running after two seconds.
+     - `mark`: one step, with a label.
+     - `status`, `stop`, and `windows` (lists the open windows).
+
+     Frames go to a Matroska file, which survives a crash. `stop` sends FFmpeg its quit key and copies the file into
+     `recording.mp4`. A recording has no sound. The step marks are moved back by FFmpeg's start delay, measured up to
+     the moment stop was asked. They are written to `steps.srt`: step N runs from its mark to the next one. `info.json`
+     says `kind: screen`. A folder or path that is a link is refused, as for downloads.
+   - **A screen source.** `kind: "screen"` is a video source with these rules:
+     - Its lines are its step marks, or an `.srt` the caller gives. Its speech is never recognised.
+     - The planner runs no scan on it: no shots, caption band, logos or clean windows.
+     - The render fits the whole screen into the frame, on a dark slate, without crop, cover, grade or push. It only
+       moves when a motion is set by hand, such as a focus zoom on a button.
+     - `create_project` and `add_sources` take a recording's video as it is: the `info.json` beside it makes it a
+       screen source, with its `steps.srt` and title.
+     - A plain video without a sound track is not recognised either: it is a source of pictures.
+   - **Steps in order.** A scene that cites ranges of a screen source shows them in order, as one piece
+     (`visual.step_order`, after the matcher). The ranges play back to back at one speed that fits the narration,
+     clamped to 0.5-3x:
+     - A range too short for the narration holds its last frame.
+     - A range too long for 3x is cut, with a warning.
+     - A scene with a map or data slide keeps its plan.
+     - A hand cut keeps a planned step's range and speed.
+   - **Slice speed.** Any video slice can play at 0.25-4x: `set_slice_motion` `speed`, and `speed` on a cut of
+     `edit_scene_cuts` and `edit_timeline_cuts`. A slice at speed s reads s times its length of its source. It starts
+     earlier when that would pass its source's end, and it is refused when its source is too short. The render reads
+     that range (`-t`), retimes it (`setpts`) and holds the last frame (`tpad`) before labels and motion, so they go
+     on over held frames. Hand speeds are kept in `overrides.json` like hand motions. A still has no speed.
+   - **STEP graphic.** `on_screen_graphic` type `STEP` is a large banner for its whole scene. It reads "STEP n" in
+     yellow ("SCHRITT n" in a German film), with the instruction in white below on up to two lines. n counts the
+     film's steps, unless the value is a number. The value is not checked as a figure. Chỉnh sửa lists each banner as
+     one text.
+   - **Large captions.** `set_render_options` `caption_size: large` burns captions at 66 px on a solid dark box, for
+     an older audience.
+
 ## Consequences
 
 - An archive-photo film can be made from pictures alone. Its stills are credited like any source (`creator`, `url`),
@@ -125,5 +166,9 @@ once for the whole project. MCP could choose a slice's footage and crop, but not
   network once its files are downloaded.
 - The writers' numbers come from the code (`stills.MIN_SIDE`, `MAX_PIXELS`, `motion.PRESETS`, `STILL_AMOUNT`,
   `MAX_AMOUNT`, `MAX_ZOOM`), and tests compare them with the MCP's descriptions.
+- A tutorial can be recorded, cited and rendered over MCP alone: `record_screen`, then `create_project` with its
+  `source`, a script whose scenes cite the steps and carry `STEP` graphics, `plan_visuals` and `render_rough_cut`.
+- The recording needs Windows (`gdigrab`). Tests use a fake FFmpeg process; the encoders and graphs are checked with
+  a real FFmpeg.
 - The CapCut hand-off places a still's clip, without its motion. The rough cut and the layered Chỉnh sửa draft, which
   are built from the render, show the motion.
