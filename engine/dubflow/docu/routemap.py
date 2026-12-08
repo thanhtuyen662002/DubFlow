@@ -290,8 +290,12 @@ def route_ass(route: dict[str, Any], seconds: float, *, satellite: bool) -> str:
 
 def build(ffmpeg: Path, work: Path, route: dict[str, Any], frames: int, run: Callable, cancelled: Callable[[], bool], *,
           fetch: mapgen.Fetch | None = None) -> tuple[graphics.FrameSource, str, dict[str, Any]]:
-    """The frames, the HUD file name (in ``work``) and a description of what was drawn, for one route slice."""
-    state = fetch_tiles(route, mapgen.tile_folder(work), fetch, cancelled=cancelled)
+    """The frames, the HUD file name (in ``work``) and a description of what was drawn, for one route slice. A route
+    with ``look: chart`` (the plan option ``route_look``, #1202) is the vector chart, with no tiles fetched."""
+    if route.get("look") == "chart":
+        state: dict[str, Any] = {"tiles": {}, "satellite": False}
+    else:
+        state = fetch_tiles(route, mapgen.tile_folder(work), fetch, cancelled=cancelled)
     picture = satellite_picture(ffmpeg, work, route, run, cancelled) if state["satellite"] else None
     satellite = picture is not None
     name = "route-hud.ass"
@@ -312,14 +316,14 @@ def placement(slot: float, minimum: float) -> tuple[float, float] | None:
     return None
 
 
-def select(scenes: Sequence[dict[str, Any]]) -> dict[int, dict[str, Any]]:
-    """{scene index: route} for the first ``MAX_ROUTES`` scenes (narration order) whose graphic is a drawable ROUTE
-    and whose slot holds at least ``MIN_SECONDS``."""
+def select(scenes: Sequence[dict[str, Any]], most: int = MAX_ROUTES) -> dict[int, dict[str, Any]]:
+    """{scene index: route} for the first ``most`` (``MAX_ROUTES``, or the project's plan option, #1202) scenes
+    (narration order) whose graphic is a drawable ROUTE and whose slot holds at least ``MIN_SECONDS``."""
     chosen: dict[int, dict[str, Any]] = {}
     for index, scene in enumerate(scenes):
         graphic = scene.get("on_screen_graphic")
         data = graphic.get("route") if isinstance(graphic, dict) and graphic.get("type") == "ROUTE" else None
-        if not isinstance(data, dict) or float(scene.get("slot") or 0.0) < MIN_SECONDS or len(chosen) >= MAX_ROUTES:
+        if not isinstance(data, dict) or float(scene.get("slot") or 0.0) < MIN_SECONDS or len(chosen) >= most:
             continue
         stops = data.get("stops") or []
         if len(stops) < charts.MIN_STOPS or charts.route_zoom(stops) is None:

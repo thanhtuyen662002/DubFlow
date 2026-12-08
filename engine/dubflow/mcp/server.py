@@ -14,8 +14,9 @@ from typing import Any, Callable, TextIO
 
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, default_path
-from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, intake, mcp_tools, motion, overlays, roughcut,
-                                 screenrec, stills, visual)
+from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, intake, mcp_tools, motion, overlays, planopts,
+                                 roughcut, screenrec, stills, visual)
+from engine.dubflow.docu import script as docu_script
 from engine.dubflow.docu.project import DocuError, load_spec, set_language, spec_path
 
 PROTOCOL = "2025-06-18"
@@ -116,6 +117,27 @@ _MOTION = {"type": ["object", "null"], "additionalProperties": False,
                "length": {"type": "number", "minimum": 0.1, "maximum": 60,
                           "description": "Seconds the move takes, then it holds (e.g. 0.8 for a focus zoom); default to the slice's end"}}}
 _CUT_SOURCE = {"type": "string", "description": "src_01… (inspect_timeline_state lists the sources and their durations)"}
+def _option(name: str) -> dict[str, Any]:
+    about = {key: value for key, value in planopts.ABOUT[name].items() if key != "about"}
+    kind = about.pop("type")
+    if kind == "array":
+        low, high = about.pop("minimum"), about.pop("maximum")
+        about["items"] = {"type": "number", "minimum": low, "maximum": high}
+    types = kind if isinstance(kind, list) else [kind]
+    if "enum" in about:
+        about["enum"] = [*about["enum"], None]
+    return {"type": [*types, *([] if "null" in types else ["null"])], **about,
+            "description": f"{planopts.ABOUT[name]['about']}. Default {json.dumps(planopts.DEFAULTS[name])}; null: the default"}
+
+
+_PLAN_OPTIONS = {name: _option(name) for name in planopts.DEFAULTS}
+_GRAPHIC = {"type": ["object", "null"], "additionalProperties": False, "required": ["type"],
+            "description": "on_screen_graphic in the format of get_script_brief; null removes the scene's graphic",
+            "properties": {"type": {"type": "string", "enum": list(docu_script.GRAPHIC_TYPES)},
+                           "title": {"type": "string", "maxLength": 60}, "value": {"type": "string", "maxLength": 60},
+                           "subtext": {"type": "string", "maxLength": 120},
+                           "chart": {"type": "object", "description": "CHART: kind line|bar|table and its data (get_script_brief)"},
+                           "route": {"type": "object", "description": "ROUTE: mode and stops [{name, lat, lng}] (get_script_brief)"}}}
 _SPEED = {"type": "number", "minimum": visual.SPEED_RANGE[0], "maximum": visual.SPEED_RANGE[1],
           "description": f"Playback speed of the footage ({visual.SPEED_RANGE[0]:g}-{visual.SPEED_RANGE[1]:g}x; 1 its own pace): the "
                          "cut reads speed x its length of its source; a screen step sped up or slowed down"}
@@ -277,7 +299,25 @@ TOOLS = [
           "set_slice_motion changes it). A screen source is shown whole, never cropped or covered; a scene citing its steps plays "
           "the cited ranges in order as one piece, at 0.5-3x to fit the narration (speed and step on the slice), and the "
           "script's STEP graphic draws a large step banner for the whole scene. Hand-picked slices, motions and speeds are "
-          "kept.", {"project": _PROJECT}, ["project"]),
+          "kept. set_plan_options changes the fly-in, how many slides and routes, card slides, the route look, the stills' "
+          "motion and the steps' speed range.", {"project": _PROJECT}, ["project"]),
+    _tool("get_plan_options", "Every plan option plan_visuals reads (#1202): its value, default, limits and what it does. "
+          "inspect_timeline_state shows the values too, and replan_needed when the plan was made with others.",
+          {"project": _PROJECT}, ["project"], read_only=True),
+    _tool("set_plan_options", "Set the project's plan options for plan_visuals (#1202); each is optional, null gives it back its "
+          "default, and a project without any plans as before: fly_in (the satellite fly-in), max_slides (null: by the film's "
+          "length), card_slides (number cards may become slides), max_routes, route_look (satellite or chart), still_motion "
+          "(auto or one preset for every still) and still_amount, screen_speed ([slowest, fastest] for tutorial steps). Re-plans "
+          "at once when the project has a plan (hand cuts, motions and speeds are kept); replan false: later.",
+          {"project": _PROJECT, **_PLAN_OPTIONS,
+           "replan": {"type": "boolean", "description": "Re-plan now when there is a plan (default true)"}}, ["project"]),
+    _tool("set_scene_graphic", "Change or remove (graphic null) one scene's on_screen_graphic: METRIC_CALLOUT, LOWER_THIRD, "
+          "LABEL, CHART, ROUTE or STEP, in get_script_brief's format (#1202). Checked like save_script: figures the sources do "
+          "not support flag the scene for review, chart or route data that cannot be drawn becomes a number card. The narration "
+          "stays valid (a graphic is not spoken). Number cards, lower-thirds and STEP banners change at the next render; the "
+          "plan is marked for plan_visuals (replan_needed) so maps, routes and data slides follow (replan true: at once).",
+          {"project": _PROJECT, "scene_id": {"type": "string"}, "graphic": _GRAPHIC,
+           "replan": {"type": "boolean", "description": "Re-plan now (default false)"}}, ["project", "scene_id", "graphic"]),
     _tool("set_source_subject", "Say by hand what a source shows, for the next plan_visuals: names (e.g. [\"Beipanjiang\"] for "
           "a video of another bridge no scene cites; its footage then fills only scenes that name it; [] makes it footage of "
           "the film's main subject), and people: the [start, end] stretches (source seconds) showing a presenter or an "
@@ -851,6 +891,14 @@ class Server:
             return _text({"options": overlays.describe(chosen), "note": "Dựng lại bản nháp (render_rough_cut) để áp dụng"})
         if name == "set_framing":
             return _text({**visual.reframe(run, args.get("preset")), "note": "Dựng lại bản nháp (render_rough_cut) để thấy khung mới"})
+        if name == "get_plan_options":
+            return _text({"options": planopts.describe(run)})
+        if name == "set_plan_options":
+            return _text(mcp_tools.set_plan_options(run, {key: args[key] for key in planopts.DEFAULTS if key in args},
+                                                    replan=args.get("replan"), replanner=self._replan))
+        if name == "set_scene_graphic":
+            return _text(mcp_tools.set_scene_graphic(run, args.get("scene_id"), args.get("graphic"), replan=args.get("replan"),
+                                                     replanner=self._replan))
         if name == "remove_label":
             return _text(mcp_tools.remove_label(run, args.get("label_id")))
         if name == "adjust_pacing_and_transitions":
