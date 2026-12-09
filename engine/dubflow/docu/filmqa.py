@@ -26,16 +26,23 @@ Six checks, each returning time intervals of the film (seconds) and a contact sh
 
 Spans where the film shows a generated picture (the satellite map, data slides) and, on a render with graphics on,
 the number cards and lower thirds, are skipped: their text is meant to be there.
+
+A **partial** check (#1216, ADR-0072) re-reads only the film around the slices that changed since an earlier check:
+the frame checks read ``AROUND`` s either side of each changed slice and answer for ``EDGE`` s of that (the rest is
+context: a cut's previous frame, a reading's neighbours, a bar's run); everywhere else the earlier check's findings
+stand. Continuity is read from the plan, so it always covers the whole film.
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from difflib import SequenceMatcher
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from . import clean, continuity, sheets
 from .textcheck import Readers
@@ -50,6 +57,11 @@ BAR_FPS = 10
 BAR_MIN, BAR_MAX = 2, 120
 FPS = 30
 CHECKS = ("flashes", "text", "read", "bars", "blur", "continuity")
+# Where each frame check keeps its findings in check.json (a partial check needs the earlier ones).
+REPORT_KEYS = {"flashes": "flashes", "text": "text", "read": "reads", "bars": "bars", "blur": "blur"}
+# A partial check reads this many seconds either side of a changed slice and answers for EDGE s of them.
+AROUND = 1.0
+EDGE = 0.5
 # blur: a frame with 8-pixel blocks this strong and at least BLOCK_TEX of detail is blocky.
 BLOCKY_FILM = 1.8
 BLOCK_TEX = 2.5
@@ -83,25 +95,111 @@ def merge(times: Sequence[float], gap: float, step: float) -> list[list[float]]:
     return [[round(a, 3), round(b + step, 3)] for a, b in found]
 
 
+# ---------------------------------------------------------------------------------------------------------- partial
+def joined(spans: Iterable[Sequence[float]], gap: float = 0.0) -> list[list[float]]:
+    """Spans [a, b] in order, the ones less than ``gap`` apart (or overlapping) made one."""
+    found: list[list[float]] = []
+    for a, b in sorted((float(span[0]), float(span[1])) for span in spans):
+        if found and a - found[-1][1] <= gap:
+            found[-1][1] = max(found[-1][1], b)
+        else:
+            found.append([a, b])
+    return found
+
+
+def regions(spans: Sequence[Sequence[float]], duration: float) -> tuple[list[list[float]], list[list[float]]]:
+    """(answered, read) of a partial check of the film spans ``spans`` (the changed slices): what it answers for, each
+    span ``EDGE`` s wider, and what it reads, ``AROUND`` s wider, windows less than a second apart read as one."""
+    def widened(by: float, gap: float) -> list[list[float]]:
+        found = joined([(float(a) - by, float(b) + by) for a, b, *_ in spans], gap)
+        return [[round(max(0.0, a), 3), round(min(duration, b), 3)] for a, b in found if min(duration, b) > max(0.0, a)]
+    return widened(EDGE, 0.0), widened(AROUND, 1.0)
+
+
+def _bounds(item: Any) -> tuple[float, float]:
+    if isinstance(item, dict):
+        if "time" in item:
+            return float(item["time"]), float(item["time"])
+        return float(item["start"]), float(item["end"])
+    return float(item[0]), float(item[1])
+
+
+def _bounded(item: Any, a: float, b: float) -> Any:
+    if isinstance(item, dict):
+        return {**item, "start": round(a, 3), "end": round(b, 3)}
+    return [round(a, 3), round(b, 3), *item[2:]]
+
+
+def _within(t: float, region: Sequence[Sequence[float]]) -> bool:
+    return any(lo <= t < hi for lo, hi in region)
+
+
+def _parts(a: float, b: float, region: Sequence[Sequence[float]], inside: bool) -> list[tuple[float, float]]:
+    """The parts of [a, b] inside ``region`` (disjoint spans in order), or outside it."""
+    if inside:
+        return [(max(a, lo), min(b, hi)) for lo, hi in region if min(b, hi) > max(a, lo)]
+    found, cursor = [], a
+    for lo, hi in region:
+        if hi <= cursor or lo >= b:
+            continue
+        if lo > cursor:
+            found.append((cursor, lo))
+        cursor = max(cursor, hi)
+    if cursor < b:
+        found.append((cursor, b))
+    return found
+
+
+def merge_findings(old: Sequence[Any], new: Sequence[Any], region: Sequence[Sequence[float]], duration: float) -> list[Any]:
+    """A partial check's findings: the earlier check's (``old``) outside ``region``, the new ones inside it, in time
+    order. A finding shorter than ``EDGE`` s (a flash, a reading) goes by its middle; a longer one (a bar, a blur run)
+    is cut at the region's edges. Earlier findings past the film's end are dropped."""
+    def kept(item: Any, inside: bool) -> list[Any]:
+        a, b = _bounds(item)
+        if b - a < EDGE:
+            return [item] if _within((a + b) / 2, region) == inside else []
+        return [_bounded(item, x, y) for x, y in _parts(a, b, region, inside) if y - x > 1e-3]
+
+    found = [part for item in old if _bounds(item)[0] < duration for part in kept(item, False)]
+    found += [part for item in new for part in kept(item, True)]
+    return sorted(found, key=lambda item: _bounds(item))
+
+
+def _grid(start: float, end: float) -> tuple[float, float, float]:
+    """(first frame's time, seek, length) to decode the film from ``start`` to ``end``: the seek sits half a frame
+    before the first frame on the film's grid, so FFmpeg's exact seek keeps that frame and frame times stay exact. The
+    seek is given to FFmpeg to the millisecond, and times FFmpeg reports from it are added to that same value."""
+    first = math.floor(float(start) * FPS + 1e-6) / FPS
+    seek = round(max(0.0, first - 0.5 / FPS), 3)
+    return first, seek, round(float(end) - seek, 3)
+
+
 # ---------------------------------------------------------------------------------------------------------- flashes
 def parse_scdet(text: str) -> list[float]:
     """Cut times from ``metadata=print`` output (one ``lavfi.scd.time=`` per cut), in order, each once."""
     return sorted({float(t) for t in re.findall(r"lavfi\.scd\.time=([\d.]+)", text)})
 
 
-def scene_cuts(ffmpeg: Path, film: Path, threshold: float = CUT_THRESHOLD) -> list[float]:
-    """The film's picture cuts (s), read from FFmpeg's log.
+def scene_cuts(ffmpeg: Path, film: Path, threshold: float = CUT_THRESHOLD,
+               windows: Sequence[Sequence[float]] | None = None) -> list[float]:
+    """The film's picture cuts (s), read from FFmpeg's log; with ``windows`` (a partial check), only inside those.
 
     Not from a ``metadata`` file: when the film's colour tags change mid-stream (a BT.601 slice among BT.709 ones),
     FFmpeg rebuilds the filters, which empties that file, so only the cuts after the last change were found (Tập 3,
     2026-12-03: 26 of 130). ``-reinit_filter 0`` keeps one filter chain over such a change, so the cut at the change
     itself is found too: a rebuilt ``scdet`` has no frame before it to compare with.
+
+    A window is read from an exact seek; FFmpeg gives its cut times from the seek point.
     """
-    result = subprocess.run([str(ffmpeg), "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-reinit_filter", "0",
-                             "-i", str(film), "-an", "-vf",
-                             f"scale=480:-2,scdet=threshold={threshold:g}:sc_pass=1,metadata=print", "-f", "null", "-"],
-                            check=True, capture_output=True, creationflags=_flags())
-    return parse_scdet(result.stderr.decode("utf-8", errors="replace"))
+    found: set[float] = set()
+    for seek, length in ([(None, None)] if windows is None else [_grid(a, b)[1:] for a, b, *_ in windows]):
+        span = [] if seek is None else ["-ss", f"{seek:.3f}", "-t", f"{length:.3f}"]
+        result = subprocess.run([str(ffmpeg), "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-reinit_filter", "0",
+                                 *span, "-i", str(film), "-an", "-vf",
+                                 f"scale=480:-2,scdet=threshold={threshold:g}:sc_pass=1,metadata=print", "-f", "null", "-"],
+                                check=True, capture_output=True, creationflags=_flags())
+        found |= {round((seek or 0.0) + t, 3) for t in parse_scdet(result.stderr.decode("utf-8", errors="replace"))}
+    return sorted(found)
 
 
 def short_runs(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP) -> list[list[list[float]]]:
@@ -132,23 +230,31 @@ def steps(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: floa
 
 
 # ------------------------------------------------------------------------------------------------------------- text
+def _spans(windows: Sequence[Sequence[float]] | None) -> list[tuple[float, float | None, float | None]]:
+    """(first frame's time, seek, length) of each window to decode; the whole film without ``windows``."""
+    return [(0.0, None, None)] if windows is None else [_grid(a, b) for a, b, *_ in windows]
+
+
 def every_frame_text(ffmpeg: Path, film: Path, detector: Any, skip: Sequence[Sequence[float]] = (),
-                     cancelled: Callable[[], bool] = lambda: False) -> tuple[int, list[list[Any]]]:
-    """(frames seen, intervals [a, b, most boxes, boxes of the last frame]) where the detector finds text."""
+                     cancelled: Callable[[], bool] = lambda: False, windows: Sequence[Sequence[float]] | None = None
+                     ) -> tuple[int, list[list[Any]]]:
+    """(frames seen, intervals [a, b, most boxes, boxes of the last frame]) where the detector finds text; with
+    ``windows`` (a partial check), only inside those."""
     from engine.dubflow.product.job import Cancelled
 
     hits: list[tuple[float, list[list[float]]]] = []
     count = 0
-    for index, rgb in enumerate(clean.frames(ffmpeg, film, f"scale={TEXT_WIDTH}:-2")):
-        if cancelled():
-            raise Cancelled()
-        count += 1
-        t = index / FPS
-        if _skipped(t, skip):
-            continue
-        boxes = clean.detect(detector, rgb)
-        if boxes:
-            hits.append((t, boxes))
+    for first, seek, length in _spans(windows):
+        for index, rgb in enumerate(clean.frames(ffmpeg, film, f"scale={TEXT_WIDTH}:-2", start=seek, length=length)):
+            if cancelled():
+                raise Cancelled()
+            count += 1
+            t = first + index / FPS
+            if _skipped(t, skip):
+                continue
+            boxes = clean.detect(detector, rgb)
+            if boxes:
+                hits.append((t, boxes))
     intervals: list[list[Any]] = []
     for t, boxes in hits:
         if intervals and t - intervals[-1][1] <= 0.1:
@@ -281,34 +387,39 @@ def bar_marks(edges: dict[str, int]) -> list[list[float]]:
 
 
 def black_bars(ffmpeg: Path, film: Path, skip: Sequence[Sequence[float]] = (),
-               cancelled: Callable[[], bool] = lambda: False) -> list[dict[str, Any]]:
+               cancelled: Callable[[], bool] = lambda: False, windows: Sequence[Sequence[float]] | None = None
+               ) -> list[dict[str, Any]]:
+    """Black bar intervals {start, end, edges}; with ``windows`` (a partial check), only inside those."""
     import numpy as np
     from engine.dubflow.product.job import Cancelled
 
     width, height = 960, 540
-    process = subprocess.Popen([str(ffmpeg), "-nostdin", "-v", "error", "-i", str(film), "-an", "-vf",
-                                f"fps={BAR_FPS},scale={width}:{height},format=gray", "-f", "rawvideo", "-"],
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=_flags())
     hits: list[tuple[float, dict[str, int]]] = []
-    try:
-        index = 0
-        while True:
-            data = process.stdout.read(width * height)
-            if len(data) < width * height:
-                break
-            if cancelled():
-                raise Cancelled()
-            t = index / BAR_FPS
-            index += 1
-            if _skipped(t, skip):
-                continue
-            edges = bar_edges(np.frombuffer(data, np.uint8).reshape(height, width))
-            if edges:
-                hits.append((t, edges))
-    finally:
-        process.stdout.close()
-        process.kill()
-        process.wait()
+    for first, seek, length in _spans(windows):
+        span = [] if seek is None else ["-ss", f"{seek:.3f}", "-t", f"{length:.3f}"]
+        process = subprocess.Popen([str(ffmpeg), "-nostdin", "-v", "error", *span, "-i", str(film), "-an", "-vf",
+                                    f"fps={BAR_FPS},scale={width}:{height},format=gray", "-f", "rawvideo", "-"],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                                   creationflags=_flags())
+        try:
+            index = 0
+            while True:
+                data = process.stdout.read(width * height)
+                if len(data) < width * height:
+                    break
+                if cancelled():
+                    raise Cancelled()
+                t = round(first + index / BAR_FPS, 3)
+                index += 1
+                if _skipped(t, skip):
+                    continue
+                edges = bar_edges(np.frombuffer(data, np.uint8).reshape(height, width))
+                if edges:
+                    hits.append((t, edges))
+        finally:
+            process.stdout.close()
+            process.kill()
+            process.wait()
     intervals: list[dict[str, Any]] = []
     for t, edges in hits:
         if intervals and t - intervals[-1]["end"] <= 1.5 / BAR_FPS:
@@ -342,11 +453,13 @@ def frame_look(gray: Any) -> tuple[float, float, float]:
     return ((found[0][0] + found[1][0]) / 2, (found[0][1] + found[1][1]) / 2, max(found[0][2], found[1][2]))
 
 
-def gray_frames(ffmpeg: Path, film: Path, width: int = 1920, height: int = 1080) -> Iterator[Any]:
-    """Every frame of ``film`` as a grey ``height`` x ``width`` array."""
+def gray_frames(ffmpeg: Path, film: Path, width: int = 1920, height: int = 1080, *, start: float | None = None,
+                length: float | None = None) -> Iterator[Any]:
+    """Every frame of ``film`` (``length`` s of it from the seek ``start``) as a grey ``height`` x ``width`` array."""
     import numpy as np
 
-    process = subprocess.Popen([str(ffmpeg), "-nostdin", "-v", "error", "-i", str(film), "-an", "-vf",
+    span = [] if start is None else ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
+    process = subprocess.Popen([str(ffmpeg), "-nostdin", "-v", "error", *span, "-i", str(film), "-an", "-vf",
                                 f"scale={width}:{height}:flags=area,format=gray", "-f", "rawvideo", "-"],
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=_flags())
     try:
@@ -369,14 +482,15 @@ def _median(values: Sequence[float]) -> float | None:
     return ordered[middle] if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
 
 
-def judge_blur(samples: Sequence[Sequence[float]], spans: Sequence[Sequence[float]], skip: Sequence[Sequence[float]] = ()
-               ) -> dict[str, Any]:
+def judge_blur(samples: Sequence[Sequence[float]], spans: Sequence[Sequence[float]], skip: Sequence[Sequence[float]] = (),
+               film_norm: float | None = None) -> dict[str, Any]:
     """Blocky and soft intervals from per-frame [t, sharpness, detail, blocks], judged per span (the plan's slices).
+    ``film_norm``: the film's sharpness from an earlier, whole check (a partial check reads too little to know it).
 
     Returns {"norm": the film's median sharpness, "slices": soft slices, "intervals": [{start, end, kind, ...}]}."""
     kept = [s for s in samples if not _skipped(float(s[0]), skip)]
     judged = [float(s[1]) for s in kept if float(s[2]) >= JUDGE_TEX]
-    norm = _median(judged)
+    norm = _median(judged) if film_norm is None else float(film_norm)
     stretches = [(float(a), float(b)) for a, b in spans] or ([(0.0, float(kept[-1][0]) + 1.0)] if kept else [])
     flagged: list[tuple[float, str, float, float, float]] = []
     soft_slices: list[dict[str, Any]] = []
@@ -419,20 +533,23 @@ def judge_blur(samples: Sequence[Sequence[float]], spans: Sequence[Sequence[floa
 
 
 def blur(ffmpeg: Path, film: Path, spans: Sequence[Sequence[float]] = (), skip: Sequence[Sequence[float]] = (),
-         cancelled: Callable[[], bool] = lambda: False, frame_source: Callable[..., Iterator[Any]] = gray_frames
-         ) -> dict[str, Any]:
-    """The blur check over every frame of ``film`` (see ``judge_blur``)."""
+         cancelled: Callable[[], bool] = lambda: False, frame_source: Callable[..., Iterator[Any]] = gray_frames,
+         windows: Sequence[Sequence[float]] | None = None, film_norm: float | None = None) -> dict[str, Any]:
+    """The blur check over every frame of ``film`` (see ``judge_blur``); with ``windows`` (a partial check), over
+    those only, judged against ``film_norm``."""
     from engine.dubflow.product.job import Cancelled
 
     samples: list[list[float]] = []
-    for index, gray in enumerate(frame_source(ffmpeg, film)):
-        if cancelled():
-            raise Cancelled()
-        t = index / FPS
-        if _skipped(t, skip):
-            continue
-        samples.append([round(t, 3), *(round(value, 4) for value in frame_look(gray))])
-    result = judge_blur(samples, spans, skip)
+    for first, seek, length in _spans(windows):
+        frames = frame_source(ffmpeg, film) if seek is None else frame_source(ffmpeg, film, start=seek, length=length)
+        for index, gray in enumerate(frames):
+            if cancelled():
+                raise Cancelled()
+            t = first + index / FPS
+            if _skipped(t, skip):
+                continue
+            samples.append([round(t, 3), *(round(value, 4) for value in frame_look(gray))])
+    result = judge_blur(samples, spans, skip, film_norm)
     result["frames"] = len(samples)
     return result
 
@@ -441,69 +558,101 @@ def blur(ffmpeg: Path, film: Path, spans: Sequence[Sequence[float]] = (), skip: 
 def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None, out: Path,
           skip: Sequence[Sequence[float]] = (), checks: Sequence[str] = CHECKS, every: float = READ_EVERY,
           intended: Sequence[str] = (), cancelled: Callable[[], bool] = lambda: False,
-          plan: dict[str, Any] | None = None, cuts: dict[str, Sequence[float]] | None = None) -> dict[str, Any]:
+          plan: dict[str, Any] | None = None, cuts: dict[str, Sequence[float]] | None = None,
+          partial: dict[str, Any] | None = None, basis: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the chosen checks on ``film``; writes ``out/check.json`` and the contact sheets into ``out``. ``intended``:
     the film's own words (cards, lower thirds, labels, credits), read but not flagged. ``plan`` (the plan the film was
-    rendered from) and ``cuts`` (each source's shot cuts) feed the blur check's slices and the continuity check."""
+    rendered from) and ``cuts`` (each source's shot cuts) feed the blur check's slices and the continuity check.
+
+    ``partial`` (#1216): {"spans": the film spans of the slices changed since an earlier check, "previous": that
+    check's report, "report": what to say about it}: the frame checks read only around those spans and the earlier
+    findings stand everywhere else (see the module notes). ``basis``: what this check saw, kept in check.json for the
+    next partial check to compare with."""
     intended = [plain for plain in (_plain(text) for text in intended) if len(plain) >= 2]
     out.mkdir(parents=True, exist_ok=True)
     result: dict[str, Any] = {"film": str(film), "duration": round(duration, 3), "skipped": [list(span) for span in skip]}
+    previous = (partial or {}).get("previous") or {}
+    changed = joined((partial or {}).get("spans", []))
+    answered, windows = regions(changed, duration) if partial is not None else (None, None)
+
+    def merged(old: Any, new: Sequence[Any], region: Sequence[Sequence[float]] | None = None) -> list[Any]:
+        if partial is None:
+            return list(new)
+        return merge_findings(old or [], new, answered if region is None else region, duration)
+
     made: dict[str, list[str]] = {}
     if "flashes" in checks:
         # The film's own picture cuts; ``cuts`` stays each source's shot cuts for the continuity check.
-        film_cuts = scene_cuts(ffmpeg, film)
-        found = flashes(film_cuts, skip)
-        result["flashes"] = found
-        result["steps"] = steps(film_cuts, skip)
-        made["flashes"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s flash ({round((b - a) * FPS)} fr)")
-                                                      for a, b in found], out, "flashes")
-        made["steps"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s {n} steps (timelapse?)")
-                                                    for a, b, n in result["steps"]], out, "steps")
-    intervals: list[list[Any]] = []
+        film_cuts = scene_cuts(ffmpeg, film, windows=windows)
+        result["flashes"] = merged(previous.get("flashes"), flashes(film_cuts, skip))
+        result["steps"] = merged(previous.get("steps"), steps(film_cuts, skip))
+    # [a, b, most boxes, boxes]: boxes only for what this check saw (check.json keeps [a, b, most boxes]).
+    text_items: list[list[Any]] = []
+    fresh: list[list[Any]] = []
     if "text" in checks and readers is not None:
-        frames, intervals = every_frame_text(ffmpeg, film, readers.detector, skip, cancelled)
-        result["text"] = {"frames": frames, "frames_with_text": sum(round((b - a) * FPS) + 1 for a, b, *_ in intervals),
-                          "intervals": [[a, b, n] for a, b, n, _boxes in intervals]}
-        made["text"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s ({round((b - a) * FPS) + 1} fr)",
-                                                               [[x, y, x + w, y + h] for x, y, w, h in boxes])
-                                                   for a, b, _n, boxes in intervals], out, "text")
+        frames, fresh = every_frame_text(ffmpeg, film, readers.detector, skip, cancelled, windows=windows)
+        earlier = [[a, b, n, []] for a, b, n, *_ in (previous.get("text") or {}).get("intervals", [])]
+        text_items = merged(earlier, fresh)
+        result["text"] = {"frames": frames, "frames_with_text": sum(round((b - a) * FPS) + 1 for a, b, *_ in text_items),
+                          "intervals": [[a, b, n] for a, b, n, _boxes in text_items]}
     if "read" in checks and readers is not None:
         times = {round(k * every + every / 2, 3) for k in range(int(duration / every))}
-        times |= {round((a + b) / 2, 3) for a, b, *_ in intervals}
-        times = sorted(t for t in times if t < duration - 0.05 and not _skipped(t, skip))
-        reads = read_text(ffmpeg, film, times, readers, duration, cancelled, intended)
-        result["reads"] = reads
+        times |= {round((a + b) / 2, 3) for a, b, *_ in fresh}
+        times = sorted(t for t in times if t < duration - 0.05 and not _skipped(t, skip)
+                       and (answered is None or _within(t, answered)))
+        result["reads"] = merged(previous.get("reads"), read_text(ffmpeg, film, times, readers, duration, cancelled, intended))
         result["read_frames"] = len(times)
-        flagged = [item for item in reads if any(r["kind"] in ("overlay", "unsure") for r in item["reads"])]
-        made["reads"] = sheets.build(ffmpeg, film, [sheets.Item(item["time"], f"{item['time']:.2f}s " + " / ".join(
-            f"{r['kind']}: {r['text']}" for r in item["reads"] if r["kind"] != "intended"),
-            [r["box"] for r in item["reads"] if r["kind"] in ("overlay", "unsure")]) for item in flagged], out, "reads")
     if "bars" in checks:
-        bars = black_bars(ffmpeg, film, skip, cancelled)
-        result["bars"] = bars
-        made["bars"] = sheets.build(ffmpeg, film, [sheets.Item((item["start"] + item["end"]) / 2,
-                                                               f"{item['start']:.2f}-{item['end']:.2f}s {item['edges']}", bar_marks(item["edges"]))
-                                                   for item in bars], out, "bars")
+        result["bars"] = merged(previous.get("bars"), black_bars(ffmpeg, film, skip, cancelled, windows=windows))
     if "blur" in checks:
         spans = [(float(piece["at"]), float(piece["at"]) + float(piece["end"]) - float(piece["start"]))
                  for piece in continuity.footage(plan or {}) if not piece.get("kind")]
-        found = blur(ffmpeg, film, spans, skip, cancelled)
-        result["blur"] = found
+        if partial is None:
+            result["blur"] = blur(ffmpeg, film, spans, skip, cancelled)
+        else:
+            # Only the changed slices are judged, against the film's sharpness from the earlier check.
+            before = previous.get("blur") or {}
+            spans = [span for span in spans if any(min(span[1], hi) - max(span[0], lo) > 1e-3 for lo, hi in changed)]
+            found = blur(ffmpeg, film, spans, skip, cancelled, windows=windows, film_norm=before.get("norm"))
+            result["blur"] = {"norm": found["norm"], "frames": found["frames"],
+                              "slices": merged(before.get("slices"), found["slices"], changed),
+                              "intervals": merged(before.get("intervals"), found["intervals"], changed)}
+    if "continuity" in checks and plan is not None:
+        result["continuity"] = continuity.analyse(plan, cuts or {})
+    if "flashes" in result:
+        made["flashes"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s flash ({round((b - a) * FPS)} fr)")
+                                                      for a, b in result["flashes"]], out, "flashes")
+        made["steps"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s {n} steps (timelapse?)")
+                                                    for a, b, n in result["steps"]], out, "steps")
+    if "text" in result:
+        made["text"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s ({round((b - a) * FPS) + 1} fr)",
+                                                               [[x, y, x + w, y + h] for x, y, w, h in boxes])
+                                                   for a, b, _n, boxes in text_items], out, "text")
+    if "reads" in result:
+        flagged = [item for item in result["reads"] if any(r["kind"] in ("overlay", "unsure") for r in item["reads"])]
+        made["reads"] = sheets.build(ffmpeg, film, [sheets.Item(item["time"], f"{item['time']:.2f}s " + " / ".join(
+            f"{r['kind']}: {r['text']}" for r in item["reads"] if r["kind"] != "intended"),
+            [r["box"] for r in item["reads"] if r["kind"] in ("overlay", "unsure")]) for item in flagged], out, "reads")
+    if "bars" in result:
+        made["bars"] = sheets.build(ffmpeg, film, [sheets.Item((item["start"] + item["end"]) / 2,
+                                                               f"{item['start']:.2f}-{item['end']:.2f}s {item['edges']}", bar_marks(item["edges"]))
+                                                   for item in result["bars"]], out, "bars")
+    if "blur" in result:
+        found = result["blur"]
         made["blur"] = sheets.build(ffmpeg, film, [
             *(sheets.Item((item["start"] + item["end"]) / 2, f"{item['start']:.2f}-{item['end']:.2f}s {item['kind']} "
                           f"blocks {item['blocks']:.2f} detail {item['detail']:.1f}") for item in found["intervals"]),
             *(sheets.Item((item["start"] + item["end"]) / 2, f"{item['start']:.2f}-{item['end']:.2f}s soft slice "
                           f"{item['sharpness']:.3f} < film {item['film_sharpness']:.3f}") for item in found["slices"])],
             out, "blur")
-    if "continuity" in checks and plan is not None:
-        report = continuity.analyse(plan, cuts or {})
-        result["continuity"] = report
+    if "continuity" in result:
         made["continuity"] = sheets.build(ffmpeg, film, [sheets.Item(t + 0.2, f"{t:.2f}s {label}")
-                                                         for t, label in continuity.problem_times(report)], out, "continuity")
+                                                         for t, label in continuity.problem_times(result["continuity"])],
+                                          out, "continuity")
     overlay = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "overlay"]
     unsure = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "unsure"]
     result["summary"] = {"flashes": len(result.get("flashes", [])), "steps": len(result.get("steps", [])),
-                         "text_intervals": len(intervals),
+                         "text_intervals": len(text_items),
                          "overlay_text": len(overlay), "unsure_text": len(unsure),
                          "physical_text": sum(1 for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "physical"),
                          "bars": len(result.get("bars", [])),
@@ -517,5 +666,11 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
                             or summary["soft"] or summary["soft_slices"] or summary["splits"] or summary["jump_cuts"]
                             or summary["short"] or summary["repeats"])
     result["sheets"] = made
+    result["checked_at"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
+    if partial is not None:
+        result["partial"] = {**(partial.get("report") or {}), "spans": answered,
+                             "seconds": round(sum(b - a for a, b in answered), 3)}
+    if basis is not None:
+        result["basis"] = basis
     (out / "check.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")
     return result

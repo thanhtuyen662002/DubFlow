@@ -102,3 +102,6 @@ ADR-0072 (#1215) changes how `verify_clean_plan` fixes a plan:
 - it replaces only the slices that read text, never with footage another slice shows;
 - it reads each slice densely;
 - the clean windows keep away from tags that come and go.
+
+ADR-0072 (#1216) also lets `check_film` re-check only the slices changed since the last saved check
+(`only_changed`, `slices`), merging its findings into that check's report.

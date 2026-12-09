@@ -477,12 +477,24 @@ TOOLS = [
           "film was rendered from: A/B/A splits of one source shot, jump cuts inside a shot, slices too short to read, shots "
           "shown again). The map, data slides, number cards, "
           "labels and the end card are the film's own and not flagged. Writes check.json and contact sheets under qa. Takes "
-          "several minutes.",
+          "several minutes; a 16-minute film on a busy PC can take hours. After a few slices change (replace_timeline_clip, "
+          "edit_scene_cuts, verify_clean_plan's fixes), re-render and pass only_changed: true to re-read only the film "
+          "around the slices whose plan entry changed since the project's last saved check (1 s either side) and keep that "
+          "check's findings elsewhere; the report is merged, so the next only_changed compares with it. mode says what ran: "
+          "partial (partial.checked lists the spans read) or full, with full_because when only_changed could not be "
+          "honoured (no saved check yet, the render options, on-screen words, script or film length changed, a chosen "
+          "check missing from the last report, or most of the film changed). Continuity always covers the whole plan.",
           {"project": _PROJECT, "render": {"type": "string", "description": "A name from list_renders; default documentary.mp4"},
            "checks": {"type": "array", "items": {"type": "string",
                                                  "enum": ["flashes", "text", "read", "bars", "blur", "continuity"]},
                       "description": "Default all six"},
-           "every": {"type": "number", "minimum": 0.25, "maximum": 5, "description": "Seconds between 1080p reads (default 1)"}},
+           "every": {"type": "number", "minimum": 0.25, "maximum": 5, "description": "Seconds between 1080p reads (default 1)"},
+           "only_changed": {"type": "boolean", "description": "Re-check only around the slices changed since the project's "
+                                                               "last saved check (default false: the whole film)"},
+           "slices": {"type": "array", "maxItems": 400, "description": "Also re-check these slices ({scene_id, index} as "
+                      "inspect_timeline_state lists them), with the changed ones; implies only_changed",
+                      "items": {"type": "object", "additionalProperties": False, "required": ["scene_id", "index"],
+                                "properties": {"scene_id": {"type": "string"}, "index": {"type": "integer", "minimum": 0}}}}},
           # Not read-only: it writes check.json and contact sheets under qa.
           ["project"]),
     _tool("export_upload_package", "Build the YouTube upload folder (youtube_upload next to the run): 00_video.mp4, titles (A/B), "
@@ -948,6 +960,7 @@ class Server:
                                             fix=bool(args.get("fix", True)), rounds=int(args.get("rounds", 3))))
         if name == "check_film":
             return _text(clean_tools.check_film(run, render=args.get("render"), checks=args.get("checks"), every=args.get("every"),
+                                                only_changed=args.get("only_changed") is True, slices=args.get("slices"),
                                                 ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, readers=self._readers()))
         if name == "export_upload_package":
             return _text(clean_tools.upload_package(run, args))
