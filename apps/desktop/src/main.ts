@@ -2239,7 +2239,11 @@ const docu = mountDocu(invoke, claudeKey, { jobs: () => queue.getSnapshot().jobs
   },
 });
 // Cài đặt › Agent AI (MCP): connecting Claude to all of DubFlow, and what it is doing (Issue #1004).
-mountAgentSettings(invoke);
+// "Mở <trang>" on the agent's status card leaves Cài đặt for the page the agent works on.
+mountAgentSettings(invoke, (nav) => {
+  closeSettings();
+  $(`#${nav}`).click();
+});
 // Every page's side panels: drag to resize, fold into a strip, sizes remembered.
 mountLayoutPanels();
 // Every list column gets the same count and search box as Hàng đợi.
@@ -2268,20 +2272,39 @@ const editLibrary = mountEditLibrary(invoke, {
   showError,
 });
 type View = "media" | "queue" | "discover" | "product" | "compilation" | "docu" | "edit";
+// Every page is named in the title bar with one line about it; no page repeats its name in its body.
 const VIEW_HEADINGS: Record<View, [string, string]> = {
   media: ["Hàng đợi", "Video tải về và từ máy"],
   queue: ["Lồng tiếng", ""],
-  discover: ["Khám phá", "Bilibili, YouTube, SkyPixel, Douyin, Kuaishou, Xinpianchang"],
-  product: ["Video bán hàng", "Từ mô tả, ảnh hoặc clip"],
+  discover: ["Khám phá", "Tìm video và footage sạch trên Bilibili, YouTube, SkyPixel, Douyin, Kuaishou, Xinpianchang"],
+  product: ["Video bán hàng", "AI bạn chọn (Claude, Gemini, ChatGPT…) viết kịch bản, giọng Việt, video dọc"],
   compilation: ["Ghép video", "Từ video đã lồng tiếng"],
-  docu: ["Phim tài liệu", "Kịch bản phim tài liệu tiếng Anh"],
-  edit: ["Chỉnh sửa", "Chọn một video, hoặc kéo thả video vào cửa sổ"],
+  docu: ["Phim tài liệu", "Kịch bản phim tài liệu tiếng Anh hoặc tiếng Đức"],
+  edit: ["Chỉnh sửa", "Mở video đã làm xong hoặc trên máy (kéo thả vào cửa sổ) để cắt ghép, thêm chữ, âm thanh"],
 };
+/** Cài đặt is shown as a page over the others, so it takes the title bar while open. */
+const SETTINGS_HEADING: [string, string] = ["Cài đặt", "Áp dụng cho mọi video mới của hồ sơ đang dùng; từng video vẫn chỉnh riêng được"];
 /** The page shown (the queue screen also hosts the editor). */
 let currentView: View = "media";
+/** The rail item lit for the page shown (the page an edited video came from). */
+let currentHighlight: View = "media";
+/** Name the page shown in the title bar: Cài đặt while it is open, else the page and its line (the video while editing). */
+function showHeading(): void {
+  const settings = document.body.classList.contains("settings-open");
+  const [title, meta] = settings ? SETTINGS_HEADING : VIEW_HEADINGS[currentHighlight];
+  const queue = !settings && currentHighlight === "queue";
+  $("#page-title").textContent = title;
+  $("#queue-summary").hidden = !queue;
+  $("#page-meta").hidden = queue;
+  // While editing, the header names the video. A line cut short by a narrow window reads in full on hover.
+  const line = !settings && currentView === "queue" && currentHighlight === "edit" && editor.target ? editor.target.displayName : meta;
+  $("#page-meta").textContent = line;
+  $("#page-meta").title = line;
+}
 /** Show a page; `highlight` is the rail item lit (the page an edited video came from). */
 function showView(view: View, highlight: View = view): void {
   currentView = view;
+  currentHighlight = highlight;
   // Chỉnh sửa has its own "Mở video trên máy"; the queue's link bar and "Thêm từ máy" would only confuse it.
   document.body.dataset.page = highlight;
   $("#edit-view").hidden = view !== "edit";
@@ -2292,12 +2315,7 @@ function showView(view: View, highlight: View = view): void {
   $("#discover-view").hidden = view !== "discover";
   $("#product-view").hidden = view !== "product";
   $("#queue-content").hidden = view !== "queue";
-  const [title, meta] = VIEW_HEADINGS[highlight];
-  $("#page-title").textContent = title;
-  $("#queue-summary").hidden = highlight !== "queue";
-  $("#page-meta").hidden = highlight === "queue";
-  // While editing, the header names the video.
-  $("#page-meta").textContent = view === "queue" && highlight === "edit" && editor.target ? editor.target.displayName : meta;
+  showHeading();
   if (view !== "queue") setListOpen(false);
   for (const [id, active] of [["#nav-media", highlight === "media"], ["#nav-queue", highlight === "queue"], ["#nav-discover", highlight === "discover"], ["#nav-product", highlight === "product"], ["#nav-compilation", highlight === "compilation"], ["#nav-docu", highlight === "docu"], ["#nav-edit", highlight === "edit"]] as const) {
     $(id).classList.toggle("active", active);
@@ -3206,6 +3224,7 @@ function openSettings(tab?: string): void {
   settingsDialog.hidden = false;
   // Cài đặt is a page of its own: the rail lights it instead of the page underneath.
   document.body.classList.add("settings-open");
+  showHeading();
   $("#nav-settings").classList.add("active");
   const target = tab ?? (updateVersion !== null ? "update" : rememberedSettingsTab());
   showSettingsTab(target);
@@ -3223,6 +3242,7 @@ function closeSettings(): void {
   if (settingsDialog.hidden) return;
   settingsDialog.hidden = true;
   document.body.classList.remove("settings-open");
+  showHeading();
   $("#nav-settings").classList.remove("active");
   if (settingsReturnFocus?.isConnected) settingsReturnFocus.focus();
 }

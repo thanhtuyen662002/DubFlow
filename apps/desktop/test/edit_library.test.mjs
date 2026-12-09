@@ -82,4 +82,31 @@ assert.deepEqual(twins.map((entry) => entry.title), ["Nồi · video 1 · 02/11 
   assert.match(names, /closest<HTMLElement>\("li, \.el-card"\)/, "Đổi tên is a direct child of the card, like the delete button");
 }
 
+// Every page is named in the title bar with one line about it, and none repeats its name in its body: Khám phá,
+// Bán hàng, Chỉnh sửa and Cài đặt like Hàng đợi, Lồng tiếng, Ghép video and Phim tài liệu.
+{
+  const { readFileSync } = await import("node:fs");
+  const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
+  const html = read("../index.html");
+  const main = read("../src/main.ts");
+  const view = read("../src/features/edit/library_view.ts");
+  const css = read("../src/styles.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  assert.equal([...html.matchAll(/<h1\b/g)].length, 1, "the title bar's h1 is the only one");
+  assert.match(html, /<h1 id="page-title">/);
+  assert.doesNotMatch(html + view, /class="eyebrow"|<h1\b(?! id="page-title")/, "no page head in a page's body");
+  assert.doesNotMatch(css, /\.header-title\s*\{\s*visibility:\s*hidden/, "no page hides the title bar's name");
+  const block = main.slice(main.indexOf("const VIEW_HEADINGS"), main.indexOf("};", main.indexOf("const VIEW_HEADINGS")));
+  const headings = Object.fromEntries([...block.matchAll(/^\s+(\w+): \["([^"]+)", "([^"]*)"\],$/gm)].map(([, view, title, meta]) => [view, { title, meta }]));
+  assert.deepEqual(Object.keys(headings).sort(), ["compilation", "discover", "docu", "edit", "media", "product", "queue"]);
+  for (const [name, { meta }] of Object.entries(headings)) if (name !== "queue") assert.ok(meta.length > 0, `${name} says what it is for`);
+  assert.equal(headings.discover.title, "Khám phá");
+  assert.match(headings.discover.meta, /footage sạch/);
+  assert.match(main, /const SETTINGS_HEADING: \[string, string\] = \["Cài đặt", "Áp dụng cho mọi video mới/);
+  for (const name of ["openSettings", "closeSettings"]) {
+    const body = main.slice(main.indexOf(`function ${name}(`), main.indexOf("\n}\n", main.indexOf(`function ${name}(`)));
+    assert.match(body, /showHeading\(\);/, `${name} names the page in the title bar`);
+  }
+  assert.match(html, /id="settings-dialog"[^>]*aria-label="Cài đặt"/, "Cài đặt keeps its accessible name without a heading");
+}
+
 console.log("edit library: ok");

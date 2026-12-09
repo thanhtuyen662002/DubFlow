@@ -256,7 +256,9 @@ assert.equal(escapeHtml(`<a href="x">'&`), "&lt;a href=&quot;x&quot;&gt;&#39;&am
     assert.match(select, /<option value="1\.3">Rất nhanh<\/option>/);
   }
   assert.doesNotMatch(html, /AI \(Claude hoặc Gemini\)/);
-  assert.match(html, /AI bạn chọn \(Claude, Gemini, ChatGPT…\) viết kịch bản/);
+  // The page's line about itself is in the title bar (every page is named there, none in its body).
+  assert.doesNotMatch(main, /AI \(Claude hoặc Gemini\)/);
+  assert.match(main, /product: \["Video bán hàng", "AI bạn chọn \(Claude, Gemini, ChatGPT…\) viết kịch bản/);
 }
 
 console.log("product tests passed");
