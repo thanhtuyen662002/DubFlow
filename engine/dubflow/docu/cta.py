@@ -1,0 +1,1601 @@
+"""Call-to-action inserts (Issue #1223, ADR-0073): "like and subscribe" mid-film, "comment and subscribe" at the end.
+
+A finished film is frame-checked before anyone adds a CTA, so a CTA never changes the picture that was checked: it is an
+**insert**. The mid CTA is a short bumper (the spoken line and a beat either side, 3.8 s or more) at a scene boundary;
+the end CTA is one after the last scene, before the end card. Every slice keeps its own encode; the film after an
+insert simply starts that much later, and everything timed against the film (captions, the music and its ducking,
+chapters, the edit draft, check_film) is shifted here with ``shift`` / ``film_timeline`` / ``film_plan``.
+
+* Options (``.dubflow-work/cta.json``, MCP ``set_cta``): ``{enabled, mid: {after_scene: "sc_NNN" | "auto", text},
+  end: {text, label}}``. ``auto`` is the chapter boundary nearest the middle (45-55 % of the runtime), else the scene
+  boundary nearest the middle, never inside the hook (the first ``HOOK_SECONDS`` and the hook chapter).
+* Voice: each line in the narration's own voice and settings (the timeline's producer, voice and speed), cached by
+  what it says (``.dubflow-work/cta/voice``), so a render never pays twice. A cloud voice reads through the open app,
+  which holds the keys (``python -m engine.dubflow.docu cta-voice``); its loudness is brought to the narration's.
+* Picture: never a freeze or black. In order: the previous slice's shot continued past its end (same crop, the push
+  going on from where it was), the next scene's first shot started earlier (held still into it), a clean window of a
+  source of that chapter, of the film; never footage another slice shows (``REUSE_MARGIN`` s either side).
+* Graphic (ASS, like the HUD): a small lower-left card. Mid: a cursor clicks SUBSCRIBE, which turns to a grey
+  SUBSCRIBED, a thumbs-up pops and a bell swings. End: a comment bubble with "Tell us in the comments" over the same
+  button. Drawn only when the render's graphics are on; a clean render keeps the insert, its picture and its voice.
+"""
+from __future__ import annotations
+
+from array import array
+from dataclasses import asdict, dataclass, field
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+import sys
+from typing import Any, Callable, Iterable, Sequence
+import wave
+
+from .project import DocuError, captions_name, work_dir, write_json
+
+FPS = 30
+RATE = 48_000
+SAMPLES_PER_FRAME = RATE // FPS
+OPTIONS = "cta.json"
+FOLDER = "cta"
+VOICE = "voice"
+# What the render placed, next to its slices (and copied into a kept render's json by save_render).
+RECORD = "cta.json"
+KINDS = ("mid", "end")
+VOICE_RECIPE = "cta-voice-v2"  # v2: a soft limiter brings a peaky line to the loudness
+# The insert's own encode (its footage, motion and card), next to the slices' recipe in its receipt.
+PICTURE_RECIPE = "cta-picture-v1"
+MAX_TEXT = 200
+MAX_LABEL = 48
+# The mid CTA is never inside the hook: not before this, and not before the hook chapter ends.
+HOOK_SECONDS = 60.0
+# The hook's chapter ends where its last line's pause does, a few milliseconds after the picture cuts to the next
+# scene: a boundary this close to the hook's end is after the hook.
+HOOK_SLACK = 0.5
+AUTO_WINDOW = (0.45, 0.55)
+# A boundary is a cut between two slices within this of the scene's end.
+SNAP = 1.0
+# The insert: a beat before the voice, the voice, a beat after; at least long enough for the graphic.
+LEAD = 0.30
+TAIL = {"mid": 0.70, "end": 1.0}
+MIN_SECONDS = {"mid": 3.8, "end": 4.6}
+LONG_VOICE = 5.0
+MAX_VOICE = 9.0
+# The insert's picture: a gentle push (zoom from -> to), never more than PUSH_MOST past where it starts.
+PUSH = 0.03
+PUSH_LEAST, PUSH_MOST = 0.02, 0.045
+REPEAT_PULL = (1.10, 1.04)
+REUSE_MARGIN = 1.0
+SHOT_MARGIN = 0.12
+# Voice: silence under this (-50 dBFS) at either end is trimmed, keeping TRIM_KEEP of it.
+SILENCE = 0.0032
+TRIM_KEEP = 0.04
+TRUE_PEAK = -1.5
+# A line whose peaks stop the gain short of the narration's loudness goes through a soft limiter, taking at most
+# LIMIT_MOST dB off its peaks (beyond it the line stays that much quieter); its sample ceiling leaves room for the
+# true peak between samples.
+LIMIT_MOST = 6.0
+LIMIT_CEILING = TRUE_PEAK - 0.5
+DEFAULT_LUFS = -16.0
+
+LABELS = {"en": {"subscribe": "SUBSCRIBE", "subscribed": "SUBSCRIBED", "comment": "Tell us in the comments"},
+          "de": {"subscribe": "ABONNIEREN", "subscribed": "ABONNIERT", "comment": "Schreib's in die Kommentare"}}
+KIND_VI = {"mid": "CTA giữa phim", "end": "CTA cuối phim"}
+_SCENE = re.compile(r"sc_[0-9]{1,5}")
+
+
+def read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def _clean_text(value: Any, name: str, limit: int) -> str:
+    if not isinstance(value, str) or not " ".join(value.split()):
+        raise DocuError(f"{name}: câu chữ không được để trống")
+    text = " ".join(value.split())
+    if len(text) > limit:
+        raise DocuError(f"{name}: tối đa {limit} ký tự (một câu ngắn, 3-5 giây đọc)")
+    if any(ord(ch) < 32 for ch in text):
+        raise DocuError(f"{name}: không được có ký tự điều khiển")
+    return text
+
+
+# ---------------------------------------------------------------------------------------------------------- options
+def load_options(run_dir: Path) -> dict[str, Any]:
+    """The project's CTAs: ``{enabled, mid: {after_scene, text} | None, end: {text, label} | None}``."""
+    value = read_json(work_dir(run_dir) / OPTIONS)
+    options: dict[str, Any] = {"enabled": False, "mid": None, "end": None}
+    if not isinstance(value, dict):
+        return options
+    options["enabled"] = value.get("enabled") is True
+    mid, end = value.get("mid"), value.get("end")
+    if isinstance(mid, dict) and isinstance(mid.get("text"), str) and mid["text"].strip():
+        after = mid.get("after_scene")
+        options["mid"] = {"after_scene": after if isinstance(after, str) and (after == "auto" or _SCENE.fullmatch(after)) else "auto",
+                          "text": " ".join(mid["text"].split())[:MAX_TEXT]}
+    if isinstance(end, dict) and isinstance(end.get("text"), str) and end["text"].strip():
+        options["end"] = {"text": " ".join(end["text"].split())[:MAX_TEXT]}
+        if isinstance(end.get("label"), str) and end["label"].strip():
+            options["end"]["label"] = " ".join(end["label"].split())[:MAX_LABEL]
+    return options
+
+
+UNSET: Any = object()
+
+
+def save_options(run_dir: Path, *, enabled: Any = UNSET, mid: Any = UNSET, end: Any = UNSET,
+                 scenes: Sequence[str] | None = None) -> dict[str, Any]:
+    """Change the project's CTAs. ``mid`` / ``end``: an object (merged over what is set: ``after_scene``, ``text``,
+    ``label``) or None to take that CTA away. ``scenes``: the narrated scenes, to refuse an unknown ``after_scene``."""
+    options = load_options(run_dir)
+    if enabled is not UNSET:
+        if not isinstance(enabled, bool):
+            raise DocuError("enabled phải là true hoặc false")
+        options["enabled"] = enabled
+    if mid is not UNSET:
+        if mid is None:
+            options["mid"] = None
+        elif not isinstance(mid, dict) or set(mid) - {"after_scene", "text"}:
+            raise DocuError("mid là {after_scene: \"auto\" hoặc \"sc_NNN\", text} hoặc null để bỏ")
+        else:
+            merged = {**(options["mid"] or {"after_scene": "auto"}), **mid}
+            after = merged.get("after_scene")
+            if after is None:
+                after = "auto"
+            if not isinstance(after, str) or not (after == "auto" or _SCENE.fullmatch(after)):
+                raise DocuError("mid.after_scene phải là \"auto\" hoặc mã cảnh như sc_012")
+            if after != "auto" and scenes is not None and after not in scenes:
+                raise DocuError(f"mid.after_scene: không có cảnh {after} trong lời đọc")
+            if after != "auto" and scenes and after == scenes[-1]:
+                raise DocuError("mid.after_scene: cảnh cuối dành cho CTA cuối phim (end); chọn một cảnh trước đó")
+            options["mid"] = {"after_scene": after, "text": _clean_text(merged.get("text"), "mid.text", MAX_TEXT)}
+    if end is not UNSET:
+        if end is None:
+            options["end"] = None
+        elif not isinstance(end, dict) or set(end) - {"text", "label"}:
+            raise DocuError("end là {text, label?} hoặc null để bỏ")
+        else:
+            merged = {**(options["end"] or {}), **end}
+            chosen: dict[str, Any] = {"text": _clean_text(merged.get("text"), "end.text", MAX_TEXT)}
+            if merged.get("label") not in (None, ""):
+                chosen["label"] = _clean_text(merged.get("label"), "end.label", MAX_LABEL)
+            options["end"] = chosen
+    if options["enabled"] and not (options["mid"] or options["end"]):
+        raise DocuError("Bật CTA cần ít nhất mid hoặc end có câu đọc (text)")
+    write_json(work_dir(run_dir) / OPTIONS, {"schema_version": 1, **options})
+    return options
+
+
+def wanted(options: dict[str, Any]) -> list[tuple[str, str]]:
+    """(kind, text) of each CTA the film gets."""
+    if not options.get("enabled"):
+        return []
+    return [(kind, options[kind]["text"]) for kind in KINDS if isinstance(options.get(kind), dict) and options[kind].get("text")]
+
+
+# ------------------------------------------------------------------------------------------------------------ voice
+def said(text: str, language: str) -> str:
+    """What the voice reads: a German line gets its numbers in words, as the narration does (#1183)."""
+    if language == "de":
+        from . import german
+        return german.spoken(text)
+    return text
+
+
+def voice_identity(timeline: dict[str, Any]) -> dict[str, Any]:
+    """The narration's voice: who made it (``producer``), the voice and its speed."""
+    return {"producer": str(timeline.get("producer") or ""), "voice_id": str(timeline.get("voice_id") or ""),
+            "speed": timeline.get("speed") if isinstance(timeline.get("speed"), (int, float)) else 1.0}
+
+
+def is_cloud(timeline: dict[str, Any]) -> bool:
+    return str(timeline.get("producer") or "").startswith("vibi:")
+
+
+def voice_key(identity: dict[str, Any], spoken: str) -> str:
+    raw = json.dumps([VOICE_RECIPE, identity.get("producer"), identity.get("voice_id"), identity.get("speed"), spoken],
+                     ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:40]
+
+
+def voice_dir(run_dir: Path) -> Path:
+    return work_dir(run_dir) / FOLDER / VOICE
+
+
+def voice_file(run_dir: Path, timeline: dict[str, Any], text: str, language: str) -> Path:
+    return voice_dir(run_dir) / f"{voice_key(voice_identity(timeline), said(text, language))}.wav"
+
+
+def voice_info(path: Path) -> dict[str, Any] | None:
+    """A cached line's facts (its seconds, loudness, gain), or None when it is not made."""
+    info = read_json(path.with_suffix(".json"))
+    if not path.is_file() or not isinstance(info, dict) or not isinstance(info.get("seconds"), (int, float)):
+        return None
+    return info
+
+
+def missing(run_dir: Path, timeline: dict[str, Any], options: dict[str, Any], language: str) -> list[tuple[str, str]]:
+    """The CTA lines whose voice is not made yet."""
+    return [(kind, text) for kind, text in wanted(options) if voice_info(voice_file(run_dir, timeline, text, language)) is None]
+
+
+def trim_silence(samples: Sequence[float], rate: int = RATE, threshold: float = SILENCE, keep: float = TRIM_KEEP) -> list[float]:
+    """The voice without the silence a service puts before and after it (``keep`` s of it stays)."""
+    loud = [index for index, value in enumerate(samples) if abs(value) > threshold]
+    if not loud:
+        return list(samples)
+    pad = round(keep * rate)
+    return list(samples[max(0, loud[0] - pad): min(len(samples), loud[-1] + 1 + pad)])
+
+
+def match_gain(measured: dict[str, float] | None, target: float) -> tuple[float, float]:
+    """(the gain in dB that brings a line to the narration's loudness, the dB the limiter must take off its peaks for
+    the true peak to stay at ``TRUE_PEAK``: 0 when none). The limiter takes at most ``LIMIT_MOST``; the gain is less
+    by what it cannot take."""
+    if not measured or not isinstance(measured.get("integrated_lufs"), (int, float)) or not math.isfinite(measured["integrated_lufs"]):
+        return 0.0, 0.0
+    gain = target - float(measured["integrated_lufs"])
+    peak = measured.get("true_peak_dbtp")
+    if not isinstance(peak, (int, float)) or not math.isfinite(peak):
+        return round(gain, 2), 0.0
+    over = float(peak) + gain - TRUE_PEAK
+    if over > LIMIT_MOST:
+        gain -= over - LIMIT_MOST
+        over = LIMIT_MOST
+    return round(gain, 2), round(max(0.0, over), 2)
+
+
+def limit_argv(ffmpeg: Path, source: Path, gain: float) -> list[str]:
+    """The line with ``gain`` and a soft look-ahead limiter at ``LIMIT_CEILING`` (no delay, no auto level), as 48 kHz
+    mono 16-bit PCM on stdout."""
+    ceiling = 10 ** (LIMIT_CEILING / 20)
+    return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-i", str(source), "-af",
+            f"volume={gain:.2f}dB,alimiter=limit={ceiling:.4f}:attack=5:release=60:level=disabled:latency=1",
+            "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"]
+
+
+def _limited(ffmpeg: Path, source: Path, gain: float) -> list[float]:
+    import subprocess
+    try:
+        result = subprocess.run(limit_argv(ffmpeg, source, gain), capture_output=True, timeout=120,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DocuError("Không đưa được câu CTA về độ to của lời dẫn") from error
+    if result.returncode != 0 or len(result.stdout) < 4:
+        raise DocuError("Không đưa được câu CTA về độ to của lời dẫn")
+    pcm = array("h")
+    pcm.frombytes(result.stdout[: len(result.stdout) // 2 * 2])
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    return [value / 32768.0 for value in pcm]
+
+
+def _write_wav(path: Path, samples: Iterable[float], rate: int = RATE) -> None:
+    values = array("h", (max(-32768, min(32767, round(value * 32767))) for value in samples))
+    if sys.byteorder != "little":
+        values.byteswap()
+    partial = path.with_name(path.name + ".partial")
+    with wave.open(str(partial), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(values.tobytes())
+    partial.replace(path)
+
+
+def read_wav(path: Path) -> tuple[array, int]:
+    """16-bit mono PCM samples and their rate."""
+    with wave.open(str(path), "rb") as handle:
+        if handle.getsampwidth() != 2 or handle.getnchannels() != 1:
+            raise DocuError(f"{path.name} phải là WAV mono 16-bit")
+        rate = handle.getframerate()
+        samples = array("h")
+        samples.frombytes(handle.readframes(handle.getnframes()))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples, rate
+
+
+def narration_level(run_dir: Path, measure: Callable[[Path], dict[str, float] | None] | None) -> float:
+    """The narration's integrated loudness (measured once per narration.wav), the CTA lines' target."""
+    narration = run_dir / "narration.wav"
+    try:
+        stat = narration.stat()
+    except OSError:
+        return DEFAULT_LUFS
+    key = [stat.st_size, stat.st_mtime_ns]
+    cache = work_dir(run_dir) / FOLDER / "narration_level.json"
+    saved = read_json(cache)
+    if isinstance(saved, dict) and saved.get("key") == key and isinstance(saved.get("lufs"), (int, float)):
+        return float(saved["lufs"])
+    found = (measure(narration) or {}).get("integrated_lufs") if measure is not None else None
+    if not isinstance(found, (int, float)) or not math.isfinite(found):
+        return DEFAULT_LUFS
+    write_json(cache, {"schema_version": 1, "key": key, "lufs": round(float(found), 2)})
+    return round(float(found), 2)
+
+
+def speak(run_dir: Path, timeline: dict[str, Any], options: dict[str, Any], language: str, *,
+          speaker: Callable[[], Any], ffmpeg: Path, measure: Callable[[Path], dict[str, float] | None],
+          cancelled: Callable[[], bool] = lambda: False, report: Callable[[str], None] = lambda _message: None) -> list[dict[str, Any]]:
+    """Make each CTA line not made yet with ``speaker()`` (a narration ``Speaker``: ``speak(text)`` gives float samples
+    at its ``sample_rate``), trimmed and at the narration's loudness, into the voice cache. Returns each line's facts."""
+    from . import audiolib
+    from .narration import fade_tail
+
+    folder = voice_dir(run_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    target = narration_level(run_dir, measure)
+    identity = voice_identity(timeline)
+    made: list[dict[str, Any]] = []
+    voice = None
+    try:
+        for kind, text in wanted(options):
+            path = voice_file(run_dir, timeline, text, language)
+            info = voice_info(path)
+            if info is not None:
+                made.append({"kind": kind, "text": text, "cached": True, **{key: info.get(key) for key in ("seconds", "lufs", "gain_db")}})
+                continue
+            if cancelled():
+                raise DocuError("Đã hủy tạo giọng CTA")
+            report(f"Đang đọc câu {KIND_VI[kind]}…")
+            if voice is None:
+                voice = speaker()
+            spoken = said(text, language)
+            samples = voice.speak(spoken)
+            if not samples:
+                raise DocuError(f"Không đọc được câu CTA: {text[:60]}")
+            rate = int(voice.sample_rate)
+            raw = folder / f"{path.stem}.raw.wav"
+            _write_wav(raw, samples, rate)
+            if rate != RATE:
+                resampled = audiolib.decode_mono(ffmpeg, raw, rate=RATE)
+                if not resampled:
+                    raise DocuError("Không chuyển được giọng CTA sang 48 kHz")
+                samples = resampled
+            samples = trim_silence(list(samples))
+            _write_wav(raw, samples)
+            gain, limit = match_gain(measure(raw), target)
+            factor = 10 ** (gain / 20)
+            if limit > 0:
+                # Peaks would pass the ceiling at the gain the loudness needs: a soft limiter takes them off.
+                samples, factor = _limited(ffmpeg, raw, gain), 1.0
+                _write_wav(raw, samples)
+                peak = (measure(raw) or {}).get("true_peak_dbtp")
+                if isinstance(peak, (int, float)) and math.isfinite(peak) and peak > TRUE_PEAK:
+                    factor = 10 ** ((TRUE_PEAK - float(peak)) / 20)
+            pcm = array("h", (max(-32768, min(32767, round(value * factor * 32767))) for value in samples))
+            if sys.byteorder != "little":
+                pcm.byteswap()
+            body = fade_tail(pcm.tobytes(), RATE)
+            partial = path.with_name(path.name + ".partial")
+            with wave.open(str(partial), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(RATE)
+                handle.writeframes(body)
+            partial.replace(path)
+            raw.unlink(missing_ok=True)
+            seconds = round(len(samples) / RATE, 3)
+            level = (measure(path) or {}).get("integrated_lufs")
+            lufs = round(float(level), 1) if isinstance(level, (int, float)) and math.isfinite(level) else target
+            info = {"schema_version": 1, "kind": kind, "text": text, "said": spoken, **identity, "seconds": seconds,
+                    "lufs": lufs, "target_lufs": target, "gain_db": gain, "limited_db": limit, "characters": len(spoken)}
+            write_json(path.with_suffix(".json"), info)
+            made.append({"kind": kind, "text": text, "cached": False, "seconds": seconds, "lufs": lufs, "target_lufs": target,
+                         "gain_db": gain, "limited_db": limit, "characters": len(spoken)})
+    finally:
+        if voice is not None and hasattr(voice, "close"):
+            voice.close()
+    return made
+
+
+def status_path(run_dir: Path) -> Path:
+    return work_dir(run_dir) / FOLDER / "status.json"
+
+
+def voice_state(run_dir: Path, timeline: dict[str, Any], options: dict[str, Any], language: str) -> dict[str, Any]:
+    """Whether each CTA line has its voice, and the last voice job's status."""
+    lines = []
+    for kind, text in wanted(options):
+        info = voice_info(voice_file(run_dir, timeline, text, language))
+        lines.append({"kind": kind, "text": text, "ready": info is not None,
+                      **({"seconds": info["seconds"]} if info else {})})
+    job = read_json(status_path(run_dir))
+    return {"lines": lines, "ready": all(line["ready"] for line in lines), "cloud": is_cloud(timeline),
+            **({"job": {key: job.get(key) for key in ("state", "message", "credits") if key in job}} if isinstance(job, dict) else {})}
+
+
+class _NoKey:
+    """The client of a cloud voice whose CTA lines are all cached already: never asked."""
+
+    def speak(self, *_args: Any, **_kwargs: Any) -> bytes:
+        raise DocuError("Câu CTA chưa có trong bộ nhớ giọng: cần mở DubFlow để đọc bằng giọng đám mây")
+
+
+def needs_app(run_dir: Path, timeline: dict[str, Any], options: dict[str, Any], language: str, model_root: Path,
+              settings_path: Path | None = None) -> bool:
+    """True when a CTA line has to be read by the cloud voice through the app (the keys live there): its voice is not
+    made and the shared cloud-voice cache (``models/vibi-cache``) does not hold it either."""
+    lines = missing(run_dir, timeline, options, language)
+    if not lines or not is_cloud(timeline):
+        return False
+    try:
+        settings = _cloud_settings(run_dir, timeline, settings_path)[0]
+    except DocuError:
+        return True
+    from engine.dubflow.tts import vibi
+    cache = vibi.AudioCache(model_root / "vibi-cache")
+    return any(not cache.path(settings, said(text, language)).is_file() for _kind, text in lines)
+
+
+def _cloud_settings(run_dir: Path, timeline: dict[str, Any], settings_path: Path | None) -> tuple[Any, dict[str, Any]]:
+    """The narration's own cloud voice (its ``vibi_voice.json``, or ``settings_path``), which must be the one that made
+    the narration (the timeline's producer)."""
+    from engine.dubflow.tts import vibi, voice_plan
+    path = settings_path or work_dir(run_dir) / "narration" / "vibi_voice.json"
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        settings = vibi.VoiceSettings.from_mapping(document)
+        options = voice_plan.job_options(document.get("plan") if isinstance(document, dict) else None)
+        if "service" in options:
+            settings = voice_plan.for_service(settings, options["service"])
+    except (OSError, ValueError) as error:
+        raise DocuError("Không đọc được cài đặt giọng đám mây của lời đọc; hãy tạo lại lời đọc") from error
+    except vibi.VibiError as error:
+        raise DocuError(error.message) from error
+    if "vibi:" + settings.identity() != str(timeline.get("producer") or ""):
+        raise DocuError("Cài đặt giọng đám mây không còn là giọng đã đọc lời dẫn; hãy tạo lại lời đọc rồi đặt CTA")
+    return settings, options
+
+
+def make_voice(run_dir: Path, *, ffmpeg: Path, model_root: Path, app_root: Path | None = None, settings_path: Path | None = None,
+               cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+    """Read each CTA line not made yet in the narration's own voice (``status.json`` follows it). A cloud voice reads
+    from the shared cache when the line is there (no key), else with the keys in the environment (the app's run);
+    an on-device voice (Kokoro) needs ``app_root``. Returns the status, with each line and the credits it took."""
+    from . import audiolib
+    from .narration import _Status
+    from .project import load_spec, spec_path
+    status = _Status(status_path(run_dir), 0, message="Đang chuẩn bị giọng CTA…")
+    try:
+        timeline = json.loads((run_dir / "master_audio_timeline.json").read_text(encoding="utf-8"))
+        language = load_spec(spec_path(run_dir)).language
+        options = load_options(run_dir)
+        lines = missing(run_dir, timeline, options, language)
+        status.write(total=len(lines))
+        measure = lambda path: audiolib.measure(ffmpeg, path)  # noqa: E731
+        credits: dict[str, Any] | None = None
+        if not lines:
+            speaker: Callable[[], Any] = lambda: None  # noqa: E731
+        elif is_cloud(timeline):
+            from engine.dubflow.tts import vibi, voice_plan
+            settings, plan_options = _cloud_settings(run_dir, timeline, settings_path)
+            cache_root = model_root / "vibi-cache"
+            cache = vibi.AudioCache(cache_root)
+            unread = [said(text, language) for _kind, text in lines if not cache.path(settings, said(text, language)).is_file()]
+            client: Any = _NoKey()
+            if unread:
+                keys = vibi.take_keys()
+                if not any(keys.values()):
+                    raise DocuError("Câu CTA cần giọng đám mây đã đọc lời dẫn nhưng không có khóa: DubFlow phải đang mở và có "
+                                    "khóa đã lưu (Cài đặt › Giọng đọc); gọi lại set_cta để gửi yêu cầu")
+                try:
+                    planned = voice_plan.plan(settings, keys, unread, cache=cache, **plan_options,
+                                              on_switch=lambda note: status.write(message=note[:300]))
+                except vibi.VibiError as error:
+                    raise DocuError(error.message) from error
+                client = planned.client
+                summary = planned.summary()
+                rate = summary.get("credits_per_character")
+                credits = {"characters": summary.get("characters"), "credits_per_character": rate,
+                           "estimated_credits": math.ceil(summary["characters"] * rate) if isinstance(rate, (int, float))
+                           and isinstance(summary.get("characters"), int) else None,
+                           "service": summary.get("service"), "key": summary.get("key"), "keys": summary.get("keys"),
+                           "credit_balance_before": summary.get("credit_balance")}
+
+            class _Cloud:
+                sample_rate = vibi.SAMPLE_RATE
+
+                def __init__(self) -> None:
+                    self.inner = vibi.VibiSpeaker(settings, "", ffmpeg, cache_root=cache_root, client=client, cancelled=cancelled)
+
+                def speak(self, text: str) -> Any:
+                    try:
+                        return self.inner.speak(text)
+                    except vibi.VibiError as error:
+                        raise DocuError(error.message) from error
+
+                def close(self) -> None:
+                    self.inner.close()
+            speaker = _Cloud
+        else:
+            if app_root is None:
+                raise DocuError("Thiếu app_root cho giọng Kokoro")
+            from engine.dubflow.tts import kokoro
+            identity = voice_identity(timeline)
+
+            def speaker() -> Any:
+                try:
+                    return kokoro.KokoroSpeaker(app_root, model_root, identity["voice_id"], speed=float(identity["speed"]))
+                except kokoro.KokoroError as error:
+                    raise DocuError(error.message) from error
+        made = speak(run_dir, timeline, options, language, speaker=speaker, ffmpeg=ffmpeg, measure=measure, cancelled=cancelled,
+                     report=lambda message: status.write(message=message)) if lines else []
+        ready = voice_state(run_dir, timeline, options, language)
+        status.write(state="COMPLETED", done=len(lines), message="Đã có giọng cho các câu CTA" if lines else "Các câu CTA đã có giọng",
+                     lines=made, credits=credits, ready=ready["ready"])
+    except DocuError as error:
+        status.write(state="FAILED", message=error.message)
+    except Exception as error:  # noqa: BLE001 - a voice that will not load, a full disk: say so
+        status.write(state="FAILED", message=f"Không tạo được giọng CTA ({type(error).__name__}: {str(error)[:200]})")
+    return status.value
+
+
+# ---------------------------------------------------------------------------------------------------------- placing
+@dataclass
+class Insert:
+    """One CTA in the film: ``frame`` is where it starts in the picture without inserts (``frame / FPS`` s), ``frames``
+    its length. ``sample`` is where its audio goes into the narration (48 kHz): in the pause between two sentences
+    nearest the cut, which can be a few milliseconds before it, so no word is split (``splice_sample``).
+    ``picture`` is the footage under it (``pick_picture``)."""
+    kind: str
+    after_scene: str
+    frame: int
+    frames: int
+    text: str
+    voice: str
+    voice_seconds: float
+    lead: float
+    rule: str
+    chapter: str = ""
+    picture: dict[str, Any] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
+    sample: int = -1
+    label: str = ""
+
+    @property
+    def at(self) -> float:
+        return self.frame / FPS
+
+    @property
+    def audio_at(self) -> float:
+        return (self.sample if self.sample >= 0 else self.frame * SAMPLES_PER_FRAME) / RATE
+
+    @property
+    def seconds(self) -> float:
+        return self.frames / FPS
+
+    def to_json(self) -> dict[str, Any]:
+        value = asdict(self)
+        value.update(at=round(self.at, 6), seconds=round(self.seconds, 6), audio_at=round(self.audio_at, 6))
+        return value
+
+
+def insert_frames(kind: str, voice_seconds: float) -> int:
+    return math.ceil(round(max(MIN_SECONDS[kind], LEAD + voice_seconds + TAIL[kind]) * FPS, 6))
+
+
+def _footage(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    found = []
+    for scene in plan.get("scenes", []):
+        for index, piece in enumerate(scene.get("slices", [])):
+            if isinstance(piece, dict):
+                found.append({**piece, "scene_id": scene.get("scene_id"), "index": index})
+    return sorted(found, key=lambda item: float(item.get("at") or 0.0))
+
+
+def _length(piece: dict[str, Any]) -> float:
+    try:
+        return float(piece.get("duration") or float(piece["end"]) - float(piece["start"]))
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
+def cut_frames(plan: dict[str, Any]) -> list[int]:
+    """The film frames where one slice ends and the next begins (as ``roughcut.frame_counts`` rounds them)."""
+    return sorted({round(float(piece.get("at") or 0.0) * FPS) for piece in _footage(plan)} - {0})
+
+
+def _snap(plan: dict[str, Any], seconds: float) -> int | None:
+    """The cut nearest ``seconds`` within ``SNAP`` s, as a frame."""
+    cuts = cut_frames(plan)
+    if not cuts:
+        return None
+    best = min(cuts, key=lambda frame: abs(frame / FPS - seconds))
+    return best if abs(best / FPS - seconds) <= SNAP + 1e-6 else None
+
+
+def _timed_scenes(timeline: dict[str, Any]) -> list[dict[str, Any]]:
+    return sorted((scene for scene in timeline.get("scenes", []) if isinstance(scene, dict) and scene.get("scene_id")),
+                  key=lambda item: float(item.get("start") or 0.0))
+
+
+def _hook_end(timeline: dict[str, Any]) -> float:
+    chapters = sorted(timeline.get("chapters", []), key=lambda item: float(item.get("start") or 0.0))
+    hook = next((float(item.get("slot_end") or item.get("end") or 0.0) for item in chapters if item.get("chapter_type") == "HOOK"), 0.0)
+    return max(HOOK_SECONDS, hook)
+
+
+def scene_boundary(plan: dict[str, Any], timeline: dict[str, Any], scene_id: str) -> int | None:
+    """The cut that ends ``scene_id`` (its next scene's start, snapped to a slice boundary), or None."""
+    scenes = _timed_scenes(timeline)
+    ids = [str(scene["scene_id"]) for scene in scenes]
+    if scene_id not in ids or ids.index(scene_id) == len(ids) - 1:
+        return None
+    following = scenes[ids.index(scene_id) + 1]
+    planned = next((scene for scene in plan.get("scenes", []) if scene.get("scene_id") == following["scene_id"]), None)
+    start = float(planned.get("start")) if isinstance(planned, dict) and isinstance(planned.get("start"), (int, float)) else float(following["start"])
+    return _snap(plan, start)
+
+
+def splits_shot(plan: dict[str, Any], frame: int) -> bool:
+    """True when the cut at ``frame`` is inside one camera shot: the slices either side show the same source, the
+    second going on where the first stops. An insert there would cut away and come back to the same shot."""
+    bounds = [(round(float(piece.get("at") or 0.0) * FPS), piece) for piece in _footage(plan)]
+    before = [piece for index, (start, piece) in enumerate(bounds)
+              if start < frame and (index + 1 == len(bounds) or bounds[index + 1][0] >= frame)]
+    after = [piece for start, piece in bounds if start == frame]
+    if not before or not after or before[-1].get("kind") or after[0].get("kind"):
+        return False
+    first, second = before[-1], after[0]
+    try:
+        return first.get("source_id") == second.get("source_id") and abs(float(second["start"]) - float(first["end"])) < 0.15
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def auto_boundary(plan: dict[str, Any], timeline: dict[str, Any]) -> tuple[str, int, str]:
+    """``auto``: (the scene the mid CTA follows, its cut frame, the rule used). The chapter boundary nearest the middle
+    within 45-55 % of the runtime; else the scene boundary nearest the middle in that window; else the chapter boundary
+    nearest it anywhere. A boundary between two camera shots comes before one inside a shot (``splits_shot``); one
+    whose cut is inside a spoken line is never taken. Never before ``HOOK_SECONDS`` or the hook chapter's end."""
+    total = float(plan.get("duration") or timeline.get("duration") or 0.0)
+    if total <= 0:
+        raise DocuError("Kế hoạch hình ảnh chưa có độ dài phim")
+    low, high = AUTO_WINDOW[0] * total, AUTO_WINDOW[1] * total
+    middle = total / 2
+    earliest = _hook_end(timeline)
+    scenes = _timed_scenes(timeline)
+    candidates: list[tuple[str, int, bool, bool]] = []
+    for index, scene in enumerate(scenes[:-1]):
+        frame = scene_boundary(plan, timeline, str(scene["scene_id"]))
+        if frame is None or frame / FPS < earliest - HOOK_SLACK or frame / FPS > total - 30.0:
+            continue
+        try:
+            splice_sample(timeline, frame)
+        except DocuError:
+            continue
+        chapter_change = scenes[index + 1].get("chapter_type") != scene.get("chapter_type")
+        candidates.append((str(scene["scene_id"]), frame, chapter_change, not splits_shot(plan, frame)))
+    if not candidates:
+        raise DocuError("Không tìm được chỗ nối cảnh nào sau phần mở đầu để chèn CTA giữa phim")
+
+    def nearest(items: list[tuple[str, int, bool, bool]]) -> tuple[str, int]:
+        scene_id, frame, _chapter, _whole = min(items, key=lambda item: abs(item[1] / FPS - middle))
+        return scene_id, frame
+    inside = [item for item in candidates if low - 1e-6 <= item[1] / FPS <= high + 1e-6]
+    for pool, rule in (([item for item in inside if item[2] and item[3]], "ranh giới chương gần giữa phim (45-55 %)"),
+                       ([item for item in inside if item[3]], "không có ranh giới chương trong 45-55 %, dùng chỗ nối hai cú "
+                                                              "máy gần giữa phim nhất"),
+                       ([item for item in inside if item[2]], "ranh giới chương gần giữa phim (45-55 %), giữa một cú máy liền"),
+                       (inside, "chỗ nối cảnh gần giữa phim nhất, giữa một cú máy liền"),
+                       ([item for item in candidates if item[2] and item[3]] or [item for item in candidates if item[2]]
+                        or candidates, "không có chỗ nối nào trong 45-55 %, dùng ranh giới chương gần giữa phim nhất")):
+        if pool:
+            return (*nearest(pool), "auto: " + rule)
+    raise DocuError("Không tìm được chỗ nối cảnh nào sau phần mở đầu để chèn CTA giữa phim")  # pragma: no cover
+
+
+def _chapter_at(timeline: dict[str, Any], seconds: float) -> str:
+    chosen = ""
+    for chapter in sorted(timeline.get("chapters", []), key=lambda item: float(item.get("start") or 0.0)):
+        if float(chapter.get("start") or 0.0) <= seconds + 1e-6:
+            chosen = str(chapter.get("chapter_type") or "")
+    return chosen
+
+
+# The audio goes in this far inside a pause, at least, so neither word next to it is touched.
+PAUSE_MARGIN = 0.06
+# A cut this far from every pause is inside speech: the CTA cannot go there.
+PAUSE_REACH = 0.25
+
+
+def _sentences(timeline: dict[str, Any]) -> list[tuple[float, float]]:
+    found = []
+    for scene in timeline.get("scenes", []):
+        for sentence in (scene.get("sentences") or []) if isinstance(scene, dict) else []:
+            if isinstance(sentence, dict) and isinstance(sentence.get("start"), (int, float)) and isinstance(sentence.get("end"), (int, float)):
+                found.append((float(sentence["start"]), float(sentence["end"])))
+    return sorted(found)
+
+
+def splice_sample(timeline: dict[str, Any], frame: int) -> int:
+    """Where an insert at picture ``frame`` goes into the narration: the cut itself when it is well inside a pause
+    between sentences, else the nearest point ``PAUSE_MARGIN`` inside that pause (a scene's first word often starts a
+    few milliseconds before the frame its picture cuts on). Raises when the cut is inside speech."""
+    at = frame / FPS
+    spoken = _sentences(timeline)
+    pauses = [(0.0, spoken[0][0])] if spoken else [(0.0, math.inf)]
+    pauses += [(a[1], b[0]) for a, b in zip(spoken, spoken[1:]) if b[0] > a[1]]
+    if spoken:
+        pauses.append((max(end for _start, end in spoken), math.inf))
+
+    def distance(pause: tuple[float, float]) -> float:
+        return 0.0 if pause[0] <= at <= pause[1] else min(abs(at - pause[0]), abs(at - pause[1]))
+    pause = min(pauses, key=distance)
+    if distance(pause) > PAUSE_REACH:
+        raise DocuError(f"Chỗ chèn CTA ở {at:.2f} s nằm giữa câu đọc; chọn after_scene khác")
+    margin = min(PAUSE_MARGIN, (pause[1] - pause[0]) / 3)
+    chosen = min(max(at, pause[0] + margin), pause[1] - margin)
+    return frame * SAMPLES_PER_FRAME if abs(chosen - at) < 1e-6 else round(chosen * RATE)
+
+
+def layout(run_dir: Path, plan: dict[str, Any], timeline: dict[str, Any], options: dict[str, Any], language: str, *,
+           need_voice: bool = True) -> list[Insert]:
+    """Where each enabled CTA goes and how long it is (its picture is ``pick_picture``'s). ``need_voice``: refuse a line
+    without its voice (a render); otherwise its length is estimated from its words (a preview)."""
+    inserts: list[Insert] = []
+    total = float(plan.get("duration") or 0.0)
+    scenes = _timed_scenes(timeline)
+    for kind, text in wanted(options):
+        path = voice_file(run_dir, timeline, text, language)
+        info = voice_info(path)
+        if info is None and need_voice:
+            raise DocuError(f"Chưa có giọng đọc cho {KIND_VI[kind]}: gọi set_cta để tạo giọng (đọc bằng giọng của lời dẫn) "
+                            "rồi dựng lại; hoặc tắt CTA bằng set_cta {enabled: false}")
+        seconds = float(info["seconds"]) if info else round(len(said(text, language)) / 15.0, 2)
+        if seconds > MAX_VOICE:
+            raise DocuError(f"Câu {KIND_VI[kind]} đọc mất {seconds:.1f} s; CTA phải ngắn (3-5 s): viết gọn lại")
+        warnings = [f"Câu {KIND_VI[kind]} đọc mất {seconds:.1f} s, dài hơn {LONG_VOICE:g} s: nên viết gọn"] if seconds > LONG_VOICE else []
+        if kind == "mid":
+            after = options["mid"].get("after_scene", "auto")
+            if after == "auto":
+                scene_id, frame, rule = auto_boundary(plan, timeline)
+            else:
+                frame = scene_boundary(plan, timeline, after)
+                if frame is None:
+                    raise DocuError(f"Không chèn được CTA sau {after}: cảnh này không có trong lời đọc, là cảnh cuối, hoặc không "
+                                    "kết thúc ở chỗ nối hai lát cắt")
+                scene_id, rule = after, "after_scene"
+                if frame / FPS < _hook_end(timeline) - HOOK_SLACK:
+                    warnings.append(f"CTA giữa phim sau {after} rơi vào phần mở đầu (trước {_hook_end(timeline):.0f} s)")
+            if splits_shot(plan, frame):
+                warnings.append(f"CTA giữa phim sau {scene_id} cắt ngang một cú máy liền (trước và sau đoạn chèn là cùng một cú "
+                                "máy); chọn after_scene khác nếu muốn chỗ nối gọn hơn")
+        else:
+            if not scenes:
+                raise DocuError("Lời đọc chưa có cảnh nào")
+            scene_id, frame, rule = str(scenes[-1]["scene_id"]), round(total * FPS), "sau cảnh cuối, trước thẻ kết"
+        inserts.append(Insert(kind, scene_id, frame, insert_frames(kind, seconds), text, str(path) if info else "",
+                              round(seconds, 3), LEAD, rule, _chapter_at(timeline, max(0.0, frame / FPS - 0.01)),
+                              warnings=warnings, sample=splice_sample(timeline, frame),
+                              label=str((options.get("end") or {}).get("label") or "") if kind == "end" else ""))
+    inserts.sort(key=lambda item: (item.frame, KINDS.index(item.kind)))
+    for first, second in zip(inserts, inserts[1:]):
+        if second.frame == first.frame:
+            raise DocuError("CTA giữa phim và CTA cuối phim trùng chỗ: chọn after_scene khác")
+    return inserts
+
+
+# ---------------------------------------------------------------------------------------------------------- picture
+@dataclass
+class Footage:
+    """What ``pick_picture`` may know of the sources: clean windows, shot cuts and lengths, the ones it may not use."""
+    windows: Callable[[str], list[list[float]]]
+    cuts: Callable[[str], list[float]]
+    durations: dict[str, float]
+    unusable: frozenset[str] = frozenset()
+    clean: bool = True
+    push: float = 0.04
+    ken_burns_shot: float = 6.0
+    ken_burns_slice: float = 4.5
+
+
+def _used(plan: dict[str, Any]) -> dict[str, list[tuple[float, float]]]:
+    used: dict[str, list[tuple[float, float]]] = {}
+    for piece in _footage(plan):
+        if piece.get("kind") or not piece.get("source_id"):
+            continue
+        try:
+            used.setdefault(str(piece["source_id"]), []).append((float(piece["start"]), float(piece["end"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return used
+
+
+def _plain(piece: dict[str, Any] | None, footage: Footage) -> bool:
+    """A footage slice another shot may continue: no generated picture, still or screen, no repeat, motion or pace."""
+    if not piece or piece.get("kind") or not piece.get("source_id") or str(piece["source_id"]) in footage.unusable:
+        return False
+    speed = piece.get("speed")
+    paced = isinstance(speed, (int, float)) and not isinstance(speed, bool) and abs(float(speed) - 1.0) > 1e-6
+    return not (piece.get("reused") or isinstance(piece.get("motion"), dict) or paced)
+
+
+def _shot(cuts: Sequence[float], at: float) -> tuple[float, float]:
+    bounds = [0.0, *[float(cut) for cut in cuts]]
+    start = max(cut for cut in bounds if cut <= at + 1e-3)
+    later = [cut for cut in bounds if cut > at + 1e-3]
+    return start, later[0] if later else math.inf
+
+
+def _window_of(windows: Sequence[Sequence[float]], a: float, b: float) -> list[float] | None:
+    for window in windows:
+        if window[0] - 0.02 <= a and b <= window[1] + 0.02:
+            return [float(part) for part in window]
+    return None
+
+
+def _clear(used: Sequence[tuple[float, float]], a: float, b: float, *, before: bool = True, after: bool = True) -> bool:
+    """No used range within ``REUSE_MARGIN`` of [a, b]. ``before=False``: footage ending at or before ``a`` (the shot
+    this continues) does not count; ``after=False``: footage starting at or after ``b`` (the shot this leads into)."""
+    for s, e in used:
+        if not before and e <= a + 1e-3:
+            continue
+        if not after and s >= b - 1e-3:
+            continue
+        if s - REUSE_MARGIN < b and e + REUSE_MARGIN > a:
+            return False
+    return True
+
+
+def _crop_ok(crop: Any) -> list[float] | None:
+    return [float(part) for part in crop] if isinstance(crop, (list, tuple)) and len(crop) == 3 else None
+
+
+def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timeline: dict[str, Any] | None = None,
+                 taken: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
+    """The footage under one insert: ``{tier, source_id, start, end, crop, zoom: [from, to], note}``. Never footage
+    another slice shows, nor another insert (``taken``: the pictures already chosen); never a freeze or black
+    (``DocuError`` when the film has no footage at all)."""
+    seconds = insert.seconds
+    pieces = _footage(plan)
+    used = _used(plan)
+    for picture in taken:
+        if isinstance(picture.get("source_id"), str) and isinstance(picture.get("start"), (int, float)):
+            used.setdefault(picture["source_id"], []).append((float(picture["start"]), float(picture["end"])))
+    bounds = [(round(float(piece.get("at") or 0.0) * FPS), piece) for piece in pieces]
+    prev = next((piece for index, (frame, piece) in enumerate(bounds)
+                 if frame < insert.frame and (index + 1 == len(bounds) or bounds[index + 1][0] >= insert.frame)), None)
+    nxt = next((piece for frame, piece in bounds if frame == insert.frame), None) if insert.kind != "end" else None
+    # 1. The previous slice's shot, on past its end: the same crop, its push going on.
+    if _plain(prev, footage):
+        source = str(prev["source_id"])
+        a, b = float(prev["end"]), float(prev["end"]) + seconds
+        shot_start, shot_end = _shot(footage.cuts(source), float(prev["start"]))
+        windows = footage.windows(source)
+        crop = _crop_ok(prev.get("crop"))
+        fits = b <= min(shot_end - SHOT_MARGIN, footage.durations.get(source, math.inf) - 0.05)
+        framed = (_window_of(windows, float(prev["start"]), b) is not None and (crop is not None or not footage.clean)) if windows \
+            else not footage.clean
+        if fits and framed and _clear(used.get(source, []), a, b, before=False):
+            frames = max(1, round(_length(prev) * FPS))
+            moving = shot_end - shot_start >= footage.ken_burns_shot or _length(prev) >= footage.ken_burns_slice
+            z0 = 1.0 + footage.push if moving and footage.push > 0 else 1.0
+            rate = footage.push / max(1, frames - 1) if moving and footage.push > 0 else 0.0
+            z1 = z0 + min(PUSH_MOST, max(PUSH_LEAST, rate * insert.frames))
+            return {"tier": "continue", "source_id": source, "start": round(a, 3), "end": round(b, 3), "crop": crop,
+                    "zoom": [round(z0, 4), round(z1, 4)], "note": f"nối tiếp cú máy của {prev['scene_id']}#{prev['index']}"}
+    # 2. The next scene's first shot, started earlier and held still into it.
+    if _plain(nxt, footage):
+        source = str(nxt["source_id"])
+        a, b = float(nxt["start"]) - seconds, float(nxt["start"])
+        shot_start, _shot_end = _shot(footage.cuts(source), b)
+        windows = footage.windows(source)
+        crop = _crop_ok(nxt.get("crop"))
+        fits = a >= shot_start + (SHOT_MARGIN if shot_start > 0 else 0.0) and a >= 0
+        framed = (_window_of(windows, a, float(nxt["end"])) is not None and (crop is not None or not footage.clean)) if windows \
+            else not footage.clean
+        if fits and framed and _clear(used.get(source, []), a, b, after=False):
+            return {"tier": "lead_in", "source_id": source, "start": round(a, 3), "end": round(b, 3), "crop": crop,
+                    "zoom": [1.0, 1.0], "note": f"mở sớm cú máy đầu của {nxt['scene_id']}"}
+    # 3./4. A clean window no slice shows: a source of this chapter first, then any source of the film.
+    near = [piece for piece in pieces if not piece.get("kind") and piece.get("source_id")]
+    chapter_sources: list[str] = []
+    if timeline is not None and insert.chapter:
+        spans = [(float(item.get("start") or 0.0), float(item.get("slot_end") or item.get("end") or 0.0))
+                 for item in timeline.get("chapters", []) if item.get("chapter_type") == insert.chapter]
+        for piece in sorted(near, key=lambda item: abs(float(item.get("at") or 0.0) - insert.at)):
+            if any(a - 1e-3 <= float(piece.get("at") or 0.0) < b for a, b in spans) and str(piece["source_id"]) not in chapter_sources:
+                chapter_sources.append(str(piece["source_id"]))
+    all_sources = []
+    for piece in sorted(near, key=lambda item: abs(float(item.get("at") or 0.0) - insert.at)):
+        if str(piece["source_id"]) not in all_sources:
+            all_sources.append(str(piece["source_id"]))
+    for tier, sources in (("chapter", chapter_sources), ("film", [item for item in all_sources if item not in chapter_sources])):
+        best: tuple[float, float, str, list[float]] | None = None
+        for source in sources:
+            if source in footage.unusable:
+                continue
+            for window in footage.windows(source):
+                wa, wb = float(window[0]), float(window[1])
+                start = _free_start(used.get(source, []), wa, wb, seconds)
+                if start is None:
+                    continue
+                zoom = float(window[2]) if len(window) > 2 else 1.0
+                if best is None or zoom < best[0] - 1e-6:
+                    best = (zoom, start, source, [float(part) for part in window[3:6]])
+            if best is not None and best[0] <= 1.08 + 1e-6:
+                break
+        if best is not None:
+            zoom, start, source, crop = best
+            return {"tier": tier, "source_id": source, "start": round(start, 3), "end": round(start + seconds, 3), "crop": crop,
+                    "zoom": [1.0, 1.0 + PUSH], "note": "cửa sổ sạch chưa dùng của " + ("chương này" if tier == "chapter" else "phim")}
+    # 5. Last resort: the footage shown farthest from here, framed tighter with a slow pull-out (never a freeze).
+    far = sorted((piece for piece in near if str(piece["source_id"]) not in footage.unusable),
+                 key=lambda item: -abs(float(item.get("at") or 0.0) - insert.at))
+    for piece in far:
+        source = str(piece["source_id"])
+        a = float(piece["start"])
+        _shot_start, shot_end = _shot(footage.cuts(source), a)
+        if a + seconds <= min(shot_end, footage.durations.get(source, math.inf)):
+            return {"tier": "repeat", "source_id": source, "start": round(a, 3), "end": round(a + seconds, 3),
+                    "crop": _crop_ok(piece.get("crop")), "zoom": list(REPEAT_PULL),
+                    "note": f"không còn cảnh sạch chưa dùng: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s, khung chặt hơn"}
+    raise DocuError("Không có cảnh quay nào đủ dài cho phần chèn CTA (phim chỉ có ảnh tĩnh, bản đồ hoặc đồ họa)")
+
+
+def _free_start(used: Sequence[tuple[float, float]], a: float, b: float, length: float) -> float | None:
+    """The earliest start in [a, b - length] whose span keeps ``REUSE_MARGIN`` from every used range."""
+    start = a
+    for s, e in sorted(used):
+        if start + length <= s - REUSE_MARGIN:
+            break
+        if e + REUSE_MARGIN > start:
+            start = max(start, e + REUSE_MARGIN)
+    return round(start, 3) if start + length <= b + 1e-6 else None
+
+
+def footage_of(run_dir: Path, plan: dict[str, Any], *, still_ids: Iterable[str] = (), screen_ids: Iterable[str] = (),
+               push: float = 0.04, ken_burns_shot: float = 6.0, ken_burns_slice: float = 4.5) -> Footage:
+    from . import visual
+
+    durations = {str(item["id"]): float(item.get("duration") or 0.0) or math.inf for item in plan.get("sources", [])
+                 if isinstance(item, dict) and isinstance(item.get("id"), str)}
+    windows: dict[str, list[list[float]]] = {}
+    cuts: dict[str, list[float]] = {}
+
+    def windows_of(source_id: str) -> list[list[float]]:
+        if source_id not in windows:
+            windows[source_id] = visual.load_clean_windows(run_dir, source_id)
+        return windows[source_id]
+
+    def cuts_of(source_id: str) -> list[float]:
+        if source_id not in cuts:
+            cuts[source_id] = visual._source_cuts(run_dir, source_id)
+        return cuts[source_id]
+    clean = (plan.get("cinematic_framing_preset") or "") == "clean"
+    return Footage(windows_of, cuts_of, durations, frozenset(still_ids) | frozenset(screen_ids), clean, push, ken_burns_shot,
+                   ken_burns_slice)
+
+
+# ------------------------------------------------------------------------------------------------------ film times
+Shifts = Sequence[tuple[float, float]]
+
+
+def _audio_at(item: Insert | dict[str, Any]) -> float:
+    if isinstance(item, Insert):
+        return item.audio_at
+    sample = item.get("sample")
+    return (sample if isinstance(sample, int) and sample >= 0 else int(item["frame"]) * SAMPLES_PER_FRAME) / RATE
+
+
+def shifts_of(inserts: Iterable[Insert | dict[str, Any]], *, audio: bool = False) -> list[tuple[float, float]]:
+    """(where, how long) of each insert, in the film's time without inserts: where its picture goes in, or with
+    ``audio`` where its sound goes into the narration (anything timed by the voice: sentences, captions, chapters)."""
+    found = []
+    for item in inserts:
+        if isinstance(item, Insert):
+            found.append((item.audio_at if audio else item.at, item.seconds))
+        elif isinstance(item, dict):
+            found.append((_audio_at(item) if audio else int(item["frame"]) / FPS, int(item["frames"]) / FPS))
+    return sorted(found)
+
+
+def shift(t: float, shifts: Shifts) -> float:
+    """A time of the film without inserts as a time of the film with them: everything at or after an insert starts
+    that much later (a scene's slot that ends where an insert starts runs on over it)."""
+    return t + sum(seconds for at, seconds in shifts if at <= t + 1e-6)
+
+
+def unshift(t: float, shifts: Shifts) -> float | None:
+    """The time without inserts of a film time, or None inside an insert."""
+    passed = 0.0
+    for at, seconds in sorted(shifts):
+        start = at + passed
+        if t < start - 1e-6:
+            break
+        if t < start + seconds - 1e-6:
+            return None
+        passed += seconds
+    return t - passed
+
+
+def film_spans(inserts: Iterable[Insert | dict[str, Any]]) -> list[tuple[str, float, float]]:
+    """(kind, start, end) of each insert in film time."""
+    found = []
+    passed = 0.0
+    items = sorted(inserts, key=lambda item: item.frame if isinstance(item, Insert) else int(item["frame"]))
+    for item in items:
+        kind = item.kind if isinstance(item, Insert) else str(item["kind"])
+        at, seconds = (item.at, item.seconds) if isinstance(item, Insert) else (int(item["frame"]) / FPS, int(item["frames"]) / FPS)
+        found.append((kind, round(at + passed, 6), round(at + passed + seconds, 6)))
+        passed += seconds
+    return found
+
+
+def voice_spans(inserts: Iterable[Insert | dict[str, Any]]) -> list[tuple[Insert | dict[str, Any], float, float]]:
+    """(insert, start, end) of each CTA line in film time: where its audio went in, plus its lead."""
+    found = []
+    passed = 0.0
+    for item in sorted(inserts, key=_audio_at):
+        lead = item.lead if isinstance(item, Insert) else float(item.get("lead") or LEAD)
+        voice = item.voice_seconds if isinstance(item, Insert) else float(item.get("voice_seconds") or 0.0)
+        start = _audio_at(item) + passed + lead
+        found.append((item, round(start, 3), round(start + voice, 3)))
+        passed += item.seconds if isinstance(item, Insert) else int(item["frames"]) / FPS
+    return found
+
+
+def _field(item: Insert | dict[str, Any], name: str) -> Any:
+    return getattr(item, name) if isinstance(item, Insert) else item.get(name)
+
+
+def film_timeline(timeline: dict[str, Any], inserts: Sequence[Insert | dict[str, Any]]) -> dict[str, Any]:
+    """The narration's timeline as the film plays it: every time shifted past the inserts, and each CTA line as a
+    narrated scene of its own (``cta``: its kind), so the music ducks under it and the captions show it."""
+    if not inserts:
+        return timeline
+    moved = shifts_of(inserts, audio=True)
+    out = json.loads(json.dumps(timeline))
+
+    def times(item: dict[str, Any]) -> None:
+        for key in ("start", "end", "slot_end"):
+            if isinstance(item.get(key), (int, float)):
+                item[key] = round(shift(float(item[key]), moved), 3)
+    for chapter in out.get("chapters", []):
+        times(chapter)
+    # A CTA between two chapters is the old one's last beat: its pause (and the act hit there) comes after the CTA.
+    chapters = sorted((item for item in out.get("chapters", []) if isinstance(item, dict)), key=lambda item: float(item.get("start") or 0.0))
+    for item, a, _b in voice_spans(inserts):
+        start = a - (item.lead if isinstance(item, Insert) else float(item.get("lead") or LEAD))
+        stop = start + (item.seconds if isinstance(item, Insert) else int(item["frames"]) / FPS)
+        for before, after in zip(chapters, chapters[1:]):
+            ended = isinstance(before.get("end"), (int, float)) and float(before["end"]) <= start + 1e-3
+            if ended and float(after.get("start") or 0.0) >= stop - 1e-3:
+                before["end"] = round(stop, 3)
+    for scene in out.get("scenes", []):
+        times(scene)
+        for sentence in scene.get("sentences") or []:
+            if isinstance(sentence, dict):
+                times(sentence)
+    ends = {kind: end for kind, _start, end in film_spans(inserts)}
+    for item, a, b in voice_spans(inserts):
+        kind = str(_field(item, "kind"))
+        text = str(_field(item, "text") or "")
+        out.setdefault("scenes", []).append({"scene_id": f"cta_{kind}", "chapter_type": str(_field(item, "chapter") or ""),
+                                             "start": a, "end": b, "slot_end": round(max(b, ends[kind]), 3), "cta": kind,
+                                             "sentences": [{"text": text, "start": a, "end": b}] if b > a else []})
+    out["scenes"] = sorted(out.get("scenes", []), key=lambda item: float(item.get("start") or 0.0))
+    if isinstance(out.get("duration"), (int, float)):
+        out["duration"] = round(float(out["duration"]) + sum(seconds for _at, seconds in moved), 3)
+    out["cta"] = [{"kind": kind, "start": start, "end": end} for kind, start, end in film_spans(inserts)]
+    return out
+
+
+def film_plan(plan: dict[str, Any], inserts: Sequence[Insert | dict[str, Any]], *, click: bool = False) -> dict[str, Any]:
+    """The visual plan as the film plays it: slices shifted past the inserts, each insert a scene ``cta_<kind>`` of one
+    slice of kind ``cta`` (its footage, so the checks know what the film shows there). ``click``: the card is drawn, so
+    the slice says when its cursor clicks (``click``, seconds into it) for the mix's soft click."""
+    if not inserts:
+        return plan
+    moved = shifts_of(inserts)
+    out = json.loads(json.dumps(plan))
+    for scene in out.get("scenes", []):
+        for key in ("start", "end"):
+            if isinstance(scene.get(key), (int, float)):
+                scene[key] = round(shift(float(scene[key]), moved), 6)
+        for piece in scene.get("slices", []):
+            if isinstance(piece, dict) and isinstance(piece.get("at"), (int, float)):
+                piece["at"] = round(shift(float(piece["at"]), moved), 6)
+    for kind, start, end in film_spans(inserts):
+        item = next(entry for entry in inserts if _field(entry, "kind") == kind)
+        picture = dict(_field(item, "picture") or {})
+        piece = {"kind": "cta", "cta": kind, "at": round(start, 6), "duration": round(end - start, 6),
+                 "source_id": picture.get("source_id") or "", "start": picture.get("start", 0.0),
+                 "end": picture.get("end", round(end - start, 3)), "crop": picture.get("crop"), "tier": picture.get("tier")}
+        if click:
+            piece["click"] = CLICK[kind]
+        out.setdefault("scenes", []).append({"scene_id": f"cta_{kind}", "start": round(start, 6), "end": round(end, 6),
+                                             "slices": [piece]})
+    out["scenes"] = sorted(out.get("scenes", []), key=lambda item: float(item.get("start") or 0.0))
+    if isinstance(out.get("duration"), (int, float)):
+        out["duration"] = round(float(out["duration"]) + sum(seconds for _at, seconds in moved), 6)
+    return out
+
+
+def film_events(events: Sequence[Any], inserts: Sequence[Insert | dict[str, Any]]) -> list[Any]:
+    """Overlay events (``overlays.Event``) at their film times."""
+    if not inserts:
+        return list(events)
+    from .overlays import Event
+    moved = shifts_of(inserts)
+    return [Event(shift(event.start, moved), shift(event.end, moved), event.style, event.text, event.pos, event.slide)
+            for event in events]
+
+
+def _srt_time(seconds: float) -> str:
+    ms = max(0, round(seconds * 1000))
+    return f"{ms // 3_600_000:02d}:{ms // 60_000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def caption_cues(text: str, start: float, end: float, language: str = "en") -> list[tuple[float, float, str]]:
+    """A CTA line as captions of at most two 42-character lines, timed by their share of the line (as the narration's)."""
+    from .narration import CAPTION_CHARS, _wrap
+    words = text.split()
+    parts = math.ceil(len(text) / CAPTION_CHARS) or 1
+    size = math.ceil(len(text) / parts)
+    chunks, current = [], ""
+    for word in words:
+        if current and len(current) + 1 + len(word) > size + 8:
+            chunks.append(current)
+            current = word
+        else:
+            current = f"{current} {word}".strip()
+    if current:
+        chunks.append(current)
+    total = sum(len(chunk) for chunk in chunks) or 1
+    cues, at = [], start
+    for chunk in chunks:
+        stop = at + (end - start) * len(chunk) / total
+        cues.append((at, stop, _wrap(chunk, language)))
+        at = stop
+    return cues
+
+
+def film_captions(srt: str, inserts: Sequence[Insert | dict[str, Any]], language: str = "en") -> str:
+    """The film's captions: the narration's cues shifted past the inserts and each CTA line captioned."""
+    moved = shifts_of(inserts, audio=True)
+    cues = [(shift(start / 1000, moved), shift(end / 1000, moved), words) for start, end, words in _srt_lines(srt)]
+    for item, a, b in voice_spans(inserts):
+        if b > a:
+            cues += caption_cues(str(_field(item, "text") or ""), a, b, language)
+    cues.sort(key=lambda cue: cue[0])
+    return "".join(f"{index}\n{_srt_time(a)} --> {_srt_time(b)}\n{words}\n\n" for index, (a, b, words) in enumerate(cues, 1))
+
+
+_SRT_TIME = re.compile(r"(\d+):(\d{2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d+):(\d{2}):(\d{2})[,.](\d{1,3})")
+
+
+def _srt_lines(text: str) -> list[tuple[int, int, str]]:
+    """An SRT's cues with their own line breaks kept."""
+    found = []
+    for block in re.split(r"\r?\n\s*\r?\n", text.replace("﻿", "").strip()):
+        rows = [row.rstrip() for row in block.splitlines() if row.strip()]
+        for index, row in enumerate(rows):
+            match = _SRT_TIME.search(row)
+            if match:
+                words = "\n".join(value.strip() for value in rows[index + 1:]).strip()
+                h1, m1, s1, f1, h2, m2, s2, f2 = match.groups()
+                start = ((int(h1) * 60 + int(m1)) * 60 + int(s1)) * 1000 + int(f1.ljust(3, "0"))
+                end = ((int(h2) * 60 + int(m2)) * 60 + int(s2)) * 1000 + int(f2.ljust(3, "0"))
+                if words and end > start:
+                    found.append((start, end, words))
+                break
+    return found
+
+
+def caption_rows(item: Insert, language: str, size: str = "normal") -> list[str]:
+    """Burned captions of the insert's line (when the render burns the narration's in), in the insert's own time."""
+    from .overlays import Event, overlay_rows
+    style = "CaptionLarge" if size == "large" else "Caption"
+    start = item.lead - (item.at - item.audio_at)
+    events = [Event(a, b, style, words) for a, b, words in caption_cues(item.text, start, start + item.voice_seconds, language)]
+    return overlay_rows(events, 0.0, item.seconds) if item.voice_seconds > 0 else []
+
+
+def captions_for(run_dir: Path, language: str, inserts: Sequence[Insert | dict[str, Any]]) -> str | None:
+    """The project's captions as the film with ``inserts`` plays them; None when the project has none."""
+    try:
+        text = (run_dir / captions_name(language)).read_text(encoding="utf-8-sig")
+    except OSError:
+        return None
+    return film_captions(text, inserts, language) if inserts else text
+
+
+# ------------------------------------------------------------------------------------------------------------ audio
+# The narration fades out and back in over this either side of an insert (it is in a pause there already).
+SPLICE_FADE = 0.005
+
+
+def _faded(chunk: bytes, *, out: bool) -> bytes:
+    values = array("h")
+    values.frombytes(chunk)
+    if sys.byteorder != "little":
+        values.byteswap()
+    count = len(values)
+    for index in range(count):
+        weight = (count - index) / (count + 1) if out else (index + 1) / (count + 1)
+        values[index] = round(values[index] * weight)
+    if sys.byteorder != "little":
+        values.byteswap()
+    return values.tobytes()
+
+
+def splice(narration: Path, inserts: Sequence[Insert], output: Path) -> None:
+    """``narration`` (48 kHz mono 16-bit) with each insert's span put in at its ``sample``: silence, the CTA line after
+    its lead, silence; ``frames`` x 1600 samples, so everything after it moves exactly as far as the picture does."""
+    fade = round(SPLICE_FADE * RATE)
+    with wave.open(str(narration), "rb") as source:
+        if source.getframerate() != RATE or source.getnchannels() != 1 or source.getsampwidth() != 2:
+            raise DocuError("narration.wav phải là 48 kHz mono 16-bit; hãy tạo lại lời đọc")
+        partial = output.with_name(output.name + ".partial")
+        available = source.getnframes()
+        position = 0
+
+        def copy(until: int, write: Callable[[bytes], None]) -> None:
+            nonlocal position
+            while position < until:
+                take = min(until - position, 1 << 20)
+                if position < available:
+                    chunk = source.readframes(min(take, available - position))
+                    if not chunk:
+                        raise DocuError("narration.wav bị cắt cụt; hãy tạo lại lời đọc")
+                    write(chunk)
+                    position += len(chunk) // 2
+                else:
+                    write(b"\x00\x00" * take)
+                    position += take
+
+        with wave.open(str(partial), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(RATE)
+            for item in sorted(inserts, key=lambda entry: entry.audio_at):
+                target = item.sample if item.sample >= 0 else item.frame * SAMPLES_PER_FRAME
+                copy(max(position, target - fade), out.writeframes)
+                copy(target, lambda chunk: out.writeframes(_faded(chunk, out=True)))
+                block = item.frames * SAMPLES_PER_FRAME
+                lead = min(block, round(item.lead * RATE))
+                body = b""
+                if item.voice:
+                    voice, rate = read_wav(Path(item.voice))
+                    if rate != RATE:
+                        raise DocuError("Giọng CTA phải là 48 kHz; hãy tạo lại giọng CTA (set_cta)")
+                    if sys.byteorder != "little":
+                        voice.byteswap()
+                    body = voice.tobytes()[: (block - lead) * 2]
+                out.writeframes(b"\x00\x00" * lead + body + b"\x00\x00" * (block - lead - len(body) // 2))
+                copy(min(available, position + fade) if position < available else position,
+                     lambda chunk: out.writeframes(_faded(chunk, out=False)))
+            copy(available, out.writeframes)
+    partial.replace(output)
+
+
+def splice_key(narration: Path, inserts: Sequence[Insert]) -> dict[str, Any]:
+    stat = narration.stat()
+    voices = []
+    for item in inserts:
+        if item.voice and Path(item.voice).is_file():
+            info = Path(item.voice).stat()
+            voices.append([item.voice, info.st_size, info.st_mtime_ns])
+    return {"recipe": "cta-splice-v1", "narration": [str(narration), stat.st_size, stat.st_mtime_ns],
+            "inserts": [[item.kind, item.frame, item.frames, item.lead, item.sample] for item in inserts], "voices": voices}
+
+
+# A click as the cursor presses the button (only when the graphic is drawn): the mix places it at its UI level and
+# CLICK_DB lower still, well under the voice.
+CLICK_DB = -6.0
+
+
+def click_times(inserts: Sequence[Insert | dict[str, Any]]) -> list[float]:
+    """When each insert's cursor clicks, in film time."""
+    return [round(start + CLICK[kind], 3) for kind, start, _end in film_spans(inserts)]
+
+
+# ---------------------------------------------------------------------------------------------------------- graphic
+# When things happen in an insert (seconds from its start).
+CARD_IN = 0.15
+SLIDE = 0.35
+RISE = 24
+FADE_IN, FADE_OUT = 0.25, 0.30
+CURSOR_IN = {"mid": 0.50, "end": 1.30}
+CURSOR_MOVE = 0.55
+CLICK = {"mid": 1.10, "end": 1.95}
+POP = {"mid": 1.35, "end": 0.45}
+BELL = {"mid": 1.60, "end": 2.25}
+# Colours (&HBBGGRR&): the HUD's slate box and yellow accent, a red button turning grey, the HUD cyan for "liked".
+SLATE = "&H2A170F&"
+SLATE_ALPHA = "&H1A&"
+YELLOW = "&H22C8FA&"
+CYAN = "&HF5D622&"
+RED = "&H2B2DE0&"
+GREY = "&H5A4E44&"
+GREY_TEXT = "&HE0DAD3&"
+WHITE = "&HFFFFFF&"
+DARK = "&H1E140C&"
+KAPPA = 0.5523
+
+
+def _n(value: float) -> str:
+    return f"{value:.1f}".rstrip("0").rstrip(".")
+
+
+def rounded(w: float, h: float, r: float) -> str:
+    """An ASS drawing: a ``w`` x ``h`` rectangle with corners of radius ``r``, its top-left at 0,0."""
+    r = min(r, w / 2, h / 2)
+    k = r * (1 - KAPPA)
+    pts = [f"m {_n(r)} 0", f"l {_n(w - r)} 0", f"b {_n(w - k)} 0 {_n(w)} {_n(k)} {_n(w)} {_n(r)}", f"l {_n(w)} {_n(h - r)}",
+           f"b {_n(w)} {_n(h - k)} {_n(w - k)} {_n(h)} {_n(w - r)} {_n(h)}", f"l {_n(r)} {_n(h)}",
+           f"b {_n(k)} {_n(h)} 0 {_n(h - k)} 0 {_n(h - r)}", f"l 0 {_n(r)}", f"b 0 {_n(k)} {_n(k)} 0 {_n(r)} 0"]
+    return " ".join(pts)
+
+
+def _scaled(path: str, scale: float) -> str:
+    return re.sub(r"-?\d+(?:\.\d+)?", lambda m: _n(float(m.group(0)) * scale), path)
+
+
+# Icons on a 64-unit grid.
+THUMB = ("m 4 30 l 15 30 l 15 60 l 4 60 l 4 30 "
+         "m 19 30 l 30 8 b 32 3 41 3 41 11 l 39 24 l 55 24 b 61 24 64 30 62 35 l 57 54 b 56 58 53 60 49 60 l 19 60 l 19 30")
+BELL_SHAPE = ("m 32 4 b 35 4 37 6 37 9 b 47 12 51 20 51 30 l 51 42 l 58 50 l 6 50 l 13 42 l 13 30 b 13 20 17 12 27 9 "
+              "b 27 6 29 4 32 4 m 25 53 l 39 53 b 39 58 35 61 32 61 b 29 61 25 58 25 53")
+CURSOR = "m 0 0 l 0 40 l 10 31 l 17 47 l 24 44 l 17 28 l 30 28 l 0 0"
+BUBBLE = ("m 10 4 l 54 4 b 59 4 62 7 62 12 l 62 38 b 62 43 59 46 54 46 l 28 46 l 15 58 l 17 46 l 10 46 "
+          "b 5 46 2 43 2 38 l 2 12 b 2 7 5 4 10 4")
+# libass centres a drawing on the box from 0,0 to its far corner, so the dots start at 0,0 and are placed on their own.
+DOTS = "m 0 0 l 6 0 l 6 6 l 0 6 l 0 0 m 11 0 l 17 0 l 17 6 l 11 6 l 11 0 m 22 0 l 28 0 l 28 6 l 22 6 l 22 0"
+
+
+def _ms(seconds: float) -> int:
+    return max(0, round(seconds * 1000))
+
+
+def _clock(seconds: float) -> str:
+    seconds = max(0.0, seconds)
+    return f"{int(seconds // 3600)}:{int(seconds // 60) % 60:02d}:{seconds % 60:05.2f}"
+
+
+def labels(language: str, label: str | None = None) -> dict[str, str]:
+    found = dict(LABELS.get(language, LABELS["en"]))
+    if label:
+        found["comment"] = label
+    return found
+
+
+def insert_ass(kind: str, language: str, seconds: float, *, bar: int = 0, label: str | None = None, graphic: bool = True,
+               caption_rows: Sequence[str] = ()) -> str | None:
+    """What the insert draws over its footage: the card when the render's graphics are on, and its line's captions
+    when they are burned in (``overlays.overlay_rows``); None when it draws nothing."""
+    if not graphic and not caption_rows:
+        return None
+    return graphic_ass(kind, language, seconds, bar=bar, captions=bool(caption_rows), label=label, draw=graphic,
+                       rows=caption_rows)
+
+
+def graphic_ass(kind: str, language: str, seconds: float, *, bar: int = 0, captions: bool = False, label: str | None = None,
+                draw: bool = True, rows: Sequence[str] = ()) -> str:
+    """The insert's animated card as an ASS file (1920x1080) for ``seconds``: lower left, inside the safe area and above
+    any letterbox bar (and above burned captions when ``captions``). ``rows``: more Dialogue rows (burned captions,
+    in ``overlays.styles``); ``draw=False`` leaves the card out."""
+    from .overlays import styles
+    words = labels(language, label)
+    end = seconds - CARD_IN
+    left = 96
+    bottom = 1080 - bar - (196 if captions else 78)
+    pill_w, pill_h = 300, 62
+    if kind == "mid":
+        width, height = 560, 116
+        pill_x, pill_y = left + 128, bottom - height + (height - pill_h) / 2
+    else:
+        width = max(640, 172 + round(19.5 * len(words["comment"])))
+        height = 196
+        pill_x, pill_y = left + 128, bottom - pill_h - 26
+    top = bottom - height
+    head = ("[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n"
+            "[V4+ Styles]\n"
+            "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, "
+            "Shadow, Alignment, MarginL, MarginR, MarginV\n"
+            "Style: Cta,Segoe UI,30,&H00FFFFFF,&H00000000,&H00000000,1,0,1,0,0,7,0,0,0\n"
+            + (styles(bar) if rows else "") +
+            "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    if not draw:
+        return head + "".join(rows)
+    start, stop = _clock(CARD_IN), _clock(end)
+    drawn: list[str] = []
+
+    def line(layer: int, x: float, y: float, body: str, *, an: int = 7, extra: str = "", drawing: bool = True) -> None:
+        # The card rises into place (never from outside the safe area) as it fades in.
+        move = f"\\move({_n(x)},{_n(y + RISE)},{_n(x)},{_n(y)},0,{_ms(SLIDE)})"
+        fade = f"\\fad({_ms(FADE_IN)},{_ms(FADE_OUT)})"
+        shape = f"\\p1}}{body}{{\\p0}}" if drawing else f"}}{body}"
+        drawn.append(f"Dialogue: {layer},{start},{stop},Cta,,0,0,0,,{{\\an{an}{move}{fade}\\bord0\\shad0{extra}{shape}\n")
+
+    def at(seconds_in: float) -> int:
+        return _ms(seconds_in - CARD_IN)
+
+    # The card and its accent bar.
+    line(0, left, top, rounded(width, height, 18), extra=f"\\1c{SLATE}\\1a{SLATE_ALPHA}")
+    line(1, left + 12, top + 16, rounded(6, height - 32, 3), extra=f"\\1c{YELLOW}")
+    click = at(CLICK[kind])
+    press = f"\\t({click - 70},{click},\\fscx93\\fscy93)\\t({click},{click + 130},\\fscx100\\fscy100)"
+    pill_cx, pill_cy = pill_x + pill_w / 2, pill_y + pill_h / 2
+    # The button: red SUBSCRIBE, pressed by the cursor, then grey SUBSCRIBED. The grey button is there, under the red
+    # one, from the click; the red one fades off it. The words swap without both ever showing at once.
+    under = f"\\alpha&HFF&\\t({click},{click + 1},\\alpha&H00&)"
+    line(2, pill_cx, pill_cy, rounded(pill_w, pill_h, pill_h / 2), an=5, extra=f"\\1c{GREY}{press}{under}")
+    line(3, pill_cx, pill_cy, rounded(pill_w, pill_h, pill_h / 2), an=5,
+         extra=f"\\1c{RED}{press}\\t({click},{click + 140},\\alpha&HFF&)")
+    line(4, pill_cx, pill_cy, words["subscribe"], an=5, drawing=False,
+         extra=f"\\fs30\\fsp2\\1c{WHITE}{press}\\t({click},{click + 80},\\alpha&HFF&)")
+    line(4, pill_cx, pill_cy, words["subscribed"], an=5, drawing=False,
+         extra=f"\\fs30\\fsp2\\1c{GREY_TEXT}{press}\\alpha&HFF&\\t({click + 70},{click + 190},\\alpha&H00&)")
+    # The bell beside the button, swinging once the viewer has subscribed.
+    bell = at(BELL[kind])
+    bell_x, bell_y = pill_x + pill_w + 46, pill_cy
+    swing = "".join(f"\\t({bell + 110 * i},{bell + 110 * (i + 1)},\\frz{angle})" for i, angle in enumerate((14, -11, 7, -4, 0)))
+    line(3, bell_x, bell_y, _scaled(BELL_SHAPE, 0.72), an=5, extra=f"\\1c{WHITE}\\org({_n(bell_x)},{_n(bell_y - 22)}){swing}")
+    pop = at(POP[kind])
+    if kind == "mid":
+        # The thumbs-up left of the button: it pops and turns the HUD cyan.
+        thumb_x, thumb_y = left + 72, pill_cy
+        line(3, thumb_x, thumb_y, _scaled(THUMB, 0.86), an=5,
+             extra=f"\\1c{WHITE}\\t({pop},{pop + 140},\\fscx128\\fscy128\\1c{CYAN})\\t({pop + 140},{pop + 300},\\fscx100\\fscy100)")
+    else:
+        # The comment bubble and its line above the button.
+        bubble_x, bubble_y = left + 72, top + 52
+        line(3, bubble_x, bubble_y, _scaled(BUBBLE, 0.86), an=5,
+             extra=f"\\1c{CYAN}\\fscx0\\fscy0\\t({pop},{pop + 160},\\fscx115\\fscy115)\\t({pop + 160},{pop + 300},\\fscx100\\fscy100)")
+        # The bubble is centred on 31,29 of its grid; its body's middle is 32,25.
+        line(4, bubble_x + 0.86, bubble_y - 4 * 0.86, _scaled(DOTS, 0.86), an=5,
+             extra=f"\\1c{DARK}\\fscx0\\fscy0\\t({pop},{pop + 160},\\fscx115\\fscy115)\\t({pop + 160},{pop + 300},\\fscx100\\fscy100)")
+        line(3, left + 128, bubble_y, words["comment"], an=4, drawing=False,
+             extra=f"\\fs38\\b1\\1c{WHITE}\\alpha&HFF&\\t({pop},{pop + 300},\\alpha&H00&)")
+    # The cursor: in from the lower right, onto the button, a click, then away.
+    cursor_in, cursor_at = CURSOR_IN[kind], pill_cx + 70
+    cursor_y = pill_cy + 4
+    cursor_out = min(end, CLICK[kind] + 0.75)
+    drawn.append(f"Dialogue: 5,{_clock(cursor_in)},{_clock(cursor_out)},Cta,,0,0,0,,"
+                f"{{\\an7\\move({_n(cursor_at + 150)},{_n(cursor_y + 40)},{_n(cursor_at)},{_n(cursor_y)},0,{_ms(CURSOR_MOVE)})"
+                f"\\fad(150,200)\\bord2\\3c{DARK}\\shad0\\1c{WHITE}\\fscx90\\fscy90"
+                f"\\t({_ms(CLICK[kind] - cursor_in) - 70},{_ms(CLICK[kind] - cursor_in)},\\fscx80\\fscy80)"
+                f"\\t({_ms(CLICK[kind] - cursor_in)},{_ms(CLICK[kind] - cursor_in) + 130},\\fscx90\\fscy90)\\p1}}{CURSOR}{{\\p0}}\n")
+    return head + "".join(drawn) + "".join(rows)
+
+
+def card_box(kind: str, language: str, *, bar: int = 0, captions: bool = False, label: str | None = None) -> tuple[int, int, int, int]:
+    """The card's box in the 1920x1080 frame (x, y, w, h), as ``graphic_ass`` draws it, with a few pixels round it."""
+    words = labels(language, label)
+    bottom = 1080 - bar - (196 if captions else 78)
+    width, height = (560, 116) if kind == "mid" else (max(640, 172 + round(19.5 * len(words["comment"]))), 196)
+    margin = 8
+    return 96 - margin, bottom - height - margin, width + 2 * margin, height + 2 * margin
+
+
+# The card as a still for the editor (its look once the button is pressed), this far into the insert.
+STILL_AT = {"mid": 2.6, "end": 3.4}
+
+
+def card_png(ffmpeg: Path, folder: Path, kind: str, language: str, seconds: float, *, bar: int = 0, label: str | None = None,
+             cancelled: Callable[[], bool] = lambda: False) -> tuple[Path, tuple[int, int, int, int]]:
+    """The insert's card, pressed, as a PNG with its transparency (for the editor's layered draft, which lays stills
+    over the film). Returns the file and the card's box in the frame."""
+    import subprocess
+    text = graphic_ass(kind, language, seconds, bar=bar, label=label)
+    box = card_box(kind, language, bar=bar, label=label)
+    key = hashlib.sha256(json.dumps([text, box, STILL_AT[kind]]).encode("utf-8")).hexdigest()[:10]
+    out = folder / f"cta_{kind}_{key}.png"
+    if out.is_file() and out.stat().st_size > 0:
+        return out, box
+    folder.mkdir(parents=True, exist_ok=True)
+    ass = folder / f"cta_{kind}_{key}.ass"
+    ass.write_text(text, encoding="utf-8")
+    x, y, w, h = box
+    at = min(STILL_AT[kind], max(0.0, seconds - 2 * CARD_IN - FADE_OUT))
+    partial = folder / f"cta_{kind}_{key}.partial.png"
+    if cancelled():
+        raise DocuError("Đã hủy")
+    # Run inside the folder with relative names: a filter's file name would need escaping (drive colons, quotes in a path).
+    done = subprocess.run([str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", "-f", "lavfi", "-i",
+                           f"color=c=black@0.0:s=1920x1080:r={FPS},format=rgba", "-vf",
+                           f"subtitles={ass.name}:alpha=1,trim=start={at:.3f},setpts=PTS-STARTPTS,crop={w}:{h}:{x}:{y}",
+                           "-frames:v", "1", partial.name], cwd=folder, capture_output=True, timeout=120,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    ass.unlink(missing_ok=True)
+    if done.returncode != 0 or not partial.is_file():
+        partial.unlink(missing_ok=True)
+        raise DocuError("Không tạo được ảnh thẻ CTA: " + " ".join(done.stderr.decode("utf-8", "replace").split())[-200:])
+    partial.replace(out)
+    return out, box
+
+
+def layout_key(inserts: Sequence[dict[str, Any]]) -> list[tuple[Any, ...]]:
+    """What two renders' CTAs must share for their films to line up: where each goes in, and for how long."""
+    return sorted((item.get("kind"), item.get("frame"), item.get("frames"), item.get("sample", -1)) for item in inserts)
+
+
+# ----------------------------------------------------------------------------------------------------------- record
+def record_path(run_dir: Path) -> Path:
+    return work_dir(run_dir) / "render" / RECORD
+
+
+def write_record(run_dir: Path, inserts: Sequence[Insert], *, graphics: bool, language: str) -> dict[str, Any]:
+    value = {"schema_version": 1, "graphics": graphics, "language": language, "inserts": [item.to_json() for item in inserts],
+             "spans": [[kind, start, end] for kind, start, end in film_spans(inserts)]}
+    write_json(record_path(run_dir), value)
+    return value
+
+
+def record_of(run_dir: Path, film: Path | None = None) -> dict[str, Any]:
+    """What a render placed: a kept render's own record (``renders/<name>.json`` key ``cta``), else the last render's;
+    empty for a render from before CTAs."""
+    if film is not None and film.parent.name == "renders":
+        saved = read_json(film.with_suffix(".json"))
+        record = saved.get("cta") if isinstance(saved, dict) else None
+    else:
+        record = read_json(record_path(run_dir))
+    return record if isinstance(record, dict) else {}
+
+
+def placed(run_dir: Path, film: Path | None = None) -> list[dict[str, Any]]:
+    """The inserts a render placed (``record_of``)."""
+    inserts = record_of(run_dir, film).get("inserts")
+    return [item for item in inserts if isinstance(item, dict) and isinstance(item.get("frame"), int)
+            and isinstance(item.get("frames"), int) and item.get("kind") in KINDS] if isinstance(inserts, list) else []
+
+
+def card_words(run_dir: Path, film: Path | None = None) -> list[str]:
+    """The words the CTA cards of a render draw (its own words for check_film, never flagged as burned-in text)."""
+    record = record_of(run_dir, film)
+    if not record.get("graphics"):
+        return []
+    words: list[str] = []
+    for item in placed(run_dir, film):
+        found = labels(str(record.get("language") or "en"), str(item.get("label") or "") or None)
+        words += [found["subscribe"], found["subscribed"]] + ([found["comment"]] if item.get("kind") == "end" else [])
+    return words
+
+
+def summary(record: dict[str, Any]) -> list[dict[str, Any]]:
+    """A render's CTAs for its status and MCP: where each starts in the film, how long, and what is under it."""
+    spans = {kind: (start, end) for kind, start, end in (record.get("spans") or [])}
+    found = []
+    for item in record.get("inserts") or []:
+        picture = item.get("picture") or {}
+        start, end = spans.get(item.get("kind"), (None, None))
+        found.append({"kind": item.get("kind"), "after_scene": item.get("after_scene"), "film_start": start, "film_end": end,
+                      "seconds": item.get("seconds"), "picture": {key: picture.get(key) for key in ("tier", "source_id", "start", "end", "note")},
+                      "graphics": record.get("graphics"), "warnings": item.get("warnings") or []})
+    return found
+
+
+def describe(run_dir: Path, plan: dict[str, Any] | None, timeline: dict[str, Any] | None, language: str) -> dict[str, Any]:
+    """The project's CTAs for MCP: the options, each line's voice and, with a plan, where each goes and for how long."""
+    options = load_options(run_dir)
+    result: dict[str, Any] = {"options": options}
+    if not isinstance(timeline, dict):
+        return result
+    result["voice"] = voice_state(run_dir, timeline, options, language)
+    if isinstance(plan, dict) and wanted(options):
+        try:
+            inserts = layout(run_dir, plan, timeline, options, language, need_voice=False)
+        except DocuError as error:
+            result["placement_error"] = error.message
+            return result
+        spans = {kind: (start, end) for kind, start, end in film_spans(inserts)}
+        total = float(plan.get("duration") or 0.0)
+        result["placement"] = [{"kind": item.kind, "after_scene": item.after_scene, "rule": item.rule,
+                                "film_start": round(spans[item.kind][0], 3), "seconds": round(item.seconds, 3),
+                                "share_of_film": round(item.at / total, 3) if total else None,
+                                "estimated": not bool(item.voice), "warnings": item.warnings} for item in inserts]
+        result["added_seconds"] = round(sum(item.seconds for item in inserts), 3)
+    return result
+
+
+__all__ = ["Insert", "auto_boundary", "film_captions", "film_plan", "film_timeline", "graphic_ass", "layout", "load_options",
+           "pick_picture", "placed", "save_options", "shift", "speak", "splice"]
+

@@ -24,7 +24,7 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
-from . import archives, clean, filmqa, look, overlays, roughcut, sheets, shots, textcheck, visual
+from . import archives, clean, cta, filmqa, look, overlays, roughcut, sheets, shots, textcheck, visual
 from .project import DocuError, captions_name, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
 RENDERS = "renders"
@@ -168,8 +168,9 @@ def _film(run: Path, render: Any) -> Path:
     return film
 
 
-def _intended(run: Path) -> list[str]:
-    """The film's own words: number cards and lower thirds, labels, the end card's credits, the title."""
+def _intended(run: Path, film: Path | None = None) -> list[str]:
+    """The film's own words: number cards and lower thirds, labels, the end card's credits, the title, and the words
+    of the CTA cards ``film`` drew (#1223)."""
     words: list[str] = []
     script = _json(script_path(run)) or {}
     words.append(str(script.get("project_title") or ""))
@@ -184,14 +185,17 @@ def _intended(run: Path) -> list[str]:
     words += [str(label.get("text") or "") for label in roughcut.load_labels(run)]
     spec = load_spec(spec_path(run))
     words += [roughcut.credit_line(item, language=spec.language) for item in roughcut.credits(spec)] + ["Footage", "Bildmaterial"]
+    words += cta.card_words(run, film)
     return [word for word in words if word.strip()]
 
 
 def _render_plan(run: Path, film: Path) -> dict[str, Any]:
-    """The plan ``film`` was rendered from: a kept render's own copy, else the project's plan."""
+    """The plan ``film`` was rendered from, at the film's times: a kept render's own copy, else the project's plan,
+    with the CTA inserts the render placed (#1223) as slices of kind ``cta`` and everything after them moved on."""
     saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
     plan = (saved or {}).get("plan") if isinstance(saved, dict) else None
-    return plan if isinstance(plan, dict) else _json(run / visual.PLAN) or {}
+    plan = plan if isinstance(plan, dict) else _json(run / visual.PLAN) or {}
+    return cta.film_plan(plan, cta.placed(run, film)) if plan else plan
 
 
 def _cuts(run: Path, plan: dict[str, Any]) -> dict[str, list[float]]:
@@ -330,7 +334,7 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
     duration = probe_duration_ms(ffprobe, film) / 1000
     out = run / QA / (film.stem if film.parent.name == RENDERS else "documentary")
     plan = _render_plan(run, film)
-    intended = _intended(run)
+    intended = _intended(run, film)
     basis = check_basis(run, film, plan, duration, intended)
     partial, full_because = None, None
     if only_changed is True or named:
@@ -396,7 +400,7 @@ def save_render(run: Path, name: Any, status: dict[str, Any]) -> dict[str, Any]:
         "schema_version": 1, "name": chosen, "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "duration": status.get("duration"), "options": overlays.load_options(run), "plan": _json(run / visual.PLAN),
         "audio_mix": _json(report), "description": (run / "description.txt").read_text(encoding="utf-8")
-        if (run / "description.txt").is_file() else None})
+        if (run / "description.txt").is_file() else None, "cta": _json(cta.record_path(run))})
     return {"name": chosen, "video": str(target)}
 
 
@@ -433,7 +437,8 @@ def _used_sources(plan: dict[str, Any]) -> list[str]:
     for scene in plan.get("scenes", []):
         for piece in sorted(scene.get("slices", []), key=lambda item: float(item.get("at") or 0)):
             source_id = piece.get("source_id")
-            if source_id is None or source_id == "" or piece.get("kind"):
+            # A CTA insert (#1223) shows footage of a source too.
+            if source_id is None or source_id == "" or piece.get("kind") not in (None, "cta"):
                 continue
             if type(source_id) is not str or not _PLAN_SOURCE_ID.fullmatch(source_id):
                 raise DocuError(f"Kế hoạch hình ảnh của bản dựng này hỏng: cảnh {str(scene.get('scene_id'))[:40]} dùng nguồn "
@@ -499,6 +504,9 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     plan = (saved or {}).get("plan") if isinstance(saved, dict) and isinstance(saved.get("plan"), dict) else _json(run / visual.PLAN)
     if not isinstance(plan, dict):
         raise DocuError("Dự án chưa có kế hoạch hình ảnh")
+    # The film's CTA inserts (#1223): its chapters and captions come after them.
+    inserts = cta.placed(run, film)
+    plan = cta.film_plan(plan, inserts)
     spec = load_spec(spec_path(run))
     by_id: dict[str, Any] = {source.id: source for source in spec.sources}
     used = _used_sources(plan)
@@ -515,8 +523,9 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     problems = [f"tiêu đề dài {len(title)} ký tự (YouTube tối đa 100, nên ≤ 65): {title}" for title in titles if len(title) > 65]
     if any(len(title) > 100 for title in titles):
         raise DocuError("Tiêu đề YouTube tối đa 100 ký tự")
-    timeline = _json(run / visual.TIMELINE) or {}
-    starts = {scene["scene_id"]: float(scene["start"]) for scene in timeline.get("scenes", []) if "start" in scene}
+    timeline = cta.film_timeline(_json(run / visual.TIMELINE) or {}, inserts)
+    starts = {scene["scene_id"]: float(scene["start"]) for scene in timeline.get("scenes", []) if "start" in scene
+              and not scene.get("cta")}
     chapters = args.get("chapters")
     lines = []
     if chapters:
@@ -570,7 +579,9 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     for stale in out.glob("04_captions_*.srt"):
         if stale.name != f"04_{name}":
             stale.unlink(missing_ok=True)
-    if captions.is_file():
+    if captions.is_file() and inserts:
+        (out / f"04_{name}").write_text(cta.captions_for(run, spec.language, inserts) or "", encoding="utf-8", newline="\n")
+    elif captions.is_file():
         shutil.copy2(captions, out / f"04_{name}")
     video = out / "00_video.mp4"
     video.unlink(missing_ok=True)

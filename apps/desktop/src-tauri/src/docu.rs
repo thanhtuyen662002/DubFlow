@@ -515,6 +515,9 @@ const RENDER_JOB: Job = Job { work: ".dubflow-work/render", busy: "Bản nháp c
 const VISUAL_JOB: Job = Job { work: ".dubflow-work/visual", busy: "Kế hoạch hình ảnh của dự án này đang được lập",
     starting: "Đang khởi động lập kế hoạch hình ảnh…", cannot: "Không chạy được bộ lập kế hoạch hình ảnh",
     cancelled: "Đã hủy lập kế hoạch hình ảnh.", stopped: "Bộ lập kế hoạch hình ảnh đã dừng. Hãy thử lại." };
+const CTA_JOB: Job = Job { work: ".dubflow-work/cta", busy: "Giọng các câu CTA của dự án này đang được tạo",
+    starting: "Đang khởi động giọng các câu CTA…", cannot: "Không chạy được bộ tạo giọng CTA",
+    cancelled: "Đã hủy tạo giọng CTA.", stopped: "Bộ tạo giọng CTA đã dừng. Hãy thử lại." };
 
 /// Run `python -B -m engine.dubflow.docu <args>` in the background with a status file the page polls; one at a time per kind.
 fn spawn_job(dir: &Path, job: &Job, args: Vec<OsString>) -> Result<(), String> {
@@ -578,6 +581,36 @@ pub fn docu_narrate(dir: String, voice: String, speed: f64, vibi: Option<Value>,
     if !speed.is_finite() || !(SPEEDS.0..=SPEEDS.1).contains(&speed) { return Err(fail("Tốc độ đọc phải từ 0,8 đến 1,2")); }
     if !dir.join("documentary_script.json").is_file() { return Err(fail("Hãy viết và lưu kịch bản trước khi tạo lời đọc")); }
     spawn_job(&dir, &NARRATION_JOB, narration_args(&dir, &root, &control_root()?.join("models"), &voice, speed))
+}
+
+/// Read the project's CTA lines (Issue #1223, ADR-0073) in the background, in the voice, settings and key plan its
+/// narration was read with: a cloud narration's `vibi_voice.json` is copied to the CTA job's folder (the narration's own
+/// stays untouched) and read back with the keys saved today, which go to the engine through its environment only.
+#[tauri::command]
+pub fn docu_cta_voice(dir: String) -> Result<(), String> {
+    let dir = docu_dir(&dir)?;
+    if !dir.join("master_audio_timeline.json").is_file() { return Err(fail("Hãy tạo lời đọc trước khi đặt CTA")); }
+    let root = version_root()?;
+    let models = control_root()?.join("models");
+    let work = dir.join(CTA_JOB.work);
+    let mut args: Vec<OsString> = vec!["-B".into(), "-m".into(), "engine.dubflow.docu".into(), "cta-voice".into(), "--run-dir".into(), dir.clone().into(),
+        "--app-root".into(), root.join("app").into(), "--model-root".into(), models.into(),
+        "--ffmpeg".into(), root.join("runtime/media/ffmpeg.exe").into()];
+    let narration = dir.join(NARRATION_JOB.work).join("vibi_voice.json");
+    let Ok(metadata) = fs::symlink_metadata(&narration) else { return spawn_job(&dir, &CTA_JOB, args) };
+    if crate::edit::is_link(&metadata) || !metadata.is_file() || metadata.len() > 64 * 1024 {
+        return Err(fail("Cài đặt giọng đám mây của lời đọc không an toàn hoặc quá lớn; hãy tạo lại lời đọc"));
+    }
+    let bytes = fs::read(&narration).map_err(|_| fail("Không đọc được cài đặt giọng đám mây của lời đọc"))?;
+    fs::create_dir_all(&work).map_err(|_| fail("Không tạo được thư mục làm việc"))?;
+    let copy = work.join("vibi_voice.json");
+    if fs::symlink_metadata(&copy).is_ok_and(|found| crate::edit::is_link(&found) || !found.is_file()) {
+        return Err(fail("Tệp cài đặt giọng CTA không an toàn (lối tắt hoặc thư mục)"));
+    }
+    fs::write(&copy, bytes).map_err(|_| fail("Không ghi được cài đặt giọng CTA"))?;
+    let (extra, secrets) = crate::vibi::narration_again(&work)?.ok_or_else(|| fail("Không đọc được cài đặt giọng đám mây của lời đọc"))?;
+    args.extend(extra);
+    spawn_job_with(&dir, &CTA_JOB, args, secrets)
 }
 
 #[tauri::command]

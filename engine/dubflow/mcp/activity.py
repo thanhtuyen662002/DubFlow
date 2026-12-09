@@ -90,6 +90,8 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "adjust_pacing_and_transitions": lambda: "Đổi nhịp cắt và lập lại kế hoạch",
         "set_framing": lambda: f"Đổi khung hình: {arg('preset', 20)}",
         "set_render_options": lambda: "Đổi thẻ số liệu, phụ đề hoặc nhạc nền của bản nháp",
+        "set_cta": lambda: "Xem lời kêu gọi (CTA) của phim" if not any(key in args for key in ("enabled", "mid", "end", "request"))
+                           else "Đặt lời kêu gọi đăng ký, bình luận (CTA) của phim",
         "get_plan_options": lambda: "Xem tùy chọn kế hoạch hình ảnh",
         "set_plan_options": lambda: "Đổi tùy chọn kế hoạch hình ảnh",
         "set_scene_graphic": lambda: f"Đổi đồ họa của cảnh {arg('scene_id', 20)}",

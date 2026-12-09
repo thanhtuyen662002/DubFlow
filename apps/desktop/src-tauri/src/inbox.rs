@@ -36,6 +36,9 @@ const PACKAGE_KEYS: [&str; 8] = ["outputPath", "intro", "outro", "voiceId", "spe
 /// What an agent's documentary narration may ask (`docu.rs::docu_narrate`, Issue #1147): the project, and the English
 /// voice and speed read when the cloud voice cannot be.
 const NARRATE_KEYS: [&str; 3] = ["dir", "voice", "speed"];
+/// What an agent's documentary CTA lines may ask (`docu.rs::docu_cta_voice`, Issue #1223): the project only; the lines
+/// are read in the voice and key plan its narration was read with.
+const CTA_KEYS: [&str; 1] = ["dir"];
 /// The cloud voice's services an agent's run may name; "profile" follows the profile's switch for that tool.
 const RUN_VOICE_SERVICES: [&str; 3] = ["profile", "vibi", "elevenlabs"];
 const OPTION_KEYS: [&str; 10] = ["dub", "voice_id", "source_language", "burn_in", "blur_auto", "separate_background", "multi_voice",
@@ -147,6 +150,7 @@ pub enum Taken {
     Compilation(ToolRequest),
     Package(ToolRequest),
     DocuNarrate(ToolRequest),
+    DocuCta(ToolRequest),
 }
 
 impl Taken {
@@ -157,7 +161,7 @@ impl Taken {
             Taken::ProductMatch(request) => &request.id,
             Taken::ProductRender(request) => &request.id,
             Taken::VoiceCredits(request) => &request.id,
-            Taken::Compilation(request) | Taken::Package(request) | Taken::DocuNarrate(request) => &request.id,
+            Taken::Compilation(request) | Taken::Package(request) | Taken::DocuNarrate(request) | Taken::DocuCta(request) => &request.id,
         }
     }
 }
@@ -265,6 +269,7 @@ fn read_request(path: &Path, name: &str) -> Result<Taken, String> {
         Some("compilation") if size <= MAX_BYTES => parse_tool(&value, id, "compilation", &COMPILATION_KEYS).map(Taken::Compilation),
         Some("package") if size <= MAX_BYTES => parse_tool(&value, id, "package", &PACKAGE_KEYS).map(Taken::Package),
         Some("docu_narrate") if size <= MAX_BYTES => parse_tool(&value, id, "docu_narrate", &NARRATE_KEYS).map(Taken::DocuNarrate),
+        Some("docu_cta") if size <= MAX_BYTES => parse_tool(&value, id, "docu_cta", &CTA_KEYS).map(Taken::DocuCta),
         _ if size > MAX_BYTES => Err("request is larger than 64 KiB".into()),
         _ => parse_request(&value, id).map(Taken::Dubbing),
     }
@@ -789,11 +794,13 @@ mod tests {
         let package = json!({"outputPath": r"D:\x\final_vi.mp4", "intro": "Mở đầu.", "outro": "", "voiceId": "vi-a", "speed": 1.0,
             "music": null, "musicVolume": 0.15, "background": "keep"});
         let narrate = json!({"dir": r"D:\docu\Phim", "voice": "am_michael", "speed": 1.0});
+        let cta = json!({"dir": r"D:\docu\Phim"});
         let good = [
             ("product_render", "mcp-20261205-100000-10000001", render.clone(), json!({"voice_service": "profile"})),
             ("compilation", "mcp-20261205-100000-10000002", compilation.clone(), json!({"voice_service": "vibi", "voice_key": 2})),
             ("package", "mcp-20261205-100000-10000003", package.clone(), json!({"voice_service": "elevenlabs"})),
             ("docu_narrate", "mcp-20261205-100000-10000004", narrate.clone(), json!({"voice_service": "profile", "voice_key": 1})),
+            ("docu_cta", "mcp-20261205-100000-10000005", cta.clone(), json!({"voice_service": "profile"})),
         ];
         let bad = [
             ("compilation", "mcp-20261205-100000-20000001", compilation.clone(), json!({}), "voice_service"),
@@ -807,6 +814,7 @@ mod tests {
             ("product_render", "mcp-20261205-100000-20000007", { let mut v = render.clone(); v["mastering"] = json!("loud"); v },
              json!({"voice_service": "profile"}), "mastering"),
             ("docu_narrate", "mcp-20261205-100000-20000008", narrate.clone(), json!({"voice_service": "vibi", "profile": "p-1234abcd"}), "profile"),
+            ("docu_cta", "mcp-20261205-100000-20000009", narrate.clone(), json!({"voice_service": "profile"}), "unknown request field"),
         ];
         for (kind, id, body, voice) in &good {
             fs::write(inbox.join(format!("{id}.json")), envelope(kind, id, body.clone(), voice.clone()).to_string()).unwrap();
@@ -817,7 +825,7 @@ mod tests {
         let taken = take_from(&inbox);
         assert_eq!(taken.len(), good.len(), "{taken:?}");
         let kinds: Vec<Value> = taken.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].clone()).collect();
-        assert_eq!(kinds, vec![json!("product_render"), json!("compilation"), json!("package"), json!("docu_narrate")]);
+        assert_eq!(kinds, vec![json!("product_render"), json!("compilation"), json!("package"), json!("docu_narrate"), json!("docu_cta")]);
         let Taken::ProductRender(found) = &taken[0] else { panic!("render") };
         assert_eq!((found.voice_service.as_deref(), found.voice_key, &found.request), (Some("profile"), None, &render));
         let Taken::Compilation(found) = &taken[1] else { panic!("compilation") };
@@ -826,6 +834,8 @@ mod tests {
         assert_eq!((found.voice_service.as_str(), found.voice_key, &found.request), ("elevenlabs", None, &package));
         let Taken::DocuNarrate(found) = &taken[3] else { panic!("narrate") };
         assert_eq!((found.voice_service.as_str(), found.voice_key, &found.request), ("profile", Some(1), &narrate));
+        let Taken::DocuCta(found) = &taken[4] else { panic!("cta") };
+        assert_eq!((found.voice_service.as_str(), &found.request), ("profile", &cta));
         for (_, id, _, _, words) in &bad {
             let reason = fs::read_to_string(inbox.join("rejected").join(format!("{id}.json.reason.txt"))).unwrap();
             assert!(reason.contains(words), "{id}: {reason}");

@@ -63,6 +63,9 @@ def analyse(plan: dict[str, Any], cuts: dict[str, Sequence[float]], *, split_gap
     previous_shot: tuple[str, int] | None = None
     footage_count = 0
     for piece in pieces:
+        if piece.get("kind") == "cta":
+            # A CTA insert (#1223) is the film's own beat: the footage either side of it is judged as if it were not there.
+            continue
         if piece.get("kind"):
             previous, previous_shot = None, None
             continue

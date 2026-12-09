@@ -124,6 +124,9 @@ UI_SOUNDS: dict[str, tuple[str, float, float]] = {
                         "+0.3*sin(2*PI*1850*t)*exp(-38*mod(t-0.15,0.27))*gte(t,0.15)*lt(t,0.96)':s=48000:c=mono:d=1.2", 0.569, 1.2),
     "hud_slide_tick": ("aevalsrc=exprs='0.8*sin(2*PI*130*t)*exp(-38*t)+0.5*sin(2*PI*2600*t)*exp(-160*t)"
                        "+0.25*(random(5)-0.5)*exp(-12*abs(t-0.12))':s=48000:c=mono:d=0.5", 0.902, 0.5),
+    # A CTA's cursor pressing its button (#1223): a very soft, short click, its peak about -27 dBFS (well under the voice).
+    "cta_click": ("aevalsrc=exprs='0.55*sin(2*PI*2100*t)*exp(-140*t)+0.35*sin(2*PI*950*t)*exp(-90*t)"
+                  "+0.2*(random(3)-0.5)*exp(-260*t)':s=48000:c=mono:d=0.15", 0.055, 0.15),
 }
 
 

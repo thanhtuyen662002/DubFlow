@@ -66,6 +66,8 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "length, source and start, each with its own cover), edit_timeline_cuts lays cuts along the film's time across "
                 "scenes, set_source_cover sets a source's caption band and logo boxes, reset_scene_cuts gives scenes back to the plan. "
                 "Use get_frame to look at a moment, e.g. to read a foreign label before covering it. "
+                "set_cta adds a like-and-subscribe line mid-film and a comment-and-subscribe line at the end, in the narrator's "
+                "voice, as inserts: the checked picture stays as it was and everything after an insert shifts with it. "
                 "Settings profiles (one per project or channel: job defaults, folders, subtitle and cover look, AI, glossaries, "
                 "cloud voice…): list_profiles, get_profile, describe_settings, update_profile_settings (full access), "
                 "create_profile, set_active_profile; queue_dubbing_job takes profile. A profile's note is that project's working "
@@ -431,6 +433,34 @@ TOOLS = [
            "music": {"type": "string", "enum": ["generated", "file", "none"]},
            "music_path": {"type": "string", "description": "Absolute path of the user's own music file (MP3, WAV, M4A, AAC, FLAC, OGG, OPUS)"}},
           ["project"]),
+    # Issue #1223 (ADR-0073): calls to action as inserts, so the checked picture never changes.
+    _tool("set_cta", "The film's calls to action, spoken by its narrator in the narration's own voice and settings, each an "
+          "insert that never changes the checked picture: mid (a short bumper, about 4-5 s, at a scene boundary: after_scene "
+          "sc_NNN, or auto = the chapter boundary nearest 45-55 % of the runtime, else the scene boundary nearest the middle, "
+          "never in the first 60 s) and end (after the last scene, before the end card). The film after an insert starts that "
+          "much later and everything follows: captions (the line is captioned), the music (kept under it, ducked for the "
+          "voice), export_upload_package's chapters, make_edit_draft (the CTA has its own layer) and check_film. Under an "
+          "insert: the previous shot continued past its cut (same crop, a gentle push-in), else the next scene's first shot "
+          "started earlier, else unused clean footage of that chapter; never a freeze or black. With graphics on, a small "
+          "lower-left card (mid: a cursor clicks SUBSCRIBE, it turns to a grey SUBSCRIBED, a thumbs-up pops, a bell rings; "
+          "end: a comment bubble over the button; German: ABONNIEREN, ABONNIERT, Schreib's in die Kommentare) and, with sfx, "
+          "a soft click under the voice; graphics false keeps the insert and its voice without the card. Each line is written "
+          "per film in its language (one short sentence, 3-5 s spoken). Setting a line reads it at once, cached by its text "
+          "(an unchanged line costs nothing again); a cloud narration's line is read by the open DubFlow app, which holds the "
+          "keys: a request id comes back, call set_cta with it until voice.ready. With only project it shows the options, each "
+          "line's voice and where each insert would go. Then render_rough_cut.",
+          {"project": _PROJECT, "enabled": {"type": "boolean", "description": "false keeps the lines but renders no CTA"},
+           "mid": {"type": ["object", "null"], "additionalProperties": False, "description": "The mid-film CTA (null removes it)",
+                   "properties": {"after_scene": {"type": "string", "description": "auto (default) or the scene it follows, e.g. sc_034"},
+                                  "text": {"type": "string", "maxLength": 200, "description": "e.g. If you're enjoying this, "
+                                           "like the video and subscribe for more."}}},
+           "end": {"type": ["object", "null"], "additionalProperties": False, "description": "The end CTA (null removes it)",
+                   "properties": {"text": {"type": "string", "maxLength": 200, "description": "e.g. Tell us in the comments "
+                                           "which project we should visit next, and subscribe."},
+                                  "label": {"type": "string", "maxLength": 48, "description": "The bubble's words; default Tell "
+                                            "us in the comments (German: Schreib's in die Kommentare)"}}},
+           "request": {"type": "string", "description": "The request id a cloud-voice reading returned: its state and the lines' voice"}},
+          ["project"]),
     _tool("render_rough_cut", "Render documentary.mp4 from the plan and narration (unchanged slices are reused). Can take minutes. "
           "Each render replaces documentary.mp4: save_as also keeps this one as renders\\<name>.mp4 with its plan, options and mix "
           "report (list_renders; check_film and export_upload_package take the name).",
@@ -745,6 +775,49 @@ class Server:
             raise DocuError(f"Không đọc được kích thước video {video.name}")
         return int(found["width"]), int(found["height"])
 
+    def _set_cta(self, run: Path, args: dict[str, Any]) -> dict[str, Any]:
+        """MCP ``set_cta`` (Issue #1223): change the CTAs, read their lines in the narration's voice (here from the cache or
+        with the on-device voice, else through the open app, which holds the cloud keys) and say where they go."""
+        from engine.dubflow.docu import cta
+
+        data_root = self.install.model_root.parent
+        spec = load_spec(spec_path(run))
+        timeline = cta.read_json(run / "master_audio_timeline.json")
+        timeline = timeline if isinstance(timeline, dict) else None
+        plan = cta.read_json(run / "visual_plan.json")
+        plan = plan if isinstance(plan, dict) else None
+        if args.get("request") is not None:
+            found = cloud_voices.run_state(data_root, args["request"])
+            described = cta.describe(run, plan, timeline, spec.language)
+            if (described.get("voice") or {}).get("ready"):
+                found["next"] = "render_rough_cut"
+            return {**found, "cta": described}
+        changes = {key: args[key] for key in ("enabled", "mid", "end") if key in args}
+        if changes:
+            scenes = [str(scene.get("scene_id")) for scene in (timeline or {}).get("scenes") or [] if isinstance(scene, dict)]
+            cta.save_options(run, **changes, scenes=scenes or None)
+        options = cta.load_options(run)
+        result: dict[str, Any] = {}
+        if changes and timeline is not None and cta.missing(run, timeline, options, spec.language):
+            if cta.needs_app(run, timeline, options, spec.language, self.install.model_root):
+                result = cloud_voices.app_run("docu_cta", {"dir": str(run)}, {"voice_service": "profile"}, data_root=data_root,
+                                              next_step="set_cta with this project and request: this id until voice.ready, "
+                                                        "then render_rough_cut")
+                result["message"] = ("DubFlow phải đang mở: ứng dụng đọc các câu CTA bằng giọng đã đọc lời dẫn trong vài giây "
+                                     "(khóa không rời ứng dụng).")
+            else:
+                status = cta.make_voice(run, ffmpeg=self.install.ffmpeg, model_root=self.install.model_root,
+                                        app_root=self.install.app_root)
+                if status.get("state") != "COMPLETED":
+                    raise DocuError(str(status.get("message")))
+                result = {"voice_job": {key: status.get(key) for key in ("state", "message", "lines", "credits")}}
+        described = cta.describe(run, plan, timeline, spec.language)
+        if timeline is None and cta.wanted(options):
+            result.setdefault("next", "narrate, then set_cta again to read the lines")
+        elif (described.get("voice") or {}).get("ready"):
+            result.setdefault("next", "render_rough_cut (save_as keeps it); the picture before each insert is unchanged")
+        return {**result, "cta": described}
+
     def _replan(self, run: Path, repair: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """A new visual plan; with ``repair`` only those slices of the saved plan are replaced (#1215)."""
         spec = load_spec(spec_path(run))
@@ -936,6 +1009,8 @@ class Server:
                                            music_path=args.get("music_path"), music=args.get("music"), sfx=args.get("sfx"),
                                            mix=args.get("mix"), caption_size=args.get("caption_size"))
             return _text({"options": overlays.describe(chosen), "note": "Dựng lại bản nháp (render_rough_cut) để áp dụng"})
+        if name == "set_cta":
+            return _text(self._set_cta(run, args))
         if name == "set_framing":
             return _text({**visual.reframe(run, args.get("preset")), "note": "Dựng lại bản nháp (render_rough_cut) để thấy khung mới"})
         if name == "get_plan_options":
