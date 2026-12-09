@@ -435,20 +435,23 @@ TOOLS = [
           ["project"]),
     # Issue #1223 (ADR-0073): calls to action as inserts, so the checked picture never changes.
     _tool("set_cta", "The film's calls to action, spoken by its narrator in the narration's own voice and settings, each an "
-          "insert that never changes the checked picture: mid (a short bumper, about 4-5 s, at a scene boundary: after_scene "
-          "sc_NNN, or auto = the chapter boundary nearest 45-55 % of the runtime, else the scene boundary nearest the middle, "
-          "never in the first 60 s) and end (after the last scene, before the end card). The film after an insert starts that "
-          "much later and everything follows: captions (the line is captioned), the music (kept under it, ducked for the "
-          "voice), export_upload_package's chapters, make_edit_draft (the CTA has its own layer) and check_film. Under an "
-          "insert: the previous shot continued past its cut (same crop, a gentle push-in), else the next scene's first shot "
-          "started earlier, else unused clean footage of that chapter; never a freeze or black. With graphics on, a small "
-          "lower-left card (mid: a cursor clicks SUBSCRIBE, it turns to a grey SUBSCRIBED, a thumbs-up pops, a bell rings; "
-          "end: a comment bubble over the button; German: ABONNIEREN, ABONNIERT, Schreib's in die Kommentare) and, with sfx, "
-          "a soft click under the voice; graphics false keeps the insert and its voice without the card. Each line is written "
-          "per film in its language (one short sentence, 3-5 s spoken). Setting a line reads it at once, cached by its text "
-          "(an unchanged line costs nothing again); a cloud narration's line is read by the open DubFlow app, which holds the "
-          "keys: a request id comes back, call set_cta with it until voice.ready. With only project it shows the options, each "
-          "line's voice and where each insert would go. Then render_rough_cut.",
+          "insert that never changes the checked picture, as long as its line (a short beat either side): mid (after_scene: "
+          "any scene, best the one that has just explained an interesting technical detail; or auto = within 40-60 % of the "
+          "runtime, nearest the middle, right after a scene with a number card or data slide, else a chapter boundary, else any "
+          "scene boundary; never in the hook) and end (after the last scene, before the end card; keep it under about 8 s). "
+          "The film after an insert starts that much later and everything follows: captions (the line is captioned), the "
+          "music (kept under it, ducked for the voice), export_upload_package's chapters, make_edit_draft (the CTA has its "
+          "own layer) and check_film. Under an insert the footage keeps running: the previous shot continued past its cut "
+          "(same crop, a gentle push-in), else the next scene's first shot started earlier, else unused clean footage of "
+          "that chapter; never a freeze or black. With graphics on, only while the line plays, a small pill button in the "
+          "lower left that a cursor presses (SUBSCRIBE turns to a grey SUBSCRIBED; German ABONNIEREN, ABONNIERT) and at the "
+          "end a small comment chip over it (Tell us in the comments / Schreib's in die Kommentare); with sfx, a soft click "
+          "under the voice; graphics false keeps the insert and its voice without the button. Each line is written per film "
+          "in its language: objective, tied to the engineering, one sentence of about 3-7 s (up to about 130 characters). "
+          "Setting a line reads it at once, cached by its text (an unchanged line costs nothing again); a cloud narration's "
+          "line is read by the open DubFlow app, which holds the keys: a request id comes back, call set_cta with it until "
+          "voice.ready. With only project it shows the options, each line's voice and where each insert would go (with "
+          "warnings). Then render_rough_cut.",
           {"project": _PROJECT, "enabled": {"type": "boolean", "description": "false keeps the lines but renders no CTA"},
            "mid": {"type": ["object", "null"], "additionalProperties": False, "description": "The mid-film CTA (null removes it)",
                    "properties": {"after_scene": {"type": "string", "description": "auto (default) or the scene it follows, e.g. sc_034"},

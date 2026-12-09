@@ -129,10 +129,30 @@ class PlacementTests(unittest.TestCase):
         timeline, plan = _long_film(chapter_at=None)
         scene_id, frame, rule = cta.auto_boundary(plan, timeline)
         self.assertEqual((scene_id, frame), ("sc_010", 9000))
-        self.assertIn("không có ranh giới chương", rule)
-        # A chapter far from the middle is not taken while a scene boundary is inside 45-55 %.
+        self.assertIn("chỗ nối hai cú máy", rule)
+        # A chapter far from the middle is not taken while a scene boundary is inside 40-60 %.
         timeline, plan = _long_film(chapter_at=450.0)
         self.assertEqual(cta.auto_boundary(plan, timeline)[:2], ("sc_010", 9000))
+
+    def test_auto_comes_right_after_a_technical_detail(self):
+        timeline, plan = _long_film(chapter_at=330.0)
+        # sc_008 (ending at 240 s, 40 %) explains a figure: it wins over the chapter boundary at 330 s.
+        scene_id, frame, rule = cta.auto_boundary(plan, timeline, {"sc_008"})
+        self.assertEqual((scene_id, frame), ("sc_008", 7200))
+        self.assertIn("chi tiết kỹ thuật", rule)
+        # Of two, the one nearer the middle; one outside 40-60 % is not taken while the window has a boundary.
+        self.assertEqual(cta.auto_boundary(plan, timeline, {"sc_008", "sc_009"})[:2], ("sc_009", 8100))
+        self.assertEqual(cta.auto_boundary(plan, timeline, {"sc_004"})[:2], ("sc_011", 9900))
+        # Which scenes explain one: a number card (not a lower third or a step), or a data slide the film draws.
+        script = {"chapters": [{"chapter_type": "PROBLEM", "scenes": [
+            {"scene_id": "sc_003", "on_screen_graphic": {"type": "CALLOUT", "title": "Span", "value": "1,666 m"}},
+            {"scene_id": "sc_004", "on_screen_graphic": {"type": "LOWER_THIRD", "title": "Lingdingyang Bridge"}},
+            {"scene_id": "sc_005", "on_screen_graphic": {"type": "STEP", "title": "Sink the tunnel element"}},
+            {"scene_id": "sc_006", "on_screen_graphic": None}]}]}
+        plan["graphics"] = {"g1": {"scene_id": "sc_007", "kind": "chart"}, "g2": {"scene_id": "sc_009", "kind": "map"}}
+        plan["scenes"][6]["slices"][0].update(kind="infographic", ref="g1")
+        plan["scenes"][8]["slices"][0].update(kind="map", ref="g2")
+        self.assertEqual(cta.technical_scenes(None, plan, script), frozenset({"sc_003", "sc_007"}))
 
     def test_auto_keeps_a_continuous_shot_whole(self):
         timeline, plan = _long_film(chapter_at=None)
@@ -197,9 +217,9 @@ class PlacementTests(unittest.TestCase):
 
 class ShiftTests(unittest.TestCase):
     def _inserts(self) -> list[cta.Insert]:
-        mid = cta.Insert("mid", "sc_001", 90, 114, "Like and subscribe.", "", 1.0, cta.LEAD, "after_scene", "HOOK",
+        mid = cta.Insert("mid", "sc_001", 90, 114, "Like and subscribe.", "", 1.0, 0.3, "after_scene", "HOOK",
                          sample=round(2.98 * RATE))
-        end = cta.Insert("end", "sc_002", 180, 138, "Tell us in the comments.", "", 1.0, cta.LEAD, "end", "PROBLEM",
+        end = cta.Insert("end", "sc_002", 180, 138, "Tell us in the comments.", "", 1.0, 0.3, "end", "PROBLEM",
                          sample=180 * cta.SAMPLES_PER_FRAME)
         return [mid, end]
 
@@ -267,7 +287,7 @@ class ShiftTests(unittest.TestCase):
             at = inserts[0].sample
             fade = round(cta.SPLICE_FADE * RATE)
             self.assertEqual(spliced[: at - fade], values[: at - fade])
-            lead = round(cta.LEAD * RATE)
+            lead = round(inserts[0].lead * RATE)
             self.assertEqual(set(spliced[at: at + lead]), {0})
             self.assertEqual(set(spliced[at + lead: at + lead + RATE]), {9000})
             moved = 114 * cta.SAMPLES_PER_FRAME
@@ -353,7 +373,7 @@ class GraphicTests(unittest.TestCase):
             # Everything drawn, from its first frame, is inside the safe area and the frame's lower left.
             text = cta.graphic_ass(kind, language, 4.6)
             points = re.findall(r"\\move\((-?[\d.]+),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+)", text)
-            self.assertGreater(len(points), 6)
+            self.assertGreaterEqual(len(points), 6)
             for row in points:
                 for px, py in (row[:2], row[2:]):
                     self.assertTrue(x - 1 <= float(px) <= 960 and y - 1 <= float(py) <= 0.95 * 1080, (kind, row))
@@ -489,20 +509,21 @@ class RenderTests(unittest.TestCase):
             work = run / ".dubflow-work" / "render"
             self.assertEqual((work / "concat.txt").read_text(encoding="utf-8"),
                              "file 'slice-0001.mp4'\nfile 'cta-mid.mp4'\nfile 'slice-0002.mp4'\nfile 'cta-end.mp4'\n")
-            self.assertEqual(result["duration"], 6.0 + 3.8 + 4.6)
+            # A one-second line: each insert is as short as its button's press allows (#1227).
+            self.assertAlmostEqual(result["duration"], 6.0 + cta.MIN_SECONDS["mid"] + cta.MIN_SECONDS["end"])
             self.assertEqual([(item["kind"], item["film_start"], item["picture"]["tier"]) for item in result["cta"]],
-                             [("mid", 3.0, "continue"), ("end", 9.8, "continue")])
+                             [("mid", 3.0, "continue"), ("end", 8.8, "continue")])
             # The voice track: the narration with each insert's span put in, exactly as long as the film.
-            self.assertEqual(len(_samples(work / "narration-cta.wav")), round(14.4 * RATE))
+            self.assertEqual(len(_samples(work / "narration-cta.wav")), round(12.2 * RATE))
             mux = calls[-1]
             self.assertIn(str(work / "narration-cta.wav"), [str(arg) for arg in mux])
             # The insert's encode continues the hook's shot from the frame after it, with the card drawn.
             encode = next(argv for argv in calls if argv[-1].endswith("cta-mid.mp4.partial.mp4"))
             self.assertEqual(float(encode[encode.index("-ss") + 1]), round(roughcut.seek_time(10.0, 0.0) + 3.0, 6))
-            self.assertEqual(encode[encode.index("-frames:v") + 1], "114")
+            self.assertEqual(encode[encode.index("-frames:v") + 1], "84")
             self.assertIn("SUBSCRIBED", (work / "cta-mid.ass").read_text(encoding="utf-8"))
             # The description's chapters fall where the film has them.
-            self.assertIn("0:06 ", (run / "description.txt").read_text(encoding="utf-8"))
+            self.assertIn("0:05 The Problem", (run / "description.txt").read_text(encoding="utf-8"))  # 3.1 s + 2.8 s
             record = cta.record_of(run)
             self.assertEqual([item["frame"] for item in record["inserts"]], [90, 180])
             self.assertEqual(cta.card_words(run), ["SUBSCRIBE", "SUBSCRIBED", "SUBSCRIBE", "SUBSCRIBED", "Tell us in the comments"])
@@ -514,7 +535,7 @@ class RenderTests(unittest.TestCase):
             overlays.save_options(run, graphics=False)
             calls.clear()
             clean = roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: (1920, 1080), ffmpeg_runner=runner)
-            self.assertEqual(clean["duration"], 14.4)
+            self.assertEqual(clean["duration"], 12.2)
             encode = next(argv for argv in calls if argv[-1].endswith("cta-mid.mp4.partial.mp4"))
             self.assertNotIn("cta-mid.ass", " ".join(str(arg) for arg in encode))
             self.assertEqual(cta.card_words(run), [])

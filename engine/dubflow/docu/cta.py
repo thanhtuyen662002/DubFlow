@@ -1,23 +1,26 @@
 """Call-to-action inserts (Issue #1223, ADR-0073): "like and subscribe" mid-film, "comment and subscribe" at the end.
 
 A finished film is frame-checked before anyone adds a CTA, so a CTA never changes the picture that was checked: it is an
-**insert**. The mid CTA is a short bumper (the spoken line and a beat either side, 3.8 s or more) at a scene boundary;
+**insert**. The mid CTA lasts as long as its spoken line (a short beat either side, 2.8 s or more) at a scene boundary;
 the end CTA is one after the last scene, before the end card. Every slice keeps its own encode; the film after an
 insert simply starts that much later, and everything timed against the film (captions, the music and its ducking,
 chapters, the edit draft, check_film) is shifted here with ``shift`` / ``film_timeline`` / ``film_plan``.
 
 * Options (``.dubflow-work/cta.json``, MCP ``set_cta``): ``{enabled, mid: {after_scene: "sc_NNN" | "auto", text},
-  end: {text, label}}``. ``auto`` is the chapter boundary nearest the middle (45-55 % of the runtime), else the scene
-  boundary nearest the middle, never inside the hook (the first ``HOOK_SECONDS`` and the hook chapter).
+  end: {text, label}}``. ``after_scene`` takes any scene: the editor picks the one that has just explained an
+  interesting technical detail (#1227). ``auto`` is the fallback: within 40-60 % of the runtime, nearest the middle, right
+  after a scene with a number card or a data slide, else a chapter boundary, else any scene boundary; never inside the
+  hook (the first ``HOOK_SECONDS`` and the hook chapter).
 * Voice: each line in the narration's own voice and settings (the timeline's producer, voice and speed), cached by
   what it says (``.dubflow-work/cta/voice``), so a render never pays twice. A cloud voice reads through the open app,
   which holds the keys (``python -m engine.dubflow.docu cta-voice``); its loudness is brought to the narration's.
 * Picture: never a freeze or black. In order: the previous slice's shot continued past its end (same crop, the push
   going on from where it was), the next scene's first shot started earlier (held still into it), a clean window of a
   source of that chapter, of the film; never footage another slice shows (``REUSE_MARGIN`` s either side).
-* Graphic (ASS, like the HUD): a small lower-left card. Mid: a cursor clicks SUBSCRIBE, which turns to a grey
-  SUBSCRIBED, a thumbs-up pops and a bell swings. End: a comment bubble with "Tell us in the comments" over the same
-  button. Drawn only when the render's graphics are on; a clean render keeps the insert, its picture and its voice.
+* Graphic (ASS, like the HUD), minimal and on screen only while the line plays (#1227): a small pill button in the lower
+  left that a cursor presses, SUBSCRIBE turning to a grey SUBSCRIBED; at the end a small comment chip ("Tell us in the
+  comments") over it. Drawn only when the render's graphics are on; a clean render keeps the insert, its picture and
+  its voice.
 """
 from __future__ import annotations
 
@@ -53,15 +56,19 @@ HOOK_SECONDS = 60.0
 # The hook's chapter ends where its last line's pause does, a few milliseconds after the picture cuts to the next
 # scene: a boundary this close to the hook's end is after the hook.
 HOOK_SLACK = 0.5
-AUTO_WINDOW = (0.45, 0.55)
+# auto looks for the mid CTA within this share of the runtime, nearest its middle (#1227).
+AUTO_WINDOW = (0.40, 0.60)
 # A boundary is a cut between two slices within this of the scene's end.
 SNAP = 1.0
-# The insert: a beat before the voice, the voice, a beat after; at least long enough for the graphic.
-LEAD = 0.30
-TAIL = {"mid": 0.70, "end": 1.0}
-MIN_SECONDS = {"mid": 3.8, "end": 4.6}
-LONG_VOICE = 5.0
-MAX_VOICE = 9.0
+# The insert lasts as long as its line (#1227): a short beat before the voice and after it, and at least long enough
+# for the button's press. A mid line over LONG_VOICE, or an end insert over LONG_END, gets a warning; a line over
+# MAX_VOICE is refused.
+LEAD = 0.20
+TAIL = {"mid": 0.35, "end": 0.60}
+MIN_SECONDS = {"mid": 2.8, "end": 3.4}
+LONG_VOICE = 7.5
+LONG_END = 8.0
+MAX_VOICE = 10.0
 # The insert's picture: a gentle push (zoom from -> to), never more than PUSH_MOST past where it starts.
 PUSH = 0.03
 PUSH_LEAST, PUSH_MOST = 0.02, 0.045
@@ -648,19 +655,45 @@ def splits_shot(plan: dict[str, Any], frame: int) -> bool:
         return False
 
 
-def auto_boundary(plan: dict[str, Any], timeline: dict[str, Any]) -> tuple[str, int, str]:
-    """``auto``: (the scene the mid CTA follows, its cut frame, the rule used). The chapter boundary nearest the middle
-    within 45-55 % of the runtime; else the scene boundary nearest the middle in that window; else the chapter boundary
-    nearest it anywhere. A boundary between two camera shots comes before one inside a shot (``splits_shot``); one
-    whose cut is inside a spoken line is never taken. Never before ``HOOK_SECONDS`` or the hook chapter's end."""
+def technical_scenes(run_dir: Path | None, plan: dict[str, Any], script: dict[str, Any] | None = None) -> frozenset[str]:
+    """The scenes whose narration explains a technical detail the film shows: a number card (a callout with a value or a
+    title; not a lower third or a step banner) or a data slide (a chart or figure a slice draws; not a map)."""
+    found: set[str] = set()
+    if script is None and run_dir is not None:
+        from .project import script_path
+        from .script import load_draft
+        try:
+            script = load_draft(script_path(run_dir))
+        except (OSError, ValueError, DocuError):
+            script = None
+    for chapter in (script or {}).get("chapters", []) if isinstance(script, dict) else []:
+        for scene in chapter.get("scenes", []) if isinstance(chapter, dict) else []:
+            graphic = scene.get("on_screen_graphic") if isinstance(scene, dict) else None
+            if (isinstance(graphic, dict) and graphic.get("type") not in ("LOWER_THIRD", "STEP")
+                    and (str(graphic.get("value") or "").strip() or str(graphic.get("title") or "").strip())):
+                found.add(str(scene.get("scene_id")))
+    from .roughcut import slide_scenes
+    found |= set(slide_scenes(plan))
+    return frozenset(found)
+
+
+def auto_boundary(plan: dict[str, Any], timeline: dict[str, Any], technical: Iterable[str] = ()) -> tuple[str, int, str]:
+    """``auto``: (the scene the mid CTA follows, its cut frame, the rule used), nearest the middle of the film within
+    ``AUTO_WINDOW`` (40-60 %) of the runtime. First right after a scene that has just explained a technical detail
+    (``technical``: a number card or a data slide, ``technical_scenes``), then a chapter boundary, then any scene
+    boundary; in each, a cut between two camera shots comes before one inside a shot (``splits_shot``). Outside the
+    window, the same order anywhere after the hook. A boundary whose cut is inside a spoken line is never taken, nor
+    one before ``HOOK_SECONDS`` or the hook chapter's end."""
     total = float(plan.get("duration") or timeline.get("duration") or 0.0)
     if total <= 0:
         raise DocuError("Kế hoạch hình ảnh chưa có độ dài phim")
     low, high = AUTO_WINDOW[0] * total, AUTO_WINDOW[1] * total
     middle = total / 2
     earliest = _hook_end(timeline)
+    detail = set(technical)
     scenes = _timed_scenes(timeline)
-    candidates: list[tuple[str, int, bool, bool]] = []
+    # (scene, frame, explains a technical detail, ends a chapter, between two shots)
+    candidates: list[tuple[str, int, bool, bool, bool]] = []
     for index, scene in enumerate(scenes[:-1]):
         frame = scene_boundary(plan, timeline, str(scene["scene_id"]))
         if frame is None or frame / FPS < earliest - HOOK_SLACK or frame / FPS > total - 30.0:
@@ -670,23 +703,23 @@ def auto_boundary(plan: dict[str, Any], timeline: dict[str, Any]) -> tuple[str, 
         except DocuError:
             continue
         chapter_change = scenes[index + 1].get("chapter_type") != scene.get("chapter_type")
-        candidates.append((str(scene["scene_id"]), frame, chapter_change, not splits_shot(plan, frame)))
+        candidates.append((str(scene["scene_id"]), frame, str(scene["scene_id"]) in detail, chapter_change,
+                           not splits_shot(plan, frame)))
     if not candidates:
         raise DocuError("Không tìm được chỗ nối cảnh nào sau phần mở đầu để chèn CTA giữa phim")
-
-    def nearest(items: list[tuple[str, int, bool, bool]]) -> tuple[str, int]:
-        scene_id, frame, _chapter, _whole = min(items, key=lambda item: abs(item[1] / FPS - middle))
-        return scene_id, frame
+    window = f"{AUTO_WINDOW[0]:.0%}-{AUTO_WINDOW[1]:.0%}".replace("%", " %")
     inside = [item for item in candidates if low - 1e-6 <= item[1] / FPS <= high + 1e-6]
-    for pool, rule in (([item for item in inside if item[2] and item[3]], "ranh giới chương gần giữa phim (45-55 %)"),
-                       ([item for item in inside if item[3]], "không có ranh giới chương trong 45-55 %, dùng chỗ nối hai cú "
-                                                              "máy gần giữa phim nhất"),
-                       ([item for item in inside if item[2]], "ranh giới chương gần giữa phim (45-55 %), giữa một cú máy liền"),
-                       (inside, "chỗ nối cảnh gần giữa phim nhất, giữa một cú máy liền"),
-                       ([item for item in candidates if item[2] and item[3]] or [item for item in candidates if item[2]]
-                        or candidates, "không có chỗ nối nào trong 45-55 %, dùng ranh giới chương gần giữa phim nhất")):
-        if pool:
-            return (*nearest(pool), "auto: " + rule)
+    ranks = ((lambda item: item[2] and item[4], "ngay sau cảnh vừa giải thích một chi tiết kỹ thuật (thẻ số hoặc biểu đồ)"),
+             (lambda item: item[2], "ngay sau cảnh vừa giải thích một chi tiết kỹ thuật, giữa một cú máy liền"),
+             (lambda item: item[3] and item[4], "ranh giới chương"),
+             (lambda item: item[4], "chỗ nối hai cú máy"),
+             (lambda item: True, "chỗ nối cảnh, giữa một cú máy liền"))
+    for pool, where in ((inside, f"trong {window} phim"), (candidates, f"ngoài {window} phim (trong khoảng này không có chỗ nối nào)")):
+        for test, rule in ranks:
+            chosen = [item for item in pool if test(item)]
+            if chosen:
+                scene_id, frame, *_ = min(chosen, key=lambda item: abs(item[1] / FPS - middle))
+                return scene_id, frame, f"auto: {rule}, gần giữa phim nhất {where}"
     raise DocuError("Không tìm được chỗ nối cảnh nào sau phần mở đầu để chèn CTA giữa phim")  # pragma: no cover
 
 
@@ -749,12 +782,16 @@ def layout(run_dir: Path, plan: dict[str, Any], timeline: dict[str, Any], option
                             "rồi dựng lại; hoặc tắt CTA bằng set_cta {enabled: false}")
         seconds = float(info["seconds"]) if info else round(len(said(text, language)) / 15.0, 2)
         if seconds > MAX_VOICE:
-            raise DocuError(f"Câu {KIND_VI[kind]} đọc mất {seconds:.1f} s; CTA phải ngắn (3-5 s): viết gọn lại")
-        warnings = [f"Câu {KIND_VI[kind]} đọc mất {seconds:.1f} s, dài hơn {LONG_VOICE:g} s: nên viết gọn"] if seconds > LONG_VOICE else []
+            raise DocuError(f"Câu {KIND_VI[kind]} đọc mất {seconds:.1f} s; CTA phải gọn (tối đa khoảng 8 s): viết ngắn lại")
+        warnings: list[str] = []
+        if kind == "mid" and seconds > LONG_VOICE:
+            warnings.append(f"Câu {KIND_VI[kind]} đọc mất {seconds:.1f} s, dài hơn {LONG_VOICE:g} s: nên viết gọn")
+        if kind == "end" and insert_frames(kind, seconds) / FPS > LONG_END:
+            warnings.append(f"{KIND_VI[kind]} dài {insert_frames(kind, seconds) / FPS:.1f} s, quá {LONG_END:g} s: nên viết gọn")
         if kind == "mid":
             after = options["mid"].get("after_scene", "auto")
             if after == "auto":
-                scene_id, frame, rule = auto_boundary(plan, timeline)
+                scene_id, frame, rule = auto_boundary(plan, timeline, technical_scenes(run_dir, plan))
             else:
                 frame = scene_boundary(plan, timeline, after)
                 if frame is None:
@@ -1298,20 +1335,24 @@ def click_times(inserts: Sequence[Insert | dict[str, Any]]) -> list[float]:
 
 
 # ---------------------------------------------------------------------------------------------------------- graphic
-# When things happen in an insert (seconds from its start).
-CARD_IN = 0.15
+# When things happen in an insert (seconds from its start). The button is on screen while the line plays (#1227).
+CARD_IN = 0.10
+CARD_OUT = 0.10
 SLIDE = 0.35
-RISE = 24
+RISE = 18
 FADE_IN, FADE_OUT = 0.25, 0.30
-CURSOR_IN = {"mid": 0.50, "end": 1.30}
-CURSOR_MOVE = 0.55
-CLICK = {"mid": 1.10, "end": 1.95}
-POP = {"mid": 1.35, "end": 0.45}
-BELL = {"mid": 1.60, "end": 2.25}
-# Colours (&HBBGGRR&): the HUD's slate box and yellow accent, a red button turning grey, the HUD cyan for "liked".
+CURSOR_IN = {"mid": 0.45, "end": 1.20}
+CURSOR_MOVE = 0.50
+CLICK = {"mid": 1.00, "end": 1.85}
+POP = {"end": 0.40}
+# The button and the comment chip (1920x1080), lower left inside the safe area.
+LEFT = 96
+PILL_W, PILL_H, PILL_FONT = 260, 56, 27
+CHIP_H, CHIP_FONT, CHIP_GAP = 52, 28, 14
+# Colours (&HBBGGRR&): the HUD's slate, a red button turning grey, the HUD cyan bubble; a soft shadow under each.
 SLATE = "&H2A170F&"
-SLATE_ALPHA = "&H1A&"
-YELLOW = "&H22C8FA&"
+SLATE_ALPHA = "&H26&"
+SHADOW_ALPHA = "&H90&"
 CYAN = "&HF5D622&"
 RED = "&H2B2DE0&"
 GREY = "&H5A4E44&"
@@ -1340,10 +1381,6 @@ def _scaled(path: str, scale: float) -> str:
 
 
 # Icons on a 64-unit grid.
-THUMB = ("m 4 30 l 15 30 l 15 60 l 4 60 l 4 30 "
-         "m 19 30 l 30 8 b 32 3 41 3 41 11 l 39 24 l 55 24 b 61 24 64 30 62 35 l 57 54 b 56 58 53 60 49 60 l 19 60 l 19 30")
-BELL_SHAPE = ("m 32 4 b 35 4 37 6 37 9 b 47 12 51 20 51 30 l 51 42 l 58 50 l 6 50 l 13 42 l 13 30 b 13 20 17 12 27 9 "
-              "b 27 6 29 4 32 4 m 25 53 l 39 53 b 39 58 35 61 32 61 b 29 61 25 58 25 53")
 CURSOR = "m 0 0 l 0 40 l 10 31 l 17 47 l 24 44 l 17 28 l 30 28 l 0 0"
 BUBBLE = ("m 10 4 l 54 4 b 59 4 62 7 62 12 l 62 38 b 62 43 59 46 54 46 l 28 46 l 15 58 l 17 46 l 10 46 "
           "b 5 46 2 43 2 38 l 2 12 b 2 7 5 4 10 4")
@@ -1377,25 +1414,27 @@ def insert_ass(kind: str, language: str, seconds: float, *, bar: int = 0, label:
                        rows=caption_rows)
 
 
+def _geometry(kind: str, language: str, *, bar: int, captions: bool, label: str | None) -> dict[str, float]:
+    """Where the button (and, at the end, the comment chip over it) sits: the pill's top-left and the chip's box."""
+    words = labels(language, label)
+    bottom = 1080 - bar - (196 if captions else 78)
+    pill_x, pill_y = LEFT, bottom - PILL_H
+    chip_w = 74 + round(0.42 * CHIP_FONT * len(words["comment"]))
+    chip_y = pill_y - CHIP_GAP - CHIP_H
+    return {"bottom": bottom, "pill_x": pill_x, "pill_y": pill_y, "chip_x": LEFT, "chip_y": chip_y, "chip_w": chip_w,
+            "top": chip_y if kind == "end" else pill_y, "width": max(PILL_W, chip_w) if kind == "end" else PILL_W}
+
+
 def graphic_ass(kind: str, language: str, seconds: float, *, bar: int = 0, captions: bool = False, label: str | None = None,
                 draw: bool = True, rows: Sequence[str] = ()) -> str:
-    """The insert's animated card as an ASS file (1920x1080) for ``seconds``: lower left, inside the safe area and above
-    any letterbox bar (and above burned captions when ``captions``). ``rows``: more Dialogue rows (burned captions,
-    in ``overlays.styles``); ``draw=False`` leaves the card out."""
+    """The insert's button as an ASS file (1920x1080) for ``seconds``, on screen while the line plays: a small pill in
+    the lower left, inside the safe area and above any letterbox bar (and above burned captions when ``captions``). A
+    cursor presses SUBSCRIBE and it turns to a grey SUBSCRIBED; at the end a small comment chip sits over it. ``rows``:
+    more Dialogue rows (burned captions, in ``overlays.styles``); ``draw=False`` leaves the button out."""
     from .overlays import styles
     words = labels(language, label)
-    end = seconds - CARD_IN
-    left = 96
-    bottom = 1080 - bar - (196 if captions else 78)
-    pill_w, pill_h = 300, 62
-    if kind == "mid":
-        width, height = 560, 116
-        pill_x, pill_y = left + 128, bottom - height + (height - pill_h) / 2
-    else:
-        width = max(640, 172 + round(19.5 * len(words["comment"])))
-        height = 196
-        pill_x, pill_y = left + 128, bottom - pill_h - 26
-    top = bottom - height
+    shape = _geometry(kind, language, bar=bar, captions=captions, label=label)
+    end = max(CARD_IN + FADE_IN + FADE_OUT, seconds - CARD_OUT)
     head = ("[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n"
             "[V4+ Styles]\n"
             "Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, Italic, BorderStyle, Outline, "
@@ -1409,75 +1448,67 @@ def graphic_ass(kind: str, language: str, seconds: float, *, bar: int = 0, capti
     drawn: list[str] = []
 
     def line(layer: int, x: float, y: float, body: str, *, an: int = 7, extra: str = "", drawing: bool = True) -> None:
-        # The card rises into place (never from outside the safe area) as it fades in.
+        # The button rises into place (never from outside the safe area) as it fades in.
         move = f"\\move({_n(x)},{_n(y + RISE)},{_n(x)},{_n(y)},0,{_ms(SLIDE)})"
         fade = f"\\fad({_ms(FADE_IN)},{_ms(FADE_OUT)})"
-        shape = f"\\p1}}{body}{{\\p0}}" if drawing else f"}}{body}"
-        drawn.append(f"Dialogue: {layer},{start},{stop},Cta,,0,0,0,,{{\\an{an}{move}{fade}\\bord0\\shad0{extra}{shape}\n")
+        body_text = f"\\p1}}{body}{{\\p0}}" if drawing else f"}}{body}"
+        drawn.append(f"Dialogue: {layer},{start},{stop},Cta,,0,0,0,,{{\\an{an}{move}{fade}\\bord0\\shad0{extra}{body_text}\n")
 
     def at(seconds_in: float) -> int:
         return _ms(seconds_in - CARD_IN)
 
-    # The card and its accent bar.
-    line(0, left, top, rounded(width, height, 18), extra=f"\\1c{SLATE}\\1a{SLATE_ALPHA}")
-    line(1, left + 12, top + 16, rounded(6, height - 32, 3), extra=f"\\1c{YELLOW}")
+    pill_x, pill_y = shape["pill_x"], shape["pill_y"]
+    pill_cx, pill_cy = pill_x + PILL_W / 2, pill_y + PILL_H / 2
+    pill = rounded(PILL_W, PILL_H, PILL_H / 2)
+    # A soft shadow under the button keeps it readable over a bright sky.
+    line(0, pill_cx, pill_cy + 3, pill, an=5, extra=f"\\1c{DARK}\\1a{SHADOW_ALPHA}\\blur6")
+    if kind == "end":
+        # The comment chip over the button: a small slate label, the cyan bubble, the words.
+        chip_x, chip_y, chip_w = shape["chip_x"], shape["chip_y"], shape["chip_w"]
+        pop = at(POP["end"])
+        grow = f"\\fscx0\\fscy0\\t({pop},{pop + 160},\\fscx112\\fscy112)\\t({pop + 160},{pop + 300},\\fscx100\\fscy100)"
+        line(0, chip_x, chip_y, rounded(chip_w, CHIP_H, CHIP_H / 2), extra=f"\\1c{SLATE}\\1a{SLATE_ALPHA}")
+        bubble_x, bubble_y = chip_x + 34, chip_y + CHIP_H / 2 + 1
+        line(3, bubble_x, bubble_y, _scaled(BUBBLE, 0.56), an=5, extra=f"\\1c{CYAN}{grow}")
+        # The bubble is centred on 31,29 of its grid; its body's middle is 32,25.
+        line(4, bubble_x + 0.56, bubble_y - 4 * 0.56, _scaled(DOTS, 0.56), an=5, extra=f"\\1c{DARK}{grow}")
+        line(3, chip_x + 62, chip_y + CHIP_H / 2, words["comment"], an=4, drawing=False,
+             extra=f"\\fs{CHIP_FONT}\\b1\\1c{WHITE}\\alpha&HFF&\\t({pop},{pop + 300},\\alpha&H00&)")
     click = at(CLICK[kind])
     press = f"\\t({click - 70},{click},\\fscx93\\fscy93)\\t({click},{click + 130},\\fscx100\\fscy100)"
-    pill_cx, pill_cy = pill_x + pill_w / 2, pill_y + pill_h / 2
     # The button: red SUBSCRIBE, pressed by the cursor, then grey SUBSCRIBED. The grey button is there, under the red
     # one, from the click; the red one fades off it. The words swap without both ever showing at once.
     under = f"\\alpha&HFF&\\t({click},{click + 1},\\alpha&H00&)"
-    line(2, pill_cx, pill_cy, rounded(pill_w, pill_h, pill_h / 2), an=5, extra=f"\\1c{GREY}{press}{under}")
-    line(3, pill_cx, pill_cy, rounded(pill_w, pill_h, pill_h / 2), an=5,
-         extra=f"\\1c{RED}{press}\\t({click},{click + 140},\\alpha&HFF&)")
-    line(4, pill_cx, pill_cy, words["subscribe"], an=5, drawing=False,
-         extra=f"\\fs30\\fsp2\\1c{WHITE}{press}\\t({click},{click + 80},\\alpha&HFF&)")
-    line(4, pill_cx, pill_cy, words["subscribed"], an=5, drawing=False,
-         extra=f"\\fs30\\fsp2\\1c{GREY_TEXT}{press}\\alpha&HFF&\\t({click + 70},{click + 190},\\alpha&H00&)")
-    # The bell beside the button, swinging once the viewer has subscribed.
-    bell = at(BELL[kind])
-    bell_x, bell_y = pill_x + pill_w + 46, pill_cy
-    swing = "".join(f"\\t({bell + 110 * i},{bell + 110 * (i + 1)},\\frz{angle})" for i, angle in enumerate((14, -11, 7, -4, 0)))
-    line(3, bell_x, bell_y, _scaled(BELL_SHAPE, 0.72), an=5, extra=f"\\1c{WHITE}\\org({_n(bell_x)},{_n(bell_y - 22)}){swing}")
-    pop = at(POP[kind])
-    if kind == "mid":
-        # The thumbs-up left of the button: it pops and turns the HUD cyan.
-        thumb_x, thumb_y = left + 72, pill_cy
-        line(3, thumb_x, thumb_y, _scaled(THUMB, 0.86), an=5,
-             extra=f"\\1c{WHITE}\\t({pop},{pop + 140},\\fscx128\\fscy128\\1c{CYAN})\\t({pop + 140},{pop + 300},\\fscx100\\fscy100)")
-    else:
-        # The comment bubble and its line above the button.
-        bubble_x, bubble_y = left + 72, top + 52
-        line(3, bubble_x, bubble_y, _scaled(BUBBLE, 0.86), an=5,
-             extra=f"\\1c{CYAN}\\fscx0\\fscy0\\t({pop},{pop + 160},\\fscx115\\fscy115)\\t({pop + 160},{pop + 300},\\fscx100\\fscy100)")
-        # The bubble is centred on 31,29 of its grid; its body's middle is 32,25.
-        line(4, bubble_x + 0.86, bubble_y - 4 * 0.86, _scaled(DOTS, 0.86), an=5,
-             extra=f"\\1c{DARK}\\fscx0\\fscy0\\t({pop},{pop + 160},\\fscx115\\fscy115)\\t({pop + 160},{pop + 300},\\fscx100\\fscy100)")
-        line(3, left + 128, bubble_y, words["comment"], an=4, drawing=False,
-             extra=f"\\fs38\\b1\\1c{WHITE}\\alpha&HFF&\\t({pop},{pop + 300},\\alpha&H00&)")
-    # The cursor: in from the lower right, onto the button, a click, then away.
-    cursor_in, cursor_at = CURSOR_IN[kind], pill_cx + 70
+    line(1, pill_cx, pill_cy, pill, an=5, extra=f"\\1c{GREY}{press}{under}")
+    line(2, pill_cx, pill_cy, pill, an=5, extra=f"\\1c{RED}{press}\\t({click},{click + 140},\\alpha&HFF&)")
+    line(3, pill_cx, pill_cy, words["subscribe"], an=5, drawing=False,
+         extra=f"\\fs{PILL_FONT}\\fsp2\\1c{WHITE}{press}\\t({click},{click + 80},\\alpha&HFF&)")
+    line(3, pill_cx, pill_cy, words["subscribed"], an=5, drawing=False,
+         extra=f"\\fs{PILL_FONT}\\fsp2\\1c{GREY_TEXT}{press}\\alpha&HFF&\\t({click + 70},{click + 190},\\alpha&H00&)")
+    # The cursor: in from just right of the button, onto it, a click, then away.
+    cursor_in, cursor_at = CURSOR_IN[kind], pill_cx + 60
     cursor_y = pill_cy + 4
     cursor_out = min(end, CLICK[kind] + 0.75)
     drawn.append(f"Dialogue: 5,{_clock(cursor_in)},{_clock(cursor_out)},Cta,,0,0,0,,"
-                f"{{\\an7\\move({_n(cursor_at + 150)},{_n(cursor_y + 40)},{_n(cursor_at)},{_n(cursor_y)},0,{_ms(CURSOR_MOVE)})"
-                f"\\fad(150,200)\\bord2\\3c{DARK}\\shad0\\1c{WHITE}\\fscx90\\fscy90"
-                f"\\t({_ms(CLICK[kind] - cursor_in) - 70},{_ms(CLICK[kind] - cursor_in)},\\fscx80\\fscy80)"
-                f"\\t({_ms(CLICK[kind] - cursor_in)},{_ms(CLICK[kind] - cursor_in) + 130},\\fscx90\\fscy90)\\p1}}{CURSOR}{{\\p0}}\n")
+                f"{{\\an7\\move({_n(cursor_at + 110)},{_n(cursor_y + 6)},{_n(cursor_at)},{_n(cursor_y)},0,{_ms(CURSOR_MOVE)})"
+                f"\\fad(150,200)\\bord2\\3c{DARK}\\shad0\\1c{WHITE}\\fscx84\\fscy84"
+                f"\\t({_ms(CLICK[kind] - cursor_in) - 70},{_ms(CLICK[kind] - cursor_in)},\\fscx74\\fscy74)"
+                f"\\t({_ms(CLICK[kind] - cursor_in)},{_ms(CLICK[kind] - cursor_in) + 130},\\fscx84\\fscy84)\\p1}}{CURSOR}{{\\p0}}\n")
     return head + "".join(drawn) + "".join(rows)
 
 
 def card_box(kind: str, language: str, *, bar: int = 0, captions: bool = False, label: str | None = None) -> tuple[int, int, int, int]:
-    """The card's box in the 1920x1080 frame (x, y, w, h), as ``graphic_ass`` draws it, with a few pixels round it."""
-    words = labels(language, label)
-    bottom = 1080 - bar - (196 if captions else 78)
-    width, height = (560, 116) if kind == "mid" else (max(640, 172 + round(19.5 * len(words["comment"]))), 196)
-    margin = 8
-    return 96 - margin, bottom - height - margin, width + 2 * margin, height + 2 * margin
+    """The button's box in the 1920x1080 frame (x, y, w, h), as ``graphic_ass`` draws it (with the comment chip at the
+    end), with a few pixels round it for the shadow."""
+    shape = _geometry(kind, language, bar=bar, captions=captions, label=label)
+    margin = 9
+    top = shape["top"]
+    return (round(LEFT - margin), round(top - margin), round(shape["width"] + 2 * margin),
+            round(shape["bottom"] - top + 2 * margin))
 
 
-# The card as a still for the editor (its look once the button is pressed), this far into the insert.
-STILL_AT = {"mid": 2.6, "end": 3.4}
+# The button as a still for the editor (pressed, the cursor gone), this far into the insert.
+STILL_AT = {"mid": 2.0, "end": 2.8}
 
 
 def card_png(ffmpeg: Path, folder: Path, kind: str, language: str, seconds: float, *, bar: int = 0, label: str | None = None,
