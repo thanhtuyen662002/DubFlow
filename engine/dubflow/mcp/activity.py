@@ -74,7 +74,8 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "set_film_language": lambda: "Đổi ngôn ngữ phim sang " + ("tiếng Đức" if args.get("language") == "de" else "tiếng Anh"),
         "list_voices": lambda: "Xem danh sách giọng đọc",
         "narrate": lambda: f"Tạo lời đọc (giọng {arg('voice', 30)})",
-        "plan_visuals": lambda: "Lập kế hoạch hình ảnh",
+        "plan_visuals": lambda: (f"Thay {len(args['replace'])} lát cắt bằng cảnh sạch chưa dùng"
+                                 if isinstance(args.get("replace"), list) else "Lập kế hoạch hình ảnh"),
         "list_projects": lambda: "Xem danh sách dự án",
         "inspect_timeline_state": lambda: "Xem dòng thời gian",
         "replace_timeline_clip": lambda: f"Thay lát cắt {arg('scene_id', 20)} #{arg('clip_index', 4)} bằng {arg('new_source_id', 10)} từ {arg('start_time', 10)} s",
@@ -102,7 +103,9 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "find_clean_windows": lambda: f"Tìm đoạn sạch chữ của {arg('source_id', 10)}",
         "check_clean_window": lambda: f"Đọc chữ trong khung {arg('source_id', 10)} {arg('start', 10)}-{arg('end', 10)} s",
         "verify_clean_plan": lambda: "Đọc chữ mọi lát cắt" + (" và sửa kế hoạch" if args.get("fix", True) else ""),
-        "check_film": lambda: f"Kiểm tra từng khung hình của {arg('render', 60) or 'bản nháp'}",
+        "check_film": lambda: (f"Kiểm tra lại phần đã đổi của {arg('render', 60) or 'bản nháp'}"
+                               if args.get("only_changed") is True or args.get("slices")
+                               else f"Kiểm tra từng khung hình của {arg('render', 60) or 'bản nháp'}"),
         "list_renders": lambda: "Xem các bản dựng đã lưu",
         "make_edit_draft": lambda: f"Dựng bản nháp nhiều lớp cho Chỉnh sửa từ “{arg('full_render', 60)}”",
         "export_upload_package": lambda: f"Tạo gói đăng YouTube từ {arg('render', 60) or 'bản nháp'}",

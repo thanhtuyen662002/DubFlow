@@ -1078,14 +1078,19 @@ def _look(run_dir: Path, source: Any, duration: float, looker: Looker | None, ca
 
 
 REPAIR_KEPT = "no unused clean footage of this length is left"
+# Why a slice asked for cannot be replaced by a repair (#1219).
+REPAIR_SKIPPED = {"unknown": "Không có lát cắt này trong kế hoạch (inspect_timeline_state)",
+                  "generated": "Hình tạo ra (bản đồ, lộ trình, slide số liệu), không phải cảnh quay",
+                  "hand": "Lát chọn tay: đổi bằng replace_timeline_clip, hoặc trả về kế hoạch tự động (reset_scene_cuts)",
+                  "source": "Nguồn ảnh tĩnh hoặc quay màn hình, không có cảnh khác để thay"}
 
 
 def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[str, Any], sources: list[matcher.Source],
             windows_of: dict[str, list[list[float]]], redo: Any) -> dict[str, Any]:
     """Replace the plan's slices ``redo`` names ([{scene_id, index}], #1215) with fresh clean footage of the same
     length, keeping every other slice as it is (``matcher.repair``). Only planned footage of a video source is replaced:
-    a generated picture, a hand-picked slice, a still or a screen recording is left alone. A slice nothing fresh fits
-    is kept and reported: footage another slice shows is never used again."""
+    a generated picture, a hand-picked slice, a still or a screen recording is left alone (``skipped``, with why). A
+    slice nothing fresh fits is kept and reported: footage another slice shows is never used again."""
     try:
         plan = json.loads((run_dir / PLAN).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -1108,10 +1113,16 @@ def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
                                                                    kind=str(piece.get("kind") or matcher.FOOTAGE))))
             by_key[(scene["scene_id"], index)] = piece
     wanted: list[tuple[str, int]] = []
+    skipped: list[dict[str, Any]] = []
     for item in redo if isinstance(redo, list) else []:
         key = (item.get("scene_id"), item.get("index")) if isinstance(item, dict) else None
-        piece = by_key.get(key) if key is not None and isinstance(key[1], int) else None
-        if piece is None or piece.get("kind") or piece.get("tier") == -1 or kinds.get(piece.get("source_id")) != "video":
+        piece = by_key.get(key) if key is not None and type(key[1]) is int else None
+        why = ("unknown" if piece is None else "generated" if piece.get("kind") else "hand" if piece.get("tier") == -1
+               else "source" if kinds.get(piece.get("source_id")) != "video" else None)
+        if why is not None:
+            where = {"scene_id": str(key[0])[:40], "index": key[1]} if key is not None else {"item": str(item)[:80]}
+            if {**where, "reason": REPAIR_SKIPPED[why]} not in skipped:
+                skipped.append({**where, "reason": REPAIR_SKIPPED[why]})
             continue
         if key not in wanted:
             wanted.append(key)
@@ -1137,7 +1148,7 @@ def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
                          **({"flags": list(new.flags)} if new.flags else {})})
     plan["flow"] = continuity.analyse(plan, {source.id: source.cuts for source in sources})["summary"]
     write_json(run_dir / PLAN, plan)
-    return {"replaced": replaced, "kept": kept}
+    return {"replaced": replaced, "kept": kept, "skipped": skipped}
 
 
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | None, ocr_identity: dict[str, Any] | None,
@@ -1264,7 +1275,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             warnings.append(FACES_FAILED.format(sources=", ".join(sorted(key for key, item in people_found.items()
                                                                           if item.get("failed")))))
         if repair is not None:
-            status.write(done=done, message="Đang thay các lát cắt còn chữ bằng cảnh sạch chưa dùng…")
+            status.write(done=done, message="Đang thay các lát cắt đã chọn bằng cảnh sạch chưa dùng…")
             report = _repair(run_dir, spec, script, timeline, sources, windows_of, repair)
             status.write(state="COMPLETED", done=status.value["total"], repair=report,
                          message=f"Đã thay {len(report['replaced'])} lát cắt; giữ {len(report['kept'])} lát vì hết cảnh sạch "
