@@ -164,7 +164,15 @@ class RepairTests(unittest.TestCase):
         write_json(self.run / visual.PLAN, self.plan)
         report = self._repair([{"scene_id": "sc_001", "index": 0}, {"scene_id": "sc_002", "index": 1},
                                {"scene_id": "sc_009", "index": 0}, {"scene_id": "sc_001", "index": "x"}, "junk"])
-        self.assertEqual(report, {"replaced": [], "kept": []})
+        self.assertEqual((report["replaced"], report["kept"]), ([], []))
+        # Each one that cannot be replaced this way says why (#1219: plan_visuals replace over MCP).
+        reasons = {(item.get("scene_id"), item.get("index")): item["reason"] for item in report["skipped"]}
+        self.assertEqual(reasons[("sc_001", 0)], visual.REPAIR_SKIPPED["hand"])
+        self.assertEqual(reasons[("sc_002", 1)], visual.REPAIR_SKIPPED["generated"])
+        self.assertEqual(reasons[("sc_009", 0)], visual.REPAIR_SKIPPED["unknown"])
+        self.assertEqual(reasons[("sc_001", "x")], visual.REPAIR_SKIPPED["unknown"])
+        self.assertEqual(len(report["skipped"]), 5)
+        self.assertEqual(json.loads((self.run / visual.PLAN).read_text(encoding="utf-8"))["scenes"], self.plan["scenes"])
 
 
 class RepairRunTests(unittest.TestCase):
@@ -442,6 +450,56 @@ class HandPickTests(unittest.TestCase):
             self.assertIn("warning", result)
             given = mcp_tools.replace_clip(run, "sc_003", 0, "src_02", 2.0, {"x": 0.0, "y": 0.0, "size": 0.9})
             self.assertNotIn("warning", given)
+
+
+class McpReplaceTests(unittest.TestCase):
+    """#1219: the repair is open to MCP as plan_visuals {replace}, and the activity pane names it and partial checks."""
+
+    def call(self, server, run, arguments):
+        return server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                              "params": {"name": "plan_visuals", "arguments": {"project": str(run), **arguments}}})
+
+    def test_plan_visuals_replace_reaches_the_repair_and_returns_its_report(self):
+        from engine.dubflow.mcp.server import TOOLS, Server
+
+        schema = {tool["name"]: tool for tool in TOOLS}["plan_visuals"]["inputSchema"]["properties"]["replace"]
+        self.assertEqual(schema["items"]["required"], ["scene_id", "index"])
+        report = {"replaced": [{"scene_id": "sc_002", "index": 0}], "kept": [],
+                  "skipped": [{"scene_id": "sc_001", "index": 0, "reason": visual.REPAIR_SKIPPED["hand"]}]}
+        with TemporaryDirectory() as temp:
+            run = make_run(Path(temp))
+            _planned(run)
+            server = Server(mcp_tools.Install(Path(temp), Path("ffmpeg"), Path("ffprobe"), Path(temp)),
+                            roots=lambda: [run.parent.parent.resolve()], activity=False)
+            wanted = [{"scene_id": "sc_002", "index": 0}, {"scene_id": "sc_001", "index": 0}]
+            with mock.patch.object(Server, "_replan", return_value={"state": "COMPLETED", "message": "Đã thay 1 lát cắt",
+                                                                    "repair": report}) as replan:
+                reply = self.call(server, run, {"replace": wanted})
+                self.assertFalse(reply["result"]["isError"], reply)
+                self.assertEqual(replan.call_args.kwargs, {"repair": wanted})
+                found = json.loads(reply["result"]["content"][0]["text"])
+                self.assertEqual({key: found[key] for key in ("replaced", "kept", "skipped")}, report)
+                self.assertTrue(found["next"].startswith("render_rough_cut"))
+                # An empty list is a mistake, not a whole new plan.
+                self.assertTrue(self.call(server, run, {"replace": []})["result"]["isError"])
+                self.assertEqual(replan.call_count, 1)
+
+    def test_activity_names_replacements_and_partial_checks(self):
+        from engine.dubflow.mcp import activity
+        from engine.dubflow.mcp.server import _summary, _text
+
+        self.assertEqual(activity.label("plan_visuals", {"replace": [{"scene_id": "sc_001", "index": 0}] * 2}),
+                         "Thay 2 lát cắt bằng cảnh sạch chưa dùng")
+        self.assertEqual(activity.label("plan_visuals", {}), "Lập kế hoạch hình ảnh")
+        self.assertEqual(activity.label("check_film", {"only_changed": True, "render": "v2"}), "Kiểm tra lại phần đã đổi của v2")
+        self.assertEqual(activity.label("check_film", {"slices": [{"scene_id": "sc_001", "index": 0}]}),
+                         "Kiểm tra lại phần đã đổi của bản nháp")
+        self.assertEqual(activity.label("check_film", {}), "Kiểm tra từng khung hình của bản nháp")
+        partial = {"mode": "partial", "summary": {"clean": True},
+                   "partial": {"seconds": 11.0, "of": 957.2, "changed_slices": 3}}
+        self.assertEqual(_summary("check_film", _text(partial)), "Kiểm tra lại 11/957 s quanh 3 lát đã đổi: sạch")
+        self.assertEqual(_summary("check_film", _text({"mode": "full", "summary": {"clean": False}})),
+                         "Kiểm tra toàn phim: có lỗi cần xem")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # ADR-0072: Clean-plan fixes without repeats, dense slice reads, recurring tags, partial film checks
 
-Status: Accepted. Issues #1215 and #1216. Amends ADR-0062 decisions 2 and 3, and adds a partial mode to its film check.
+Status: Accepted. Issues #1215, #1216 and #1219. Amends ADR-0062 decisions 2 and 3, and adds a partial mode to its film check.
 
 ## Context
 
@@ -55,6 +55,10 @@ The Mega Project season-2 films (2026-12-09) went through `plan_visuals` → `ve
    - Only planned footage of a video source is replaced. Generated pictures, hand-picked slices, stills and screen
      recordings are left alone; hand-picked slices are only reported, as before.
    - The result adds `replaced` (from → to, with any flags) and `kept`.
+   - The same repair is open to MCP for chosen slices (#1219): `plan_visuals {replace: [{scene_id, index}]}` replaces
+     only those and re-plans nothing else. A requested slice it cannot replace (unknown, a generated picture,
+     hand-picked, a still or screen source) is listed in `skipped` with why. The server's instructions prefer it to a
+     hand pick with `replace_timeline_clip`.
 2. **Fresh footage keeps a margin in `plan_visuals` too.**
    - The strict passes take only footage at least `REUSE_MARGIN` from every slice already placed. The exception is the
      slice just shown, whose end may be continued frame to frame.

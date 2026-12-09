@@ -1,7 +1,7 @@
 DUBFLOW_PR_V1
 Issue: #1219
 Lease-Owner: Claude/issue-1219-mcp-replace-slices
-Lease-Heartbeat: 2026-12-09T15:08:31Z
+Lease-Heartbeat: 2026-12-09T15:14:52Z
 Tested-Base-SHA: 9675661ecbd7de610d1c16a02c45306516a4eec5
 Conflict-Domains: docu-matcher, mcp-docu-tools
 Expected-Paths:

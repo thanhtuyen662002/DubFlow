@@ -54,8 +54,10 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "narrated with a cloud voice. "
                 "Clean picture (no burned-in text, no blur covers): framing clean crops every slice to its own text-free window "
                 "(zoom up to 1.3x, 1.5x on 4K); find_clean_windows shows a source's windows, check_clean_window reads what a crop "
-                "shows at source resolution, verify_clean_plan reads every slice and re-plans around text, add_sources grows the "
-                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
+                "shows at source resolution, verify_clean_plan reads every slice and replaces the ones with text by unused clean footage, "
+                "plan_visuals {replace: [{scene_id, index}]} does the same for slices you choose (never footage another slice "
+                "shows; prefer it to a hand pick with replace_timeline_clip), add_sources grows the "
+                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it; after a few slices change, check_film {only_changed: true} re-reads only around them. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
                 "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
                 "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
                 "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link). "
@@ -300,7 +302,20 @@ TOOLS = [
           "the cited ranges in order as one piece, at 0.5-3x to fit the narration (speed and step on the slice), and the "
           "script's STEP graphic draws a large step banner for the whole scene. Hand-picked slices, motions and speeds are "
           "kept. set_plan_options changes the fly-in, how many slides and routes, card slides, the route look, the stills' "
-          "motion and the steps' speed range.", {"project": _PROJECT}, ["project"]),
+          "motion and the steps' speed range. replace: [{scene_id, index}] replans nothing else: it replaces only those "
+          "slices (a check_film finding, a shot the user dislikes) with fresh footage at the same place and length, under "
+          "the same rules and in the clean framing, never footage another slice shows (1 s of source margin) and never a "
+          "repeat; replaced lists each change, kept the slices nothing unused fits (add sources or pick by hand), skipped "
+          "what this cannot replace (hand-picked slices, stills, screen recordings, maps and slides) and why. Render and "
+          "check_film {only_changed: true} after it.",
+          {"project": _PROJECT, "replace": {"type": "array", "minItems": 1, "maxItems": 400,
+                                            "description": "Only these slices ({scene_id, index} as inspect_timeline_state "
+                                                           "lists them), each with fresh clean footage",
+                                            "items": {"type": "object", "additionalProperties": False,
+                                                      "required": ["scene_id", "index"],
+                                                      "properties": {"scene_id": {"type": "string"},
+                                                                     "index": {"type": "integer", "minimum": 0}}}}},
+          ["project"]),
     _tool("get_plan_options", "Every plan option plan_visuals reads (#1202): its value, default, limits and what it does. "
           "inspect_timeline_state shows the values too, and replan_needed when the plan was made with others.",
           {"project": _PROJECT}, ["project"], read_only=True),
@@ -565,6 +580,13 @@ def _summary(tool: str, content: list[dict[str, Any]]) -> str:
         return f"Đã tải: {(value.get('info') or {}).get('title') or value.get('path')} ({(value.get('licence') or {}).get('name')})"
     if tool == "save_script":
         return f"{value.get('scenes')} cảnh, {value.get('words')} từ, {len(value.get('needs_review') or [])} cảnh cần kiểm tra"
+    if tool == "check_film" and isinstance(value.get("summary"), dict):
+        verdict = "sạch" if value["summary"].get("clean") else "có lỗi cần xem"
+        done = value.get("partial") if value.get("mode") == "partial" else None
+        if isinstance(done, dict):
+            return (f"Kiểm tra lại {float(done.get('seconds') or 0):.0f}/{float(done.get('of') or 0):.0f} s quanh "
+                    f"{done.get('changed_slices')} lát đã đổi: {verdict}")
+        return f"Kiểm tra toàn phim: {verdict}"
     return str(value.get("message") or value.get("note") or "Đã xong")
 
 
@@ -875,9 +897,15 @@ class Server:
                 raise DocuError(str(status.get("message")))
             return _text({**status, "next": "plan_visuals"})
         if name == "plan_visuals":
-            status = self._replan(run)
+            replace = args.get("replace")
+            if replace is not None and (not isinstance(replace, list) or not replace):
+                raise DocuError("replace: danh sách {scene_id, index} các lát cần thay (inspect_timeline_state)")
+            status = self._replan(run, repair=replace) if replace is not None else self._replan(run)
             if status.get("state") != "COMPLETED":
                 raise DocuError(str(status.get("message")))
+            if replace is not None:
+                return _text({"state": status.get("state"), "message": status.get("message"), **(status.get("repair") or {}),
+                              "next": "render_rough_cut, rồi check_film {only_changed: true}"})
             return _text({**status, "warnings": (mcp_tools.inspect(run).get("plan_warnings")), "next": "render_rough_cut"})
         if name == "inspect_timeline_state":
             return _text(mcp_tools.inspect(run))
