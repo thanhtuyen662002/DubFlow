@@ -6,8 +6,12 @@ an archive label (资料) or a subtitle that starts in the middle of a shot can 
 the window a slice shows, four times a second at source resolution, detects text and reads it (``Recognizer``):
 anything that reads as Chinese characters, or as two or more letters or digits with confidence, counts.
 
-``verify_plan`` runs it on every footage slice of a plan. With ``fix`` the stretches where text was read are blocked
-for their source (``visual.CLEAN_BLOCKS``) and the plan is made again, until a round reads nothing or the rounds run out.
+``verify_plan`` runs it on every footage slice of a plan, densely enough that a tag flashed for half a second is caught
+(#1215): every frame (at most ``EVERY_MAX`` a second) of a slice under ``SHORT_SLICE`` s, ``SLICE_FPS`` frames a second
+of a longer one. With ``fix`` the stretches where text was read are blocked for their source (``visual.CLEAN_BLOCKS``)
+and only the slices that read text are replaced, each with clean footage of the same length that no other slice shows
+(``visual.run`` with ``repair``), until a round reads nothing or the rounds run out. A slice with nothing unused and
+clean left is kept and reported: a fix never repeats footage.
 """
 from __future__ import annotations
 
@@ -19,11 +23,14 @@ from typing import Any, Callable, Sequence
 from . import clean
 from .project import DocuError, load_spec, spec_path, work_dir, write_json
 
-CHECK_FPS = 4.0
+CHECK_FPS = 4.0      # check_clean_window (up to 120 s of a source)
+SLICE_FPS = 6.0      # a planned slice of SHORT_SLICE s or longer: a 0.5 s tag is on three of its frames
+SHORT_SLICE = 3.0    # a shorter slice is read at every frame
+EVERY_MAX = 30.0     # "every frame", at most this many a second (a 50 or 60 fps source: every other frame)
 MIN_SCORE = 0.5
 MAX_SIDE = 1920
 CHECKS = "clean_checks.json"
-RECIPE = "crop-read-v1"
+RECIPE = "crop-read-v2"
 BLOCK_PAD = 0.5
 
 
@@ -62,40 +69,59 @@ class Readers:
         return found
 
 
-def window_filter(width: int, height: int, crop: Sequence[float] | None, fps: float) -> str:
-    """Only the crop window (the whole 16:9 frame without one), at most ``MAX_SIDE`` wide, ``fps`` frames a second."""
+def slice_rate(seconds: float) -> float | None:
+    """How densely a planned slice is read: every frame (None) under ``SHORT_SLICE`` s, else ``SLICE_FPS`` a second."""
+    return None if seconds < SHORT_SLICE else SLICE_FPS
+
+
+def window_filter(width: int, height: int, crop: Sequence[float] | None, fps: float | None) -> str:
+    """Only the crop window (the whole 16:9 frame without one), at most ``MAX_SIDE`` wide, ``fps`` frames a second
+    (None: every frame, at most ``EVERY_MAX`` a second)."""
     w, h, x, y = clean.crop_pixels(width, height, crop or [0.0, 0.0, 1.0])
     scale = f",scale={MAX_SIDE}:-2" if w > MAX_SIDE else ""
+    if fps is None:
+        gap = 1 / EVERY_MAX - 0.004
+        return f"crop={w}:{h}:{x}:{y}{scale},select='isnan(prev_selected_t)+gte(t-prev_selected_t,{gap:.4f})'"
     return f"crop={w}:{h}:{x}:{y}{scale},fps={fps:g}"
 
 
 def read_window(video: Path, size: Sequence[int], start: float, end: float, crop: Sequence[float] | None, *,
-                ffmpeg: Path, readers: Readers, fps: float = CHECK_FPS, min_score: float = MIN_SCORE,
+                ffmpeg: Path, readers: Readers, fps: float | None = CHECK_FPS, min_score: float = MIN_SCORE,
                 cancelled: Callable[[], bool] = lambda: False) -> list[list[Any]]:
-    """[source time, readings] for each frame of [start, end] the window shows (``fps`` a second)."""
+    """[source time, readings] for each frame of [start, end] the window shows: ``fps`` a second, or every frame (None,
+    their times spread evenly over the stretch)."""
     from engine.dubflow.product.job import Cancelled
 
-    rows = []
+    found = []
     vf = window_filter(int(size[0]), int(size[1]), crop, fps)
-    for index, rgb in enumerate(clean.frames(ffmpeg, video, vf, start=max(0.0, start), length=max(0.05, end - start))):
+    for rgb in clean.frames(ffmpeg, video, vf, start=max(0.0, start), length=max(0.05, end - start), passthrough=fps is None):
         if cancelled():
             raise Cancelled()
-        rows.append([round(start + index / fps, 3), readers.read(rgb, min_score)])
-    return rows
+        found.append(readers.read(rgb, min_score))
+    step = (end - start) / len(found) if fps is None and found else 1 / (fps or EVERY_MAX)
+    return [[round(start + index * step, 3), readings] for index, readings in enumerate(found)]
 
 
-def clean_stretches(rows: Sequence[Sequence[Any]], fps: float = CHECK_FPS, least: float = 1.0) -> list[list[float]]:
+def _step(rows: Sequence[Sequence[Any]], fps: float | None) -> float:
+    """The time between two read frames: ``1/fps``, or for every-frame rows the spacing of their times."""
+    if fps is not None or len(rows) < 2:
+        return 1 / (fps or CHECK_FPS)
+    return (float(rows[-1][0]) - float(rows[0][0])) / (len(rows) - 1)
+
+
+def clean_stretches(rows: Sequence[Sequence[Any]], fps: float | None = CHECK_FPS, least: float = 1.0) -> list[list[float]]:
     """The stretches (at least ``least`` s) where the window read nothing."""
+    step = _step(rows, fps)
     found, current = [], None
     for t, readings in rows:
         if not readings:
             current = [t, t] if current is None else [current[0], t]
             continue
-        if current and current[1] - current[0] + 1 / fps >= least:
-            found.append([round(current[0], 2), round(current[1] + 1 / fps, 2)])
+        if current and current[1] - current[0] + step >= least:
+            found.append([round(current[0], 2), round(current[1] + step, 2)])
         current = None
-    if current and current[1] - current[0] + 1 / fps >= least:
-        found.append([round(current[0], 2), round(current[1] + 1 / fps, 2)])
+    if current and current[1] - current[0] + step >= least:
+        found.append([round(current[0], 2), round(current[1] + step, 2)])
     return found
 
 
@@ -113,10 +139,10 @@ def text_spans(rows: Sequence[Sequence[Any]], pad: float = BLOCK_PAD) -> list[li
     return [[round(a, 3), round(b, 3)] for a, b in spans]
 
 
-def _key(video: Path, start: float, end: float, crop: Sequence[float] | None, fps: float) -> str:
+def _key(video: Path, start: float, end: float, crop: Sequence[float] | None, fps: float | None) -> str:
     stat = video.stat()
     raw = json.dumps([RECIPE, str(video), stat.st_size, stat.st_mtime_ns, round(start, 3), round(end, 3),
-                      [round(float(v), 4) for v in (crop or [0, 0, 1])], fps])
+                      [round(float(v), 4) for v in (crop or [0, 0, 1])], fps if fps is not None else "every"])
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
 
 
@@ -132,22 +158,24 @@ def _sizes(run: Path, plan: dict[str, Any], probe: Callable[[Path], tuple[int, i
 
 
 def verify_plan(run: Path, *, ffmpeg: Path, readers: Readers, probe: Callable[[Path], tuple[int, int]],
-                fps: float = CHECK_FPS, min_score: float = MIN_SCORE, scene_ids: Sequence[str] | None = None,
+                fps: float | None = None, min_score: float = MIN_SCORE, scene_ids: Sequence[str] | None = None,
                 cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
-    """Read every footage slice's window; the slices that show text, with what was read and where (source time)."""
+    """Read every footage slice's window; the slices that show text, with what was read and where (source time). Each
+    slice is read as densely as ``slice_rate`` says (``fps`` forces one rate). A screen recording is not read: its text
+    is what it shows."""
     try:
         plan = json.loads((run / "visual_plan.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise DocuError("Dự án chưa có kế hoạch hình ảnh: gọi plan_visuals trước") from error
     spec = load_spec(spec_path(run))
-    videos = {source.id: source.video for source in spec.sources}
+    videos = {source.id: source.video for source in spec.sources if getattr(source, "kind", "video") != "screen"}
     sizes = _sizes(run, plan, probe, videos)
     cache_path = work_dir(run) / CHECKS
     try:
         cache = json.loads(cache_path.read_text(encoding="utf-8")).get("checks", {})
     except (OSError, ValueError, AttributeError):
         cache = {}
-    dirty, checked, read_frames = [], 0, 0
+    dirty, checked, read_frames, frames = [], 0, 0, 0
     for scene in plan.get("scenes", []):
         if scene_ids and scene["scene_id"] not in scene_ids:
             continue
@@ -162,48 +190,63 @@ def verify_plan(run: Path, *, ffmpeg: Path, readers: Readers, probe: Callable[[P
                 sizes[source_id] = probe(video)
             start, end = float(piece["start"]), float(piece["end"])
             crop = piece.get("crop")
-            key = _key(video, start, end, crop, fps)
+            rate = fps if fps is not None else slice_rate(end - start)
+            key = _key(video, start, end, crop, rate)
             rows = cache.get(key)
             if rows is None:
-                rows = read_window(video, sizes[source_id], start, end, crop, ffmpeg=ffmpeg, readers=readers, fps=fps,
+                rows = read_window(video, sizes[source_id], start, end, crop, ffmpeg=ffmpeg, readers=readers, fps=rate,
                                    min_score=min_score, cancelled=cancelled)
                 cache[key] = rows
                 read_frames += len(rows)
                 if read_frames and read_frames % 200 < len(rows):
                     write_json(cache_path, {"schema_version": 1, "checks": cache})
             checked += 1
+            frames += len(rows)
             hits = [[t, readings] for t, readings in rows if readings]
             if hits:
                 dirty.append({"scene_id": scene["scene_id"], "index": index, "source_id": source_id, "start": start, "end": end,
                               "at": piece.get("at"), "crop": clean.crop_json(crop), "hand_picked": piece.get("tier") == -1,
+                              "frames": len(rows), "frames_with_text": len(hits),
                               "reads": [{"time": t, "text": " | ".join(r[0] for r in readings)} for t, readings in hits[:8]],
-                              "text_spans": text_spans(rows), "clean_stretches": clean_stretches(rows, fps)})
+                              "text_spans": text_spans(rows), "clean_stretches": clean_stretches(rows, rate)})
     write_json(cache_path, {"schema_version": 1, "checks": cache})
-    return {"checked": checked, "dirty": dirty, "frames_read": read_frames}
+    return {"checked": checked, "dirty": dirty, "frames": frames, "frames_read": read_frames}
 
 
 def verify_and_fix(run: Path, *, ffmpeg: Path, readers: Readers, probe: Callable[[Path], tuple[int, int]],
-                   replan: Callable[[Path], dict[str, Any]], rounds: int = 3, fix: bool = True,
+                   repair: Callable[[Path, list[dict[str, Any]]], dict[str, Any]], rounds: int = 3, fix: bool = True,
                    cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
-    """``verify_plan``; with ``fix``, block what was read in automatic slices and plan again, at most ``rounds`` times
-    (hand-picked slices are only reported: they are the user's call)."""
+    """``verify_plan``; with ``fix``, block what was read and replace the automatic slices that read text, at most
+    ``rounds`` times. ``repair(run, [{scene_id, index}])`` replaces each with clean footage of the same length that no
+    other slice shows (with a margin), keeps the rest of the plan as it is, and returns its status with ``repair``:
+    ``{replaced: [...], kept: [...]}``. A slice ``repair`` cannot replace is kept and reported (``kept``), never put
+    on footage another slice shows. Hand-picked slices are only reported: they are the user's call."""
     from .visual import load_blocks, save_blocks
 
-    history = []
+    history: list[int] = []
+    replaced: list[dict[str, Any]] = []
+    kept: dict[tuple[str, int], dict[str, Any]] = {}
     result = verify_plan(run, ffmpeg=ffmpeg, readers=readers, probe=probe, cancelled=cancelled)
     history.append(len(result["dirty"]))
     for _ in range(max(0, rounds) if fix else 0):
-        automatic = [item for item in result["dirty"] if not item["hand_picked"]]
+        automatic = [item for item in result["dirty"] if not item["hand_picked"] and (item["scene_id"], item["index"]) not in kept]
         if not automatic:
             break
         blocks = load_blocks(run)
         for item in automatic:
             blocks.setdefault(item["source_id"], []).extend(item["text_spans"])
         save_blocks(run, blocks)
-        status = replan(run)
+        status = repair(run, [{"scene_id": item["scene_id"], "index": item["index"]} for item in automatic])
         if status.get("state") != "COMPLETED":
-            raise DocuError(f"Lập lại kế hoạch hình ảnh không thành công: {status.get('message')}")
+            raise DocuError(f"Không thay được các lát cắt còn chữ: {status.get('message')}")
+        done = status.get("repair") or {}
+        replaced += done.get("replaced", [])
+        for item in done.get("kept", []):
+            kept[(item["scene_id"], item["index"])] = item
         result = verify_plan(run, ffmpeg=ffmpeg, readers=readers, probe=probe, cancelled=cancelled)
         history.append(len(result["dirty"]))
+    still = {(item["scene_id"], item["index"]) for item in result["dirty"]}
     result["rounds"] = history
+    result["replaced"] = replaced
+    result["kept"] = [item for key, item in kept.items() if key in still]
     return result

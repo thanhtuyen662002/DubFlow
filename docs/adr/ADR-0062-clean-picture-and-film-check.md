@@ -97,3 +97,8 @@ ADR-0064 (#1072) makes the plan subject-true, smooth and sharp:
 
 `check_film` gains `blur` and `continuity`. The clean windows of this ADR are unchanged; `find_clean_windows` now
 also says how each one will look at 1080p.
+
+ADR-0072 (#1215) changes how `verify_clean_plan` fixes a plan:
+- it replaces only the slices that read text, never with footage another slice shows;
+- it reads each slice densely;
+- the clean windows keep away from tags that come and go.

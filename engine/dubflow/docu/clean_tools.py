@@ -3,7 +3,8 @@
 * ``find_windows``: a source's clean windows (stretches whose text, logos and black bars a crop of at most 1.3x, 1.5x
   on 4K, keeps out), with a contact sheet of each window drawn on its source frame;
 * ``check_window``: what a crop window really shows, read at the source's own resolution;
-* ``verify``: every footage slice of the plan read that way, and (``fix``) re-planned around what was read;
+* ``verify``: every footage slice of the plan read that way, and (``fix``) the slices that read text replaced with
+  unused clean footage, never with footage another slice shows (#1215);
 * ``check_film``: a rendered film checked frame by frame (``filmqa``);
 * ``save_render``: keep a render under its own name (``renders/<name>.mp4``), as the next render replaces documentary.mp4;
 * ``upload_package``: the YouTube folder of a render; a source without a recorded creator is credited by its title,
@@ -87,6 +88,12 @@ def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[
     result: dict[str, Any] = {"source_id": source.id, "duration": round(duration, 2), "size": size,
                               "zmax": clean.zmax_for(*(size or (None, None))), "seconds": clean.tiers(windows),
                               "soft_seconds": soft_seconds, "windows": rows, "blocked": blocked}
+    tags = clean.recurring([(float(t), list(boxes)) for t, boxes in (visual.load_clean_scan(run, source.id) or {}).get("samples") or []])
+    if tags:
+        # Text that comes and goes at one spot (an uploader's tag, a channel logo, a date stamp, #1215): every window
+        # keeps its crop away from it, or is cut around its appearances where no crop can.
+        result["recurring_tags"] = [{"box": box, "appearances": len(spans), "first": spans[0][0], "last": spans[-1][1]}
+                                    for box, spans in tags[:20]]
     if scan is not None:
         result["look"] = {"baseline": scan.get("baseline"), "analysed": scan.get("analysed")}
     if sheet and windows:
@@ -124,22 +131,27 @@ def check_window(run: Path, source_id: Any, start: Any, end: Any, crop: Any, *, 
 
 
 def verify(run: Path, *, ffmpeg: Path, readers: textcheck.Readers, probe: Callable[[Path], tuple[int, int]],
-           replan: Callable[[Path], dict[str, Any]], fix: bool = True, rounds: int = 3,
+           repair: Callable[[Path, list[dict[str, Any]]], dict[str, Any]], fix: bool = True, rounds: int = 3,
            cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
     plan = _json(run / visual.PLAN)
     if not isinstance(plan, dict):
         raise DocuError("Dự án chưa có kế hoạch hình ảnh: gọi plan_visuals trước")
     clean_mode = plan.get("cinematic_framing_preset") == "clean"
-    result = textcheck.verify_and_fix(run, ffmpeg=ffmpeg, readers=readers, probe=probe, replan=replan, rounds=rounds,
+    result = textcheck.verify_and_fix(run, ffmpeg=ffmpeg, readers=readers, probe=probe, repair=repair, rounds=rounds,
                                       fix=fix and clean_mode, cancelled=cancelled)
     hand = [item for item in result["dirty"] if item["hand_picked"]]
+    kept = {(item["scene_id"], item["index"]) for item in result["kept"]}
+    left = [item for item in result["dirty"] if not item["hand_picked"] and (item["scene_id"], item["index"]) not in kept]
     notes = []
     if not clean_mode:
         notes.append("Khung hiện tại không phải clean: chỉ báo, không tự sửa (vùng che vẫn che chữ khi dựng)")
     if hand:
         notes.append(f"{len(hand)} lát cắt chọn tay còn chữ: sửa bằng edit_scene_cuts/replace_timeline_clip (crop hoặc start khác)")
-    if result["dirty"] and not hand and clean_mode:
-        notes.append("Vẫn còn chữ sau các vòng sửa: thêm nguồn sạch (add_sources) hoặc tăng rounds")
+    if kept:
+        notes.append(f"{len(kept)} lát cắt còn chữ được giữ nguyên (kept) vì không còn cảnh sạch chưa dùng đủ dài: không lặp "
+                     "cảnh. Thêm nguồn sạch (add_sources) rồi chạy lại, hoặc chọn tay bằng replace_timeline_clip")
+    if left and clean_mode:
+        notes.append("Vẫn còn chữ sau các vòng sửa: tăng rounds hoặc thêm nguồn sạch (add_sources)")
     return {**result, "clean": not result["dirty"], "notes": notes}
 
 

@@ -450,7 +450,9 @@ TOOLS = [
           ["project", "source_id", "creator"]),
     _tool("find_clean_windows", "A source's clean windows: the stretches whose burned-in text, logos and black bars a crop of "
           "at most 1.3x (1.5x on 4K) keeps out, each with its crop, from a whole-frame text scan (cached; minutes the first "
-          "time), and how each will look in the 1080p film (look: upscale, edge width, compression blocks; soft ones are "
+          "time). Text that comes and goes at one spot near an edge or corner (an uploader's tag, a channel logo, a date "
+          "stamp: recurring_tags) is kept out of every window's crop, or the windows are cut 2 s around each of its "
+          "appearances where no crop can. Also how each window will look in the 1080p film (look: upscale, edge width, compression blocks; soft ones are "
           "listed last and plan_visuals uses them after every sharp one). sheet true also draws each window on its frame "
           "(contact sheets under the project's qa folder).",
           {"project": _PROJECT, "source_id": _CUT_SOURCE, "sheet": {"type": "boolean"}}, ["project", "source_id"]),
@@ -459,9 +461,13 @@ TOOLS = [
           "mid-shot. Returns what was read and when, and the clean stretches. At most 120 s per call.",
           {"project": _PROJECT, "source_id": _CUT_SOURCE, "start": {"type": "number", "minimum": 0},
            "end": {"type": "number", "minimum": 0}, "crop": _CROP}, ["project", "source_id", "start", "end"], read_only=True),
-    _tool("verify_clean_plan", "Read every footage slice of the plan inside its crop window (as check_clean_window). In the clean "
-          "framing with fix (default), the stretches that read text are left out and the plan is made again, up to rounds "
-          "times; hand-picked slices are only reported. Can take many minutes on a long film.",
+    _tool("verify_clean_plan", "Read every footage slice of the plan inside its crop window at source resolution: every frame "
+          "(at most 30 a second) of a slice under 3 s, 6 frames a second of a longer one, so a tag flashed for half a second "
+          "is caught. In the clean framing with fix (default), the stretches that read text are left out and only the "
+          "slices that read text are replaced, each with clean footage of the same length that no other slice shows (1 s "
+          "margin), up to rounds times; the rest of the plan stays as it is. A slice with no unused clean footage left is "
+          "kept and listed in kept (never put on footage already shown: add sources or pick by hand); replaced lists each "
+          "change. Hand-picked slices are only reported. Can take many minutes on a long film.",
           {"project": _PROJECT, "fix": {"type": "boolean"}, "rounds": {"type": "integer", "minimum": 0, "maximum": 5}}, ["project"]),
     _tool("check_film", "Check a render frame by frame before anyone sees it: flash frames (cuts under 0.45 s apart; 3 or more "
           "such short shots back to back are a timelapse's or hyperlapse's steps, reported apart and not a fault), text on any "
@@ -705,12 +711,13 @@ class Server:
             raise DocuError(f"Không đọc được kích thước video {video.name}")
         return int(found["width"]), int(found["height"])
 
-    def _replan(self, run: Path) -> dict[str, Any]:
+    def _replan(self, run: Path, repair: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """A new visual plan; with ``repair`` only those slices of the saved plan are replaced (#1215)."""
         spec = load_spec(spec_path(run))
         scanner, identity = self._scanner()
         from engine.dubflow.docu import look
         return visual.run(run, spec, ffmpeg=self.install.ffmpeg, scanner=scanner, ocr_identity=identity,
-                          looker=look.looker(self.install.ffmpeg), facer=self._facer())
+                          looker=look.looker(self.install.ffmpeg), facer=self._facer(), repair=repair)
 
     def _facer(self) -> Any:
         """The face scanner (ADR-0064), its model downloaded and loaded on first use; None without its profile."""
@@ -936,7 +943,8 @@ class Server:
             return _text(clean_tools.check_window(run, args.get("source_id"), args.get("start"), args.get("end"), args.get("crop"),
                                                   ffmpeg=install.ffmpeg, readers=self._readers(), probe=self._probe))
         if name == "verify_clean_plan":
-            return _text(clean_tools.verify(run, ffmpeg=install.ffmpeg, readers=self._readers(), probe=self._probe, replan=self._replan,
+            return _text(clean_tools.verify(run, ffmpeg=install.ffmpeg, readers=self._readers(), probe=self._probe,
+                                            repair=lambda project, slices: self._replan(project, repair=slices),
                                             fix=bool(args.get("fix", True)), rounds=int(args.get("rounds", 3))))
         if name == "check_film":
             return _text(clean_tools.check_film(run, render=args.get("render"), checks=args.get("checks"), every=args.get("every"),

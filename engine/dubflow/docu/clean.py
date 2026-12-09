@@ -13,6 +13,11 @@ sample's picture box from its brightness profile (column and row means over the 
 printed on a bar does not widen the box the way FFmpeg's cropdetect would). ``runs`` turns that into clean windows:
 stretches of one shot where one fixed crop avoids every text box, every logo-like region (text seen in at least
 ``PRESENCE`` of the samples: faint watermarks the detector misses now and then) and the shot's bars.
+
+A tag that comes and goes (an uploader's name, a channel logo, a date stamp flashed now and then, #1215) is under
+``PRESENCE`` and between samples most of the time. ``recurring`` finds one by its spot: text at the same place near an
+edge or corner in at least ``RECUR`` separate appearances. Every window of the source keeps its crop away from it; where
+no crop within the zoom cap can, the windows are cut ``TAG_PAD`` s around every appearance the scan saw.
 """
 from __future__ import annotations
 
@@ -29,7 +34,7 @@ OUTPUT_WIDTH = 1920
 SCAN_FPS = 2.0
 SCAN_WIDTH = 960
 SCAN_RECIPE = "clean-scan-v1"
-WINDOWS_RECIPE = "clean-windows-v2"
+WINDOWS_RECIPE = "clean-windows-v3"
 STEP = 0.01          # crop positions are searched on this grid (frame fractions)
 MARGIN = 0.012       # a crop keeps this far from any text box
 PAD = 0.5            # text this close before or after a stretch still counts against it
@@ -39,6 +44,9 @@ PRESENCE = 0.12      # text in this share of a source's samples counts as always
 DARK = 12            # mean brightness (0-255) at or below which a row or column is a black bar
 MIN_PICTURE = 0.6    # a frame whose picture box is smaller than this share is a dark scene, not bars
 BAR_MIN = 0.002      # a bar narrower than this share of the frame is rounding, not a bar
+RECUR = 3            # text at one spot in this many separate appearances is a recurring tag (#1215)
+RECUR_GAP = 4.0      # samples of one spot less than this many seconds apart are one appearance
+TAG_PAD = 2.0        # where no crop keeps a recurring tag out, windows keep this far from each of its appearances
 
 Crop = tuple[float, float, float]
 Box = Sequence[float]
@@ -149,6 +157,86 @@ def persistent(samples: Sequence[tuple[float, Sequence[Box]]], presence: float =
     return found
 
 
+def _tag_spot(box: Box) -> bool:
+    """Where an uploader's tag, a channel logo or a date stamp sits: not the centred caption band (captions come and go
+    with speech), not the middle of the frame (signs and labels in the picture), not a big area (a title card)."""
+    x, y, w, h = box
+    centre, middle = x + w / 2, y + h / 2
+    if y > 0.6 and 0.3 < centre < 0.7:
+        return False
+    if 0.25 < centre < 0.75 and 0.2 < middle < 0.8:
+        return False
+    return w <= 0.5 and h <= 0.35
+
+
+def _same_spot(a: Box, b: Box) -> bool:
+    """Two text boxes at one spot: the same height and line, overlapping across at least half the narrower one (a
+    tag's box widens and narrows with what the detector sees of it)."""
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    if abs((ay + ah / 2) - (by + bh / 2)) > 0.02 or not 0.6 <= bh / max(ah, 1e-6) <= 1.6:
+        return False
+    return min(ax + aw, bx + bw) - max(ax, bx) >= 0.5 * min(aw, bw)
+
+
+def appearances(times: Sequence[float], gap: float = RECUR_GAP, step: float = 1 / SCAN_FPS) -> list[list[float]]:
+    """The separate stretches [first, last + step] of sample times less than ``gap`` apart."""
+    spans: list[list[float]] = []
+    for t in sorted(times):
+        if spans and t - spans[-1][1] + step <= gap:
+            spans[-1][1] = t + step
+        else:
+            spans.append([t, t + step])
+    return [[round(a, 3), round(b, 3)] for a, b in spans]
+
+
+def recurring(samples: Sequence[tuple[float, Sequence[Box]]], least: int = RECUR,
+              gap: float = RECUR_GAP) -> list[tuple[list[float], list[list[float]]]]:
+    """Tags that come and go (#1215): (box [x, y, w, h], appearances) of text seen at one spot near an edge or corner in
+    at least ``least`` separate appearances, most appearances first. A tag shown now and then is missed between the
+    scan's samples, so the spot counts against every window of the source, not only the samples that caught it."""
+    clusters: list[tuple[list[float], list[float], list[float]]] = []  # (first box, union [x0, y0, x1, y1], times)
+    rows: dict[int, list[int]] = {}
+    for t, boxes in samples:
+        for box in boxes:
+            if not _tag_spot(box):
+                continue
+            x, y, w, h = (float(v) for v in box)
+            row = int((y + h / 2) / 0.02)
+            match = next((k for near in (row - 1, row, row + 1) for k in rows.get(near, ())
+                          if _same_spot(clusters[k][0], (x, y, w, h))), None)
+            if match is None:
+                rows.setdefault(row, []).append(len(clusters))
+                clusters.append(([x, y, w, h], [x, y, x + w, y + h], [float(t)]))
+                continue
+            _, union, times = clusters[match]
+            union[:] = [min(union[0], x), min(union[1], y), max(union[2], x + w), max(union[3], y + h)]
+            if times[-1] != float(t):
+                times.append(float(t))
+    found = []
+    for _, (x0, y0, x1, y1), times in clusters:
+        spans = appearances(times, gap)
+        if len(spans) >= least:
+            found.append(([round(x0 - 0.01, 4), round(y0 - 0.01, 4), round(x1 - x0 + 0.02, 4), round(y1 - y0 + 0.02, 4)], spans))
+    return sorted(found, key=lambda item: (-len(item[1]), item[0]))
+
+
+def _with_tags(fixed: list[list[float]], tags: Sequence[tuple[list[float], list[list[float]]]], rect: Sequence[float],
+               zmax: float, low: float, high: float) -> tuple[list[list[float]], list[list[float]]]:
+    """``fixed`` (16:9-frame boxes a crop keeps out) with every recurring tag a crop within ``zmax`` can also keep out,
+    and the spans [a, b] around the appearances of those it cannot, between ``low`` and ``high``."""
+    cut: list[list[float]] = []
+    for box, spans in tags:
+        seen = _visible([to_base(box, rect)])
+        if not seen:
+            continue
+        if best_crop(fixed + seen, zmax) is not None:
+            fixed = fixed + seen
+            continue
+        cut += [[a - TAG_PAD, b + TAG_PAD] for a, b in spans if a - TAG_PAD < high and b + TAG_PAD > low]
+    return fixed, cut
+
+
 def picture_box(gray: Any, dark: float = DARK) -> list[float] | None:
     """The picture's box [x1, y1, x2, y2] (frame fractions, right and bottom exclusive) in one grey frame: columns and
     rows whose mean brightness over the middle 70 % of the frame is above ``dark``. None for a dark frame."""
@@ -219,13 +307,15 @@ def _shot_pictures(scan: dict[str, Any], shots: Sequence[tuple[float, float]]) -
 def runs(scan: dict[str, Any], cuts: Sequence[float], duration: float, zmax: float = ZMAX,
          minimum: float = MIN_RUN, blocked: Sequence[Sequence[float]] = ()) -> list[list[float]]:
     """Clean windows ``[start, end, zoom, x, y, size]``: for each shot, stretches where one fixed crop (at most
-    ``zmax``) shows no text, no logo-like region and none of the shot's bars. ``blocked`` spans (text read inside a
-    window after the plan, ``verify``) are left out."""
+    ``zmax``) shows no text, no logo-like region, no recurring tag and none of the shot's bars. A recurring tag no crop
+    can keep out cuts the windows around its appearances instead. ``blocked`` spans (text read inside a window after
+    the plan, ``verify``) are left out."""
     samples = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
     width, height = scan.get("frame") or (16, 9)
     rect = base_rect(float(width) / float(height))
     times = [t for t, _ in samples]
     logos = persistent(samples)
+    tags = recurring(samples)
     shots = _shots(cuts, duration)
     bars = [bar_boxes(box) for box in _shot_pictures(scan, shots)]
     found: list[list[float]] = []
@@ -238,10 +328,11 @@ def runs(scan: dict[str, Any], cuts: Sequence[float], duration: float, zmax: flo
         if not index:
             continue
         fixed = _visible([to_base(box, rect) for box in logos + shot_bars])
+        if best_crop(fixed, zmax) is None:
+            continue  # the bars or a watermark alone need a closer crop than allowed
+        fixed, cut = _with_tags(fixed, tags, rect, zmax, low, high)
         boxes = [_visible([to_base(box, rect) for box in samples[i][1]]) for i in index]
         start, union, crop = 0, list(fixed), best_crop(fixed, zmax)
-        if crop is None:
-            continue  # the bars or a watermark alone need a closer crop than allowed
         k = 0
         pending: list[list[float]] = []
 
@@ -264,7 +355,7 @@ def runs(scan: dict[str, Any], cuts: Sequence[float], duration: float, zmax: flo
             k += 1
         if crop is not None and start < len(index):
             close(start, high, crop)
-        found += pending
+        found += _cut_blocked(pending, cut, minimum)
     return _cut_blocked(found, blocked, minimum)
 
 
@@ -301,8 +392,9 @@ def tiers(windows: Sequence[Sequence[float]]) -> dict[str, float]:
 def crop_for_span(scan: dict[str, Any], cuts: Sequence[float], duration: float, start: float, end: float,
                   zmax: float = ZMAX) -> list[float] | None:
     """The least zoomed crop ``[x, y, size]`` that keeps every text box seen over [start, end] (give or take ``PAD``),
-    the source's logo-like regions and the bars of the shots it spans out of the picture; None when none within
-    ``zmax`` does (the stretch is not clean)."""
+    the source's logo-like regions and recurring tags and the bars of the shots it spans out of the picture; None when
+    none within ``zmax`` does (the stretch is not clean), or when the stretch is near an appearance of a recurring tag
+    no crop can keep out."""
     samples = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
     width, height = scan.get("frame") or (16, 9)
     rect = base_rect(float(width) / float(height))
@@ -312,10 +404,17 @@ def crop_for_span(scan: dict[str, Any], cuts: Sequence[float], duration: float, 
     for (a, b), picture in zip(shots, pictures):
         if a < end and b > start:
             boxes += bar_boxes(picture)
+    fixed = _visible([to_base(box, rect) for box in boxes])
+    if best_crop(fixed, zmax) is None:
+        return None
+    # The recurring tags as ``runs`` weighs them: against the logos and bars, before the stretch's own text.
+    fixed, cut = _with_tags(fixed, recurring(samples), rect, zmax, start, end)
+    if cut:
+        return None
     for t, found in samples:
         if start - PAD <= t <= end + PAD:
-            boxes += found
-    chosen = best_crop(_visible([to_base(box, rect) for box in boxes]), zmax)
+            fixed += _visible([to_base(box, rect) for box in found])
+    chosen = best_crop(fixed, zmax)
     return None if chosen is None else [chosen[1], chosen[2], chosen[3]]
 
 
@@ -375,8 +474,10 @@ def read_ppm_header(stream: Any) -> tuple[int, int] | None:
     return _read_ppm_header(stream)
 
 
-def frames(ffmpeg: Path, video: Path, vf: str, *, start: float | None = None, length: float | None = None) -> Iterator[Any]:
-    """RGB frames (numpy arrays) of ``video`` through the filter ``vf``, as FFmpeg decodes them."""
+def frames(ffmpeg: Path, video: Path, vf: str, *, start: float | None = None, length: float | None = None,
+           passthrough: bool = False) -> Iterator[Any]:
+    """RGB frames (numpy arrays) of ``video`` through the filter ``vf``, as FFmpeg decodes them. ``passthrough``: each
+    frame the filter keeps once, never repeated to fill a constant rate (``vf`` drops frames with ``select``)."""
     import numpy as np
 
     command = [str(ffmpeg), "-nostdin", "-v", "error"]
@@ -385,7 +486,10 @@ def frames(ffmpeg: Path, video: Path, vf: str, *, start: float | None = None, le
     command += ["-i", str(video)]
     if length is not None:
         command += ["-t", f"{length:.3f}"]
-    command += ["-an", "-sn", "-dn", "-vf", vf, "-c:v", "ppm", "-f", "image2pipe", "pipe:1"]
+    command += ["-an", "-sn", "-dn", "-vf", vf]
+    if passthrough:
+        command += ["-fps_mode", "passthrough"]
+    command += ["-c:v", "ppm", "-f", "image2pipe", "pipe:1"]
     process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
     try:
