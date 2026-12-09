@@ -814,7 +814,7 @@ mod tests {
             ("product_render", "mcp-20261205-100000-20000007", { let mut v = render.clone(); v["mastering"] = json!("loud"); v },
              json!({"voice_service": "profile"}), "mastering"),
             ("docu_narrate", "mcp-20261205-100000-20000008", narrate.clone(), json!({"voice_service": "vibi", "profile": "p-1234abcd"}), "profile"),
-            ("docu_cta", "mcp-20261205-100000-20000009", narrate.clone(), json!({"voice_service": "profile"}), "voice"),
+            ("docu_cta", "mcp-20261205-100000-20000009", narrate.clone(), json!({"voice_service": "profile"}), "unknown request field"),
         ];
         for (kind, id, body, voice) in &good {
             fs::write(inbox.join(format!("{id}.json")), envelope(kind, id, body.clone(), voice.clone()).to_string()).unwrap();

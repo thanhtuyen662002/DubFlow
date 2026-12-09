@@ -587,10 +587,27 @@ def scene_boundary(plan: dict[str, Any], timeline: dict[str, Any], scene_id: str
     return _snap(plan, start)
 
 
+def splits_shot(plan: dict[str, Any], frame: int) -> bool:
+    """True when the cut at ``frame`` is inside one camera shot: the slices either side show the same source, the
+    second going on where the first stops. An insert there would cut away and come back to the same shot."""
+    bounds = [(round(float(piece.get("at") or 0.0) * FPS), piece) for piece in _footage(plan)]
+    before = [piece for index, (start, piece) in enumerate(bounds)
+              if start < frame and (index + 1 == len(bounds) or bounds[index + 1][0] >= frame)]
+    after = [piece for start, piece in bounds if start == frame]
+    if not before or not after or before[-1].get("kind") or after[0].get("kind"):
+        return False
+    first, second = before[-1], after[0]
+    try:
+        return first.get("source_id") == second.get("source_id") and abs(float(second["start"]) - float(first["end"])) < 0.15
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
 def auto_boundary(plan: dict[str, Any], timeline: dict[str, Any]) -> tuple[str, int, str]:
     """``auto``: (the scene the mid CTA follows, its cut frame, the rule used). The chapter boundary nearest the middle
     within 45-55 % of the runtime; else the scene boundary nearest the middle in that window; else the chapter boundary
-    nearest it anywhere. Never before ``HOOK_SECONDS`` or the hook chapter's end."""
+    nearest it anywhere. A boundary between two camera shots comes before one inside a shot (``splits_shot``); one
+    whose cut is inside a spoken line is never taken. Never before ``HOOK_SECONDS`` or the hook chapter's end."""
     total = float(plan.get("duration") or timeline.get("duration") or 0.0)
     if total <= 0:
         raise DocuError("Kế hoạch hình ảnh chưa có độ dài phim")
@@ -598,26 +615,34 @@ def auto_boundary(plan: dict[str, Any], timeline: dict[str, Any]) -> tuple[str, 
     middle = total / 2
     earliest = _hook_end(timeline)
     scenes = _timed_scenes(timeline)
-    candidates: list[tuple[str, int, bool]] = []
+    candidates: list[tuple[str, int, bool, bool]] = []
     for index, scene in enumerate(scenes[:-1]):
         frame = scene_boundary(plan, timeline, str(scene["scene_id"]))
         if frame is None or frame / FPS < earliest - HOOK_SLACK or frame / FPS > total - 30.0:
             continue
+        try:
+            splice_sample(timeline, frame)
+        except DocuError:
+            continue
         chapter_change = scenes[index + 1].get("chapter_type") != scene.get("chapter_type")
-        candidates.append((str(scene["scene_id"]), frame, chapter_change))
+        candidates.append((str(scene["scene_id"]), frame, chapter_change, not splits_shot(plan, frame)))
     if not candidates:
         raise DocuError("Không tìm được chỗ nối cảnh nào sau phần mở đầu để chèn CTA giữa phim")
+
+    def nearest(items: list[tuple[str, int, bool, bool]]) -> tuple[str, int]:
+        scene_id, frame, _chapter, _whole = min(items, key=lambda item: abs(item[1] / FPS - middle))
+        return scene_id, frame
     inside = [item for item in candidates if low - 1e-6 <= item[1] / FPS <= high + 1e-6]
-    chapters = [item for item in inside if item[2]]
-    if chapters:
-        scene_id, frame, _ = min(chapters, key=lambda item: abs(item[1] / FPS - middle))
-        return scene_id, frame, "auto: ranh giới chương gần giữa phim (45-55 %)"
-    if inside:
-        scene_id, frame, _ = min(inside, key=lambda item: abs(item[1] / FPS - middle))
-        return scene_id, frame, "auto: không có ranh giới chương trong 45-55 %, dùng chỗ nối cảnh gần giữa phim nhất"
-    chapters = [item for item in candidates if item[2]] or candidates
-    scene_id, frame, _ = min(chapters, key=lambda item: abs(item[1] / FPS - middle))
-    return scene_id, frame, "auto: không có chỗ nối nào trong 45-55 %, dùng ranh giới chương gần giữa phim nhất"
+    for pool, rule in (([item for item in inside if item[2] and item[3]], "ranh giới chương gần giữa phim (45-55 %)"),
+                       ([item for item in inside if item[3]], "không có ranh giới chương trong 45-55 %, dùng chỗ nối hai cú "
+                                                              "máy gần giữa phim nhất"),
+                       ([item for item in inside if item[2]], "ranh giới chương gần giữa phim (45-55 %), giữa một cú máy liền"),
+                       (inside, "chỗ nối cảnh gần giữa phim nhất, giữa một cú máy liền"),
+                       ([item for item in candidates if item[2] and item[3]] or [item for item in candidates if item[2]]
+                        or candidates, "không có chỗ nối nào trong 45-55 %, dùng ranh giới chương gần giữa phim nhất")):
+        if pool:
+            return (*nearest(pool), "auto: " + rule)
+    raise DocuError("Không tìm được chỗ nối cảnh nào sau phần mở đầu để chèn CTA giữa phim")  # pragma: no cover
 
 
 def _chapter_at(timeline: dict[str, Any], seconds: float) -> str:
@@ -693,6 +718,9 @@ def layout(run_dir: Path, plan: dict[str, Any], timeline: dict[str, Any], option
                 scene_id, rule = after, "after_scene"
                 if frame / FPS < _hook_end(timeline) - HOOK_SLACK:
                     warnings.append(f"CTA giữa phim sau {after} rơi vào phần mở đầu (trước {_hook_end(timeline):.0f} s)")
+            if splits_shot(plan, frame):
+                warnings.append(f"CTA giữa phim sau {scene_id} cắt ngang một cú máy liền (trước và sau đoạn chèn là cùng một cú "
+                                "máy); chọn after_scene khác nếu muốn chỗ nối gọn hơn")
         else:
             if not scenes:
                 raise DocuError("Lời đọc chưa có cảnh nào")
@@ -774,12 +802,17 @@ def _crop_ok(crop: Any) -> list[float] | None:
     return [float(part) for part in crop] if isinstance(crop, (list, tuple)) and len(crop) == 3 else None
 
 
-def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timeline: dict[str, Any] | None = None) -> dict[str, Any]:
+def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timeline: dict[str, Any] | None = None,
+                 taken: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
     """The footage under one insert: ``{tier, source_id, start, end, crop, zoom: [from, to], note}``. Never footage
-    another slice shows; never a freeze or black (``DocuError`` when the film has no footage at all)."""
+    another slice shows, nor another insert (``taken``: the pictures already chosen); never a freeze or black
+    (``DocuError`` when the film has no footage at all)."""
     seconds = insert.seconds
     pieces = _footage(plan)
     used = _used(plan)
+    for picture in taken:
+        if isinstance(picture.get("source_id"), str) and isinstance(picture.get("start"), (int, float)):
+            used.setdefault(picture["source_id"], []).append((float(picture["start"]), float(picture["end"])))
     bounds = [(round(float(piece.get("at") or 0.0) * FPS), piece) for piece in pieces]
     prev = next((piece for index, (frame, piece) in enumerate(bounds)
                  if frame < insert.frame and (index + 1 == len(bounds) or bounds[index + 1][0] >= insert.frame)), None)

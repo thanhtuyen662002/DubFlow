@@ -1005,7 +1005,7 @@ def _insert_parts(run_dir: Path, work: Path, plan: dict[str, Any], timeline: dic
         if index is None:
             raise DocuError(f"{cta.KIND_VI[item.kind]} không rơi đúng chỗ nối hai lát cắt; hãy lập lại kế hoạch hình ảnh")
         status.write(done=len(slices) + number, message=f"Đang dựng {cta.KIND_VI[item.kind]}…")
-        item.picture = picture = cta.pick_picture(plan, item, footage, timeline)
+        item.picture = picture = cta.pick_picture(plan, item, footage, timeline, taken=[earlier.picture for earlier in inserts[:number]])
         source_id = str(picture["source_id"])
         video = videos.get(source_id)
         if video is None or not video.is_file():

@@ -67,7 +67,8 @@ narration.
      that swings.
    - End: a comment bubble and "Tell us in the comments" (or `end.label`) over the same button.
    - German: ABONNIEREN / ABONNIERT and "Schreib's in die Kommentare".
-   - With `sfx`, a soft click (`cta_click`, about −33 dBFS peak in the auto mix, under the voice) plays at the press.
+   - With `sfx`, a soft click (`cta_click`, a sample peak of about −27 dBFS, 6 dB under the film's other UI sounds)
+     plays at the press, under the voice.
    - Nothing flashes. `graphics: false` keeps the insert, its picture and its voice, with no card and no click.
 7. **Everything timed against the film follows the inserts**, through `cta.film_timeline`, `film_plan`, `film_events`
    and `film_captions`:

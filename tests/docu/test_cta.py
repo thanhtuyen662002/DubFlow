@@ -129,10 +129,27 @@ class PlacementTests(unittest.TestCase):
         timeline, plan = _long_film(chapter_at=None)
         scene_id, frame, rule = cta.auto_boundary(plan, timeline)
         self.assertEqual((scene_id, frame), ("sc_010", 9000))
-        self.assertIn("chỗ nối cảnh", rule)
+        self.assertIn("không có ranh giới chương", rule)
         # A chapter far from the middle is not taken while a scene boundary is inside 45-55 %.
         timeline, plan = _long_film(chapter_at=450.0)
         self.assertEqual(cta.auto_boundary(plan, timeline)[:2], ("sc_010", 9000))
+
+    def test_auto_keeps_a_continuous_shot_whole(self):
+        timeline, plan = _long_film(chapter_at=None)
+        # sc_011 goes on with sc_010's shot: an insert at 300 s would cut away from it and come back.
+        plan["scenes"][10]["slices"][0].update(source_id="src_10", start=40.0, end=70.0)
+        self.assertTrue(cta.splits_shot(plan, 9000))
+        self.assertFalse(cta.splits_shot(plan, 8100))
+        scene_id, frame, rule = cta.auto_boundary(plan, timeline)
+        self.assertEqual((scene_id, frame), ("sc_009", 8100))
+        self.assertIn("hai cú máy", rule)
+        # Asked for by name, it is placed there with a warning.
+        with TemporaryDirectory() as temp:
+            run = make_run(Path(temp))
+            options = cta.save_options(run, enabled=True, mid={"after_scene": "sc_010", "text": "Like and subscribe."})
+            placed = cta.layout(run, plan, timeline, options, "en", need_voice=False)[0]
+            self.assertEqual(placed.frame, 9000)
+            self.assertTrue(any("cú máy liền" in warning for warning in placed.warnings))
 
     def test_auto_never_lands_in_the_hook(self):
         # A 100 s film: its middle (50 s) is inside the first minute, so the first boundary after the hook is used.
@@ -300,6 +317,17 @@ class PictureTests(unittest.TestCase):
         # A film of stills only: refused.
         with self.assertRaises(DocuError):
             cta.pick_picture(plan, self._insert(), self._footage(unusable=frozenset({"src_01", "src_02", "src_03"})))
+
+    def test_two_inserts_never_share_footage(self):
+        plan = _plan([("sc_001", 0.0, 3.0), ("sc_002", 3.0, 6.0)], 6.0)
+        windows = {"src_01": [[20.0, 40.0, 1.0, 0.0, 0.0, 1.0]]}
+        cuts = {"src_01": [13.5], "src_02": [9.0, 13.5]}  # no shot runs on past its slice, none starts early enough
+        footage = self._footage(cuts=lambda source: cuts[source], windows=lambda source: windows.get(source, []))
+        mid = cta.pick_picture(plan, self._insert(), footage)
+        self.assertEqual((mid["tier"], mid["source_id"], mid["start"], mid["end"]), ("film", "src_01", 20.0, 23.8))
+        end = cta.pick_picture(plan, self._insert("end", 180), footage, taken=[mid])
+        self.assertEqual((end["tier"], end["source_id"], end["start"]), ("film", "src_01", 23.8 + cta.REUSE_MARGIN))
+        self.assertEqual(cta.pick_picture(plan, self._insert("end", 180), footage)["start"], 20.0)  # without taken: the same
 
     def test_the_end_insert_continues_the_last_shot(self):
         plan = _plan([("sc_001", 0.0, 3.0), ("sc_002", 3.0, 6.0)], 6.0)
