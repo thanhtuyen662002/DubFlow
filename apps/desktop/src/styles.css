@@ -1111,8 +1111,8 @@ button.job.selected { background: var(--select); }
 .product-player-actions .btn { height: 32px; padding: 0 12px; }
 /* Bán hàng: the run list on the left, like the queue (list | page). */
 .product-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; container: product-main / inline-size; }
-.product-main > .topbar { justify-content: flex-start; }
-.product-main > .topbar > div { flex: 1; min-width: 0; }
+/* The title bar names the page; its own bar only holds the list button, shown when the list slides over. */
+.product-main > .topbar { display: none; justify-content: flex-start; }
 .product-run-videos { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .product-run-videos .btn.chip { height: 24px; padding: 0 8px; font-size: 12px; }
 @media (max-width: 1199.98px) {
@@ -1503,6 +1503,7 @@ button.job.selected { background: var(--select); }
   .header-title .header-meta { display: none; }
   .header-tools { padding: 0 12px; }
   .list-toggle { display: inline-flex; }
+  .product-main > .topbar { display: flex; padding: 12px 16px 0; }
   .queue-col { position: absolute; top: 0; bottom: 0; left: 0; z-index: 6; border-right-color: var(--line-strong); box-shadow: 16px 0 48px oklch(0 0 0 / .45); transform: translateX(-100%); visibility: hidden; transition: transform .22s var(--ease), visibility 0s linear .22s; }
   .queue-screen.list-open .queue-col { transform: none; visibility: visible; transition: transform .22s var(--ease); }
   /* The page behind an open list dims, so it reads as a drawer that a click outside closes. */
@@ -1933,14 +1934,43 @@ label.cover-docu-row { justify-content: flex-start; cursor: pointer; }
 .docu-mcp textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--canvas);
   color: var(--text); font: 11.5px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
 .docu-mcp[hidden] { display: none; }
-/* Cài đặt › Agent AI (MCP), Issue #1004 */
-.agent-mcp .agent-mcp-field { display: grid; gap: 4px; margin-top: 8px; }
+/* Cài đặt › Agent AI (MCP), Issue #1004: what the agent is doing first, then its last calls, the connection folded. */
+.agent-mcp-status { display: flex; align-items: center; gap: 14px; margin-top: 10px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 14px; background: var(--card-grad); }
+.agent-mcp-status[data-state="busy"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); }
+.agent-mcp-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--text-3); }
+.agent-mcp-status[data-state="busy"] .agent-mcp-dot { background: var(--accent-text); animation: docu-mcp-pulse 1s ease-in-out infinite alternate; }
+.agent-mcp-status[data-state="idle"] .agent-mcp-dot { background: var(--ok, oklch(0.72 0.14 150)); }
+.agent-mcp-status-text { display: grid; flex: 1; gap: 3px; min-width: 0; }
+.agent-mcp-status-text strong { font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
+.agent-mcp-status-text small { color: var(--text-2); font-size: 12.5px; overflow-wrap: anywhere; }
+.agent-mcp-status .btn { flex: none; }
+.agent-mcp-status .btn[hidden] { display: none; }
+.agent-mcp-recent-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-top: 22px; }
+.agent-mcp-recent-head h4 { margin: 0; font-size: 14px; font-weight: 650; }
+.agent-mcp-recent-head span { color: var(--text-3); font-size: 12.5px; }
+.agent-mcp-recent { display: grid; gap: 0; max-height: 420px; margin: 8px 0 0; padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 12px; list-style: none; }
+.agent-mcp-recent:empty { display: none; }
+.agent-mcp-recent li { display: grid; grid-template-columns: 44px 104px minmax(0, 1fr) auto; align-items: baseline; column-gap: 12px; padding: 9px 14px; border-top: 1px solid var(--line); font-size: 13px; }
+.agent-mcp-recent li:first-child { border-top: 0; }
+.agent-mcp-recent time { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.agent-mcp-page { overflow: hidden; color: var(--text-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.agent-mcp-call { display: grid; gap: 2px; min-width: 0; }
+.agent-mcp-label { overflow-wrap: anywhere; }
+.agent-mcp-call small { color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
+.agent-mcp-state { padding: 1px 8px; border-radius: 999px; background: var(--raised); color: var(--text-2); font-size: 11.5px; white-space: nowrap; }
+.agent-mcp-recent li.failed .agent-mcp-state { background: var(--warn-bg); color: var(--warn); }
+.agent-mcp-recent li.failed .agent-mcp-call small { color: var(--warn); }
+.agent-mcp-empty { margin: 8px 0 0; color: var(--text-3); font-size: 13px; }
+.agent-mcp-empty[hidden] { display: none; }
+.agent-mcp > .hint { margin-top: 12px; }
+.agent-mcp-connect { margin-top: 22px; border: 1px solid var(--line); border-radius: 12px; }
+.agent-mcp-connect > summary { padding: 12px 14px; font-size: 14px; font-weight: 650; cursor: pointer; }
+.agent-mcp-connect[open] > summary { border-bottom: 1px solid var(--line); }
+.agent-mcp-connect > p { margin: 12px 14px 0; color: var(--text-2); font-size: 13px; }
+.agent-mcp .agent-mcp-field { display: grid; gap: 6px; margin: 12px 14px 14px; }
+.agent-mcp-field-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
 .agent-mcp textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--canvas);
   color: var(--text); font: 11.5px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
-.agent-mcp > .btn { justify-self: start; margin-top: 6px; }
-.agent-mcp-recent { max-height: 240px; }
-.agent-mcp-recent li { grid-template-columns: auto 1fr; column-gap: 8px; }
-.agent-mcp-recent li.failed span { color: var(--warn); }
 
 /* Documentary page: each job in its own card, the player says what it shows. */
 .docu-card { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
@@ -2422,33 +2452,27 @@ select, textarea, input[type="text"], input[type="search"], input[type="number"]
 .header-title { flex: none; width: auto; max-width: 50%; padding: 0 20px; }
 .header-title h1 { font-size: 15.5px; font-weight: 700; }
 .header-drag { flex: 1; min-width: 24px; }
-body:is([data-page="discover"], [data-page="product"]) .header-title { visibility: hidden; }
 
 /* Hàng đợi: the link box at the top of the list. */
 .media-col .link-form { flex: none; box-sizing: border-box; width: auto; align-self: stretch; min-width: 0; height: 40px; margin: 0 16px 10px; padding-left: 12px; background: var(--canvas); }
 .media-col .link-form .btn { height: 30px; padding: 0 12px; background: var(--accent); color: var(--on-accent); font-weight: 650; }
 .media-col .link-form .btn:hover:not(:disabled) { background: var(--accent-hover); }
-body[data-page="edit"]:has(#edit-view:not([hidden])) .header-title { visibility: hidden; }
-.el-hero { flex: none; }
-.edit-library .el-toolbar { padding: 4px 32px 14px; border-bottom: 0; }
+.edit-library .el-toolbar { padding: 20px 32px 14px; border-bottom: 0; }
 .edit-library .el-body { padding: 4px 32px 28px; }
 
 /* Cài đặt as a page: fills the area beside the rail, under the title bar. */
 .settings-dialog { inset: 48px 0 0 92px; display: block; padding: 0; background: var(--canvas); }
 .settings-dialog .settings-panel { width: 100%; height: 100%; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
-.settings-dialog .review-head { padding: 28px 40px 14px; border-bottom: 0; }
-.settings-dialog .review-head h2 { font-size: 30px; font-weight: 750; line-height: 1.15; letter-spacing: -.02em; }
-.settings-dialog .review-head .eyebrow { font-size: 13px; margin-bottom: 4px; }
+/* The title bar says Cài đặt and what it applies to, so the page has no head of its own. */
+.settings-dialog .review-head { display: none; }
 .settings-dialog #settings-close { display: none; }
-.settings-dialog .settings-body { gap: 8px; padding: 0 24px 0 28px; }
+.settings-dialog .settings-body { gap: 8px; padding: 20px 24px 0 28px; }
 .settings-dialog .settings-tabs { width: 220px; padding: 6px 0; border-right: 0; background: transparent; }
 .settings-dialog .settings-panes { border: 1px solid oklch(0.25 0.010 260); border-bottom: 0; border-radius: 18px 18px 0 0; background: oklch(0.17 0.008 260); }
 .settings-dialog .settings-pane { padding: 28px 36px 18px; }
 .settings-dialog .review-foot { padding: 12px 40px; border-top-color: oklch(0.23 0.008 260); background: transparent; }
-body.settings-open .header-title { visibility: hidden; }
 body.settings-open .rail-item.active:not(#nav-settings) { background: transparent; color: var(--text-3); box-shadow: none; }
 body.settings-open .rail-item.active:not(#nav-settings)::before { display: none; }
-.settings-dialog .review-head .subtitle { margin-top: 6px; color: var(--text-2); font-size: 14px; }
 .settings-pane .settings-list { margin-top: 16px; padding: 0 20px; border: 1px solid oklch(0.25 0.010 260); border-radius: 14px; background: var(--card-grad); }
 .settings-pane .settings-row { border-bottom-color: oklch(0.25 0.010 260); }
 /* Cài đặt › Tài khoản: pick the AI from a grid of cards. */
@@ -2476,9 +2500,9 @@ body.settings-open .rail-item.active:not(#nav-settings)::before { display: none;
 .accent-swatch[aria-checked="true"] { border-color: oklch(0.66 0.15 var(--h) / .85); background: oklch(0.66 0.15 var(--h) / .12); }
 .logo-tile rect { fill: oklch(0.56 0.17 var(--accent-h)); }
 
-/* Khám phá: tabs under the title, a full-width video grid, hot topics as a grid of their own. */
-.discover .topbar { align-items: flex-end; }
-.discover-tabs { display: inline-flex; margin-top: 16px; }
+/* Khám phá: the tabs at the top (the title bar names the page), a full-width video grid, hot topics as a grid of their own. */
+.discover .topbar { align-items: center; padding: 16px 32px 12px; }
+.discover-tabs { display: inline-flex; }
 .discover-tabs button { flex: none; height: 32px; padding: 0 16px; font-size: 13.5px; }
 .discover-body { padding: 8px 32px 20px; }
 .discover-body[data-tab="video"] { grid-template-columns: minmax(0, 1fr); }

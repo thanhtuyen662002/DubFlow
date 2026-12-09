@@ -87,9 +87,6 @@
           <section id="discover-view" class="discover" hidden>
             <header class="topbar">
               <div>
-                <span class="eyebrow">Khám phá</span>
-                <h1>Tìm video và footage sạch</h1>
-                <p class="subtitle">Một lần tìm trên Bilibili, YouTube, SkyPixel (thêm Douyin, Kuaishou, Xinpianchang qua trang), xem chung một danh sách rồi đưa thẳng vào hàng đợi.</p>
                 <div id="discover-tabs" class="seg discover-tabs" role="tablist" aria-label="Khám phá theo">
                   <button type="button" role="tab" data-tab="video" aria-selected="true">Tìm video</button>
                   <button type="button" role="tab" data-tab="trend" aria-selected="false">Đề tài hot</button>
@@ -201,11 +198,6 @@
             <div class="product-main">
             <header class="topbar">
               <button id="product-list-toggle" class="btn ghost list-toggle" type="button" aria-controls="product-list" aria-expanded="false">Danh sách</button>
-              <div>
-                <span class="eyebrow">Bán hàng</span>
-                <h1>Video bán hàng</h1>
-                <p class="subtitle">Chọn clip từ Hàng đợi hoặc thêm ảnh, dán mô tả sản phẩm: AI bạn chọn (Claude, Gemini, ChatGPT…) viết kịch bản, DubFlow đọc giọng Việt thành video dọc</p>
-              </div>
             </header>
             <div class="product-body product-studio">
               <div class="product-col">
@@ -1690,10 +1682,9 @@
             <button id="link-submit" class="btn ghost" type="submit">Tải về</button>
           </form>
     </div>
-    <div id="settings-dialog" class="review settings-dialog" role="dialog" aria-modal="false" aria-labelledby="settings-title" hidden>
+    <div id="settings-dialog" class="review settings-dialog" role="dialog" aria-modal="false" aria-label="Cài đặt" hidden>
       <div class="review-panel settings-panel">
         <header class="review-head">
-          <div><span class="eyebrow">Cài đặt</span><h2 id="settings-title">Thiết lập DubFlow</h2><p class="subtitle">Áp dụng cho mọi video mới của hồ sơ đang dùng. Từng video vẫn chỉnh riêng được khi làm.</p></div>
           <button id="settings-close" class="icon-btn" type="button" aria-label="Đóng cài đặt">
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
           </button>
@@ -2035,15 +2026,30 @@
                 <h3>Agent AI (MCP)</h3>
                 <p>Cho Claude (hoặc agent hỗ trợ MCP) điều khiển DubFlow thay bạn: tìm footage trên Bilibili, YouTube, SkyPixel và tải về; làm video bán hàng; làm phim tài liệu; lồng tiếng; cắt Shorts, đổi khung 16:9, đóng gói đăng bài, ghép video; chỉnh sửa rồi xuất video trong Chỉnh sửa; và đọc, sửa, tạo, chuyển hồ sơ cài đặt của từng kênh.</p>
               </header>
+              <div id="agent-mcp-status" class="agent-mcp-status" data-state="never">
+                <span class="agent-mcp-dot" aria-hidden="true"></span>
+                <div class="agent-mcp-status-text">
+                  <strong id="agent-mcp-current" role="status" aria-live="polite">Chưa có hoạt động nào từ agent.</strong>
+                  <small id="agent-mcp-detail"></small>
+                </div>
+                <button id="agent-mcp-open" class="btn" type="button" hidden>Mở trang</button>
+              </div>
+              <div class="agent-mcp-recent-head"><h4>Gần đây</h4><span id="agent-mcp-count"></span></div>
+              <ol id="agent-mcp-recent" class="agent-mcp-recent" aria-label="Lệnh gần đây của agent"></ol>
+              <p id="agent-mcp-empty" class="agent-mcp-empty">Lệnh agent đã chạy sẽ hiện ở đây, mới nhất ở trên.</p>
               <p class="hint">Lồng tiếng và chỉnh sửa do agent gửi sẽ chạy trong ứng dụng này: hãy để DubFlow mở. Video của agent vào Hàng đợi và tự chạy lần lượt; bản chỉnh sửa của agent không ghi đè bản nháp của bạn (bản cũ được giữ riêng).</p>
-              <div class="settings-pane-head settings-subhead"><h3>Kết nối</h3><p id="agent-mcp-connect-note">Sau mỗi lần cập nhật DubFlow, hãy thêm lại lệnh này (đường dẫn đổi theo phiên bản).</p></div>
-              <label class="agent-mcp-field">Claude Code<textarea id="agent-mcp-code" rows="3" readonly></textarea></label>
-              <button id="agent-mcp-copy-code" class="btn" type="button">Sao chép lệnh</button>
-              <label class="agent-mcp-field">Claude Desktop (claude_desktop_config.json)<textarea id="agent-mcp-desktop" rows="6" readonly></textarea></label>
-              <button id="agent-mcp-copy-desktop" class="btn" type="button">Sao chép cấu hình</button>
-              <div class="settings-pane-head settings-subhead"><h3>Agent đang làm gì</h3></div>
-              <p id="agent-mcp-current" class="docu-mcp-current" role="status" aria-live="polite">Chưa có hoạt động nào từ agent.</p>
-              <ol id="agent-mcp-recent" class="docu-mcp-recent agent-mcp-recent"></ol>
+              <details id="agent-mcp-connect" class="agent-mcp-connect">
+                <summary>Kết nối Claude với DubFlow</summary>
+                <p id="agent-mcp-connect-note">Sau mỗi lần cập nhật DubFlow, hãy thêm lại lệnh này (đường dẫn đổi theo phiên bản).</p>
+                <div class="agent-mcp-field">
+                  <div class="agent-mcp-field-head"><label for="agent-mcp-code">Claude Code</label><button id="agent-mcp-copy-code" class="btn" type="button">Sao chép lệnh</button></div>
+                  <textarea id="agent-mcp-code" rows="3" readonly></textarea>
+                </div>
+                <div class="agent-mcp-field">
+                  <div class="agent-mcp-field-head"><label for="agent-mcp-desktop">Claude Desktop (claude_desktop_config.json)</label><button id="agent-mcp-copy-desktop" class="btn" type="button">Sao chép cấu hình</button></div>
+                  <textarea id="agent-mcp-desktop" rows="6" readonly></textarea>
+                </div>
+              </details>
             </section>
             <section id="settings-pane-update" class="settings-pane" role="tabpanel" aria-labelledby="settings-tab-update" tabindex="0" hidden>
               <header class="settings-pane-head">
