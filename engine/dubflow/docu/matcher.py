@@ -31,12 +31,16 @@ slices cut from the footage its script cites. Rules, in order:
 * sharpness (ADR-0064, ``look``): soft, upscaled or blocky stretches rank
   after sharp footage of the same tier, and uncited filler never uses them
   while sharp filler is left;
-* no source range is used twice in the project. When fresh footage runs out,
-  in order: soft filler, slices down to ``RELAXED`` s, a shot shown again at
-  least ``REVISIT_GAP`` s of film later, repeated footage (marked ``reused``
-  so the rough cut frames it differently), a shot back sooner than that,
-  footage with big burned-in text, then off-subject or presenter footage,
-  and last a slice across a shot cut.
+* no source range is used twice in the project, and fresh footage keeps
+  ``REUSE_MARGIN`` s of source time away from every other slice of the same
+  source (#1215: a slice starting a moment after another one ends shows the
+  same picture), except the frame-to-frame continuation of the slice just
+  shown. When fresh footage runs out, in order: soft filler, slices down to
+  ``RELAXED`` s, a shot shown again at least ``REVISIT_GAP`` s of film later,
+  repeated footage (marked ``reused`` so the rough cut frames it differently;
+  the footage shown the fewest times first, never the same stretch again and
+  again), a shot back sooner than that, footage with big burned-in text, then
+  off-subject or presenter footage, and last a slice across a shot cut.
   Each slice says what it needed (``flags``) and each scene why;
 * a source with a watermark too big to hide (``heavy``) ranks after every clean
   source; a source marked unusable (a heavy watermark and text most of the
@@ -45,6 +49,11 @@ slices cut from the footage its script cites. Rules, in order:
   uncited and after any landscape footage of the same rank;
 * a scene can reserve part of its slot for a generated picture (the satellite
   map, an infographic: ``Insert``); footage fills the rest.
+
+``repair`` replaces chosen slices of a finished plan (the ones a crop read
+found text in) one by one, at the same place and length, with fresh footage
+under the same rules: never footage another slice shows, never a repeat. A
+slice with nothing fresh left is returned as None, to be kept and reported.
 
 Everything is deterministic: the same inputs give the same plan.
 """
@@ -104,6 +113,8 @@ CROSSED_NOTE = "Một lát cắt phải vắt qua điểm chuyển cảnh của 
 FOOTAGE = "footage"
 # A pan this fast (frame widths per second) has a direction worth keeping.
 PAN = 0.03
+# Source seconds fresh footage keeps away from every other slice of the same source (#1215).
+REUSE_MARGIN = 1.0
 
 
 @dataclass(frozen=True)
@@ -323,10 +334,19 @@ class _Used:
         ranges = self.ranges.setdefault(source_id, [])
         ranges.insert(bisect_right(ranges, (start, end)), (start, end))
 
-    def free(self, source_id: str, low: float, high: float) -> list[tuple[float, float]]:
-        """The parts of [low, high] no slice uses yet."""
+    def times(self, source_id: str, start: float, end: float) -> float:
+        """How many times earlier slices showed [start, end], on average over its length."""
+        overlap = sum(max(0.0, min(end, b) - max(start, a)) for a, b in self.ranges.get(source_id, ()))
+        return overlap / (end - start) if end > start else 0.0
+
+    def free(self, source_id: str, low: float, high: float, margin: float = 0.0,
+             joined: tuple[float, float] | None = None) -> list[tuple[float, float]]:
+        """The parts of [low, high] no slice uses yet, ``margin`` s away from every used range; ``joined`` (the slice
+        just shown) keeps no margin after its end, so the next slice may continue it frame to frame."""
         found, cursor = [], low
         for a, b in self.ranges.get(source_id, ()):
+            continued = joined is not None and (a, b) == joined
+            a, b = a - margin, b if continued else b + margin
             if b <= cursor + EPSILON:
                 continue
             if a >= high - EPSILON:
@@ -593,6 +613,94 @@ def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene
     return result
 
 
+class _Around(_Flow):
+    """The flow around a slice being replaced (``repair``): the shots of the slices after it count too, so the new
+    footage makes no A/B/A split, revisit or jump cut with what follows either."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        # (source, shot) -> film time a later slice first shows it.
+        self.ahead: dict[tuple[str, int], float] = {}
+        # (source, shot) the very next slice opens with (no generated picture between).
+        self.following: tuple[str, int] | None = None
+
+    def check(self, source_id: str, shots: tuple[int, ...], start: float, end: float, at: float, *,
+              revisit_ok: bool, strict: bool) -> tuple[bool, bool]:
+        allowed, revisit = super().check(source_id, shots, start, end, at, revisit_ok=revisit_ok, strict=strict)
+        if not allowed:
+            return allowed, revisit
+        for shot in shots:
+            if (source_id, shot) == self.following:
+                return False, True
+            seen = self.ahead.get((source_id, shot))
+            if seen is None:
+                continue
+            revisit = True
+            if strict and (not revisit_ok or seen - (at + end - start) < REVISIT_GAP - 1e-9):
+                return False, True
+        return True, revisit
+
+
+# What a replacement may use, in order: strict, soft, a shot shown again REVISIT_GAP away, sooner, then another subject
+# or a presenter. Never repeated footage and never a slice across a cut.
+REPAIR_PASSES = (_Pass(), _Pass(soft=True), _Pass(soft=True, revisit=True), _Pass(soft=True, revisit=True, loose=True),
+                 _Pass(soft=True, revisit=True, loose=True, text=True, off=True))
+
+
+def repair(scenes: Sequence[Scene], sources: Iterable[Source], placed: Sequence[tuple[str, int, Slice]],
+           redo: Iterable[tuple[str, int]]) -> dict[tuple[str, int], Slice | None]:
+    """New footage for the slices ``redo`` names ((scene id, index) in ``placed``, every slice of a plan), each at its
+    place and exactly its length, under the plan's rules: never source time another slice shows (``REUSE_MARGIN``
+    around it), never a repeat, never across a cut. None for a slice nothing fresh fits: it is kept as it is."""
+    every = {source.id: source for source in sources}
+    usable = {key: source for key, source in every.items() if source.usable} or every
+    wanted = set(redo)
+    by_scene = {scene.scene_id: _kept_refs(scene)[0] for scene in scenes}
+    order = sorted(placed, key=lambda item: (item[2].at, item[0], item[1]))
+    used = _Used()
+    for _, _, piece in order:
+        # Every slice's footage, the ones to replace too: the new footage keeps away from what was read there.
+        if piece.kind == FOOTAGE and piece.source_id in every:
+            used.add(piece.source_id, piece.start, piece.end)
+    flow = _Around()
+    result: dict[tuple[str, int], Slice | None] = {}
+    for position, (scene_id, index, piece) in enumerate(order):
+        if piece.kind != FOOTAGE or piece.source_id not in every:
+            flow.break_run()
+            continue
+        scene = by_scene.get(scene_id)
+        if (scene_id, index) not in wanted or scene is None:
+            flow.add(every[piece.source_id], piece)
+            continue
+        later = [item for _, _, item in order[position + 1:]]
+        flow.ahead = {}
+        for item in later:
+            if item.kind == FOOTAGE and item.source_id in every:
+                for shot in every[item.source_id].shots(item.start, item.end):
+                    flow.ahead.setdefault((item.source_id, shot), item.at)
+        nxt = later[0] if later else None
+        flow.following = ((nxt.source_id, every[nxt.source_id].shot(nxt.start))
+                          if nxt is not None and nxt.kind == FOOTAGE and nxt.source_id in every else None)
+        candidates = _candidates(scene, usable, crossed=False)
+        choice = None
+        for rules in REPAIR_PASSES:
+            choice = _choose(candidates, usable, used, flow, piece.duration, piece.duration, piece.duration, at=piece.at,
+                             scene=scene, rules=rules, exact=piece.duration)
+            if choice is not None:
+                break
+        if choice is None:
+            result[(scene_id, index)] = None
+            flow.add(every[piece.source_id], piece)
+            continue
+        tier, source_id, start, _end, flags = choice
+        new = Slice(source_id, round(start, 3), round(start + piece.duration, 3), piece.at, tier,
+                    flags=tuple(flag for flag in FLAGS if flag in flags))
+        used.add(source_id, new.start, new.end)
+        flow.add(every[source_id], new)
+        result[(scene_id, index)] = new
+    return result
+
+
 def _blocked(source: Source, scene: Scene, rules: _Pass, uncited: bool) -> list[tuple[float, float]]:
     """The stretches of ``source`` this round may not use."""
     spans: list[tuple[float, float]] = []
@@ -607,11 +715,20 @@ def _blocked(source: Source, scene: Scene, rules: _Pass, uncited: bool) -> list[
 
 
 def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, target: float, remaining: float,
-            minimum: float, *, at: float, scene: Scene, rules: _Pass) -> tuple[int, str, float, float, tuple[str, ...]] | None:
+            minimum: float, *, at: float, scene: Scene, rules: _Pass,
+            exact: float | None = None) -> tuple[int, str, float, float, tuple[str, ...]] | None:
+    """The best slice for the next ``remaining`` seconds of the scene under ``rules``; ``exact``: a slice exactly that
+    long (``repair``)."""
     best: tuple | None = None
     cap = min(scene.max_slice, MAX_SLICE)
     previous = flow.previous
     blocked: dict[tuple[str, bool], list[tuple[float, float]]] = {}
+
+    def sized(room: float) -> float | None:
+        if exact is not None:
+            return exact if room >= exact - 1e-9 else None
+        return fit_length(remaining, target, room, minimum, cap)
+
     for tier, order, source_id, low, high, earliest, latest in candidates:
         source = sources[source_id]
         uncited = tier >= SAME_SOURCES
@@ -620,7 +737,13 @@ def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, ta
             continue
         if (source_id, uncited) not in blocked:
             blocked[(source_id, uncited)] = _blocked(source, scene, rules, uncited)
-        pieces = [(low, high)] if rules.reuse else used.free(source_id, low, high)
+        joined = (previous.start, previous.end) if previous is not None and previous.source_id == source_id else None
+        if rules.reuse:
+            # Repeated footage may start at the window's start or where any earlier use of it ends: with ``again``
+            # in the ranking, the stretch shown the fewest times wins.
+            pieces = [(low, high)] + [(b, high) for _a, b in used.ranges.get(source_id, ()) if low + EPSILON < b < high - EPSILON]
+        else:
+            pieces = used.free(source_id, low, high, REUSE_MARGIN, joined)
         for free_low, free_high in _without(pieces, blocked[(source_id, uncited)]):
             room = free_high - free_low
             if room < min(minimum, remaining) - 1e-9:
@@ -629,11 +752,11 @@ def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, ta
             wanted = max(free_low, earliest)
             if wanted >= min(free_high, latest + EPSILON):
                 continue
-            length = fit_length(remaining, target, free_high - wanted, minimum, cap)
+            length = sized(free_high - wanted)
             start = wanted
             if length is None:
                 # The shot has more room before the wanted start: slide back inside it.
-                length = fit_length(remaining, target, room, minimum, cap)
+                length = sized(room)
                 if length is None:
                     continue
                 start = max(free_low, free_high - length)
@@ -646,7 +769,7 @@ def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, ta
                 if not (free_low - JOIN <= previous.end < free_high - EPSILON) or previous.end >= latest + EPSILON:
                     continue
                 start = max(free_low, previous.end)
-                length = fit_length(remaining, target, free_high - start, minimum, cap)
+                length = sized(free_high - start)
                 if length is None:
                     continue
                 end = start + length
@@ -657,7 +780,8 @@ def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, ta
             # A slice that would leave a sliver of its shot runs on to the shot's natural cut.
             left = free_high - end
             rest = remaining - (end - start + left)
-            if 0 < left < TAIL and end - start + left <= cap + 1e-9 and rest >= minimum - 1e-9 and _tiles(rest, minimum, cap):
+            if (exact is None and 0 < left < TAIL and end - start + left <= cap + 1e-9 and rest >= minimum - 1e-9
+                    and _tiles(rest, minimum, cap)):
                 longer, _ = flow.check(source_id, shots, start, free_high, at, revisit_ok=rules.revisit, strict=rules.strict)
                 if longer:
                     end, length = free_high, free_high - start
@@ -683,7 +807,9 @@ def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, ta
             pan = source.pan(start, end)
             opposite = int(pan * flow.previous_pan < 0)
             backwards = int(same and start < previous.start)
-            key = (int(kind == OFF), int(person), int(revisit), int(source.heavy), held, rank, int(soft),
+            # Repeated footage: what was shown the fewest times first, so a repeat never lands on one stretch again and again.
+            again = round(used.times(source_id, start, end) * 4) if rules.reuse else 0
+            key = (int(kind == OFF), int(person), int(revisit), int(source.heavy), held, rank, again, int(soft),
                    int(source.portrait), -relevance, int(same), opposite, backwards, fit, order, near, source_id, start)
             if best is None or key < best[0]:
                 flags = tuple(name for name, on in (("soft", soft), ("revisit", revisit), ("off_subject", kind == OFF),

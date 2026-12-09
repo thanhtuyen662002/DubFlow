@@ -546,8 +546,14 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     # Remembered, so a new plan (pacing, framing, a fresh scan) keeps the choice.
     work_dir(run).joinpath(visual.OVERRIDES + ".partial").unlink(missing_ok=True)
     visual.save_override(run, plan.get("script_sha256"), scene_id, slice_index, source_id, float(start), chosen)
-    return {"scene_id": scene_id, "slice": piece, **_unplaced(plan), "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi; "
-            "lập lại kế hoạch vẫn giữ lựa chọn này"}
+    result = {"scene_id": scene_id, "slice": piece, **_unplaced(plan), "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay "
+              "đổi; lập lại kế hoạch vẫn giữ lựa chọn này"}
+    if chosen is None and plan.get("cinematic_framing_preset") == "clean" and not source.get("kind"):
+        # The Pinglu film (2026-12-09): five hand-picked slices showed their source's full frame, watermarks and all.
+        result["warning"] = ("Khung sạch: không khung ≤ 1,3x nào tránh được chữ đã dò ở đoạn này, nên lát cắt hiện toàn khung "
+                             "nguồn (còn chữ, logo). Chọn start trong find_clean_windows hoặc truyền crop, rồi kiểm tra bằng "
+                             "check_clean_window")
+    return result
 
 
 def apply_label(run: Path, scene_id: str, text: str, x: float, y: float, width: float, clip_index: int | None = None) -> dict[str, Any]:

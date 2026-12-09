@@ -1077,8 +1077,74 @@ def _look(run_dir: Path, source: Any, duration: float, looker: Looker | None, ca
     return tuple(spans), motion
 
 
+REPAIR_KEPT = "no unused clean footage of this length is left"
+
+
+def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[str, Any], sources: list[matcher.Source],
+            windows_of: dict[str, list[list[float]]], redo: Any) -> dict[str, Any]:
+    """Replace the plan's slices ``redo`` names ([{scene_id, index}], #1215) with fresh clean footage of the same
+    length, keeping every other slice as it is (``matcher.repair``). Only planned footage of a video source is replaced:
+    a generated picture, a hand-picked slice, a still or a screen recording is left alone. A slice nothing fresh fits
+    is kept and reported: footage another slice shows is never used again."""
+    try:
+        plan = json.loads((run_dir / PLAN).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise DocuError("Dự án chưa có kế hoạch hình ảnh: gọi plan_visuals trước") from error
+    if not isinstance(plan, dict) or plan.get("script_sha256") != script.get("script_sha256"):
+        raise DocuError("Kế hoạch hình ảnh đã cũ so với kịch bản: gọi plan_visuals trước")
+    kinds = {source.id: source.kind for source in spec.sources}
+    subjects = subjects_of(run_dir, spec, script)
+    scenes = _scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects, tuple(source.id for source in sources))
+    placed: list[tuple[str, int, matcher.Slice]] = []
+    by_key: dict[tuple[str, int], dict[str, Any]] = {}
+    for scene in plan.get("scenes", []):
+        for index, piece in enumerate(scene.get("slices", [])):
+            try:
+                start, end, at = float(piece["start"]), float(piece["end"]), float(piece.get("at") or 0.0)
+            except (KeyError, TypeError, ValueError):
+                continue
+            placed.append((scene["scene_id"], index, matcher.Slice(str(piece.get("source_id") or ""), start, end, at,
+                                                                   int(piece.get("tier") or 0),
+                                                                   kind=str(piece.get("kind") or matcher.FOOTAGE))))
+            by_key[(scene["scene_id"], index)] = piece
+    wanted: list[tuple[str, int]] = []
+    for item in redo if isinstance(redo, list) else []:
+        key = (item.get("scene_id"), item.get("index")) if isinstance(item, dict) else None
+        piece = by_key.get(key) if key is not None and isinstance(key[1], int) else None
+        if piece is None or piece.get("kind") or piece.get("tier") == -1 or kinds.get(piece.get("source_id")) != "video":
+            continue
+        if key not in wanted:
+            wanted.append(key)
+    found = matcher.repair(scenes, sources, placed, wanted)
+    replaced, kept = [], []
+    for key in wanted:
+        piece = by_key[key]
+        where = {"scene_id": key[0], "index": key[1], "at": piece.get("at")}
+        old = {"source_id": piece["source_id"], "start": piece["start"], "end": piece["end"]}
+        new = found.get(key)
+        if new is None:
+            kept.append({**where, **old, "reason": REPAIR_KEPT})
+            continue
+        for name in ("reused", "variation", "crossed", "flags", "crop", "motion", "step", "speed", "cover"):
+            piece.pop(name, None)
+        piece.update({"source_id": new.source_id, "start": new.start, "end": new.end, "tier": new.tier})
+        if new.flags:
+            piece["flags"] = list(new.flags)
+        crop = clean.window_crop(windows_of.get(new.source_id, []), new.start, new.end)
+        if crop is not None:
+            piece["crop"] = crop
+        replaced.append({**where, "from": old, "to": {"source_id": new.source_id, "start": new.start, "end": new.end},
+                         **({"flags": list(new.flags)} if new.flags else {})})
+    plan["flow"] = continuity.analyse(plan, {source.id: source.cuts for source in sources})["summary"]
+    write_json(run_dir / PLAN, plan)
+    return {"replaced": replaced, "kept": kept}
+
+
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | None, ocr_identity: dict[str, Any] | None,
-        ffmpeg_runner: Callable = run_ffmpeg, looker: Looker | None = None, facer: Facer | None = None) -> dict[str, Any]:
+        ffmpeg_runner: Callable = run_ffmpeg, looker: Looker | None = None, facer: Facer | None = None,
+        repair: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Make the visual plan; with ``repair`` ([{scene_id, index}]) replace only those slices of the saved plan
+    (``_repair``) and report them in the status's ``repair``."""
     work = work_dir(run_dir) / "visual"
     work.mkdir(parents=True, exist_ok=True)
     cancel = work / "cancel"
@@ -1197,6 +1263,13 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         if any(item.get("failed") for item in people_found.values()):
             warnings.append(FACES_FAILED.format(sources=", ".join(sorted(key for key, item in people_found.items()
                                                                           if item.get("failed")))))
+        if repair is not None:
+            status.write(done=done, message="Đang thay các lát cắt còn chữ bằng cảnh sạch chưa dùng…")
+            report = _repair(run_dir, spec, script, timeline, sources, windows_of, repair)
+            status.write(state="COMPLETED", done=status.value["total"], repair=report,
+                         message=f"Đã thay {len(report['replaced'])} lát cắt; giữ {len(report['kept'])} lát vì hết cảnh sạch "
+                                 "chưa dùng")
+            return status.value
         options = planopts.load(run_dir)
         place = mapgen.target(script) if options["fly_in"] else None
         if place is not None:

@@ -113,18 +113,19 @@ class CropReadTests(unittest.TestCase):
         self.assertEqual(textcheck.clean_stretches(rows), [[0.0, 2.0], [2.75, 6.0]])
         self.assertEqual(textcheck.window_filter(3840, 2160, [0.0, 0.0, 0.8], 4.0), "crop=3072:1728:0:0,scale=1920:-2,fps=4")
 
-    def test_fix_blocks_what_was_read_and_plans_again(self):
-        dirty = {"dirty": [{"source_id": "src_01", "hand_picked": False, "text_spans": [[10.0, 12.0]]},
-                           {"source_id": "src_02", "hand_picked": True, "text_spans": [[1.0, 2.0]]}], "checked": 2, "frames_read": 8}
+    def test_fix_blocks_what_was_read_and_replaces_those_slices(self):
+        dirty = {"dirty": [{"scene_id": "sc_001", "index": 0, "source_id": "src_01", "hand_picked": False, "text_spans": [[10.0, 12.0]]},
+                           {"scene_id": "sc_002", "index": 0, "source_id": "src_02", "hand_picked": True, "text_spans": [[1.0, 2.0]]}],
+                 "checked": 2, "frames_read": 8}
         results = iter([dirty, {"dirty": [dirty["dirty"][1]], "checked": 2, "frames_read": 4}])
         plans = []
         with TemporaryDirectory() as temp:
             run = make_run(Path(temp))
             with mock.patch.object(textcheck, "verify_plan", lambda *args, **kwargs: next(results)):
                 result = textcheck.verify_and_fix(run, ffmpeg=Path("ffmpeg"), readers=None, probe=None,
-                                                  replan=lambda r: plans.append(r) or {"state": "COMPLETED"}, rounds=3)
+                                                  repair=lambda r, slices: plans.append(slices) or {"state": "COMPLETED"}, rounds=3)
             self.assertEqual(result["rounds"], [2, 1])
-            self.assertEqual(len(plans), 1)
+            self.assertEqual(plans, [[{"scene_id": "sc_001", "index": 0}]], "only the automatic slice that read text")
             self.assertEqual(visual.load_blocks(run), {"src_01": [[10.0, 12.0]]}, "hand-picked slices are only reported")
 
 
