@@ -18,22 +18,31 @@ narration.
 ## Decision
 
 1. **A CTA is an insert.**
-   - The mid CTA is a short bumper at a scene boundary that is also a slice boundary.
-   - The end CTA is a bumper after the last scene, before the end card.
-   - The length is `max(3.8 s mid / 4.6 s end, 0.30 s lead + the line + 0.7 s / 1.0 s tail)`.
+   - The mid CTA is a short insert at a scene boundary that is also a slice boundary.
+   - The end CTA is an insert after the last scene, before the end card.
+   - It lasts as long as its line (#1227): `max(2.8 s mid / 3.4 s end, 0.20 s lead + the line + 0.35 s / 0.60 s tail)`.
+     The 2.8 s / 3.4 s minimum leaves the button time to be pressed.
    - Every slice keeps its encode and its receipt. The insert is a part of its own (`cta-<kind>.mp4`), put in
      `concat.txt` after the slice it follows. Everything after it plays that much later.
 2. **Options are per project** (`.dubflow-work/cta.json`, MCP `set_cta`):
    `{enabled, mid: {after_scene: "auto" | "sc_NNN", text}, end: {text, label?}}`.
-   - `auto` is the chapter boundary nearest the middle within 45–55 % of the runtime; else the scene boundary nearest
-     the middle in that window; else the chapter boundary nearest the middle.
-   - Within each of those, a cut between two camera shots comes first: an insert where one shot goes on across the
-     scene boundary would cut away from it and come back (`splits_shot`). A named `after_scene` there gets a warning.
+   - `after_scene` takes any scene. The owner places a CTA right after a scene that has just explained an
+     interesting technical detail, so the editor picks that scene per film (#1227).
+   - `auto` is the fallback. It looks within 40–60 % of the runtime, nearest the middle, in this order:
+     1. right after a scene with a number card or a data slide (`technical_scenes`: a callout with a value or a title,
+        not a lower third or a step banner; a chart or figure a slice draws, not a map);
+     2. a chapter boundary;
+     3. any scene boundary.
+     Outside the window, the same order applies anywhere after the hook.
+   - At each step, a cut between two camera shots comes first: an insert where one shot goes on across the scene
+     boundary would cut away from it and come back (`splits_shot`). A named `after_scene` there gets a warning.
      A boundary whose cut falls inside a spoken line is never taken.
    - A boundary is never inside the hook (the first 60 s, or the hook chapter if it is longer; 0.5 s slack, because
      a chapter ends at its pause, a few ms after the cut).
    - `after_scene` must be a narrated scene and not the last one.
-   - The text is written per film, in the film's language. A line over 9 s is refused; one over 5 s gets a warning.
+   - The text is written per film, in the film's language: objective, tied to the engineering, one sentence of about
+     3–7 s (up to about 130 characters).
+   - A line over 10 s is refused. A mid line over 7.5 s gets a warning, and so does an end insert over 8 s.
 3. **Voice: the narration's own.**
    - Each line is read with the producer, voice and speed of `master_audio_timeline.json`.
    - The line is trimmed and brought to the narration's integrated loudness (true peak ≤ −1.5 dBTP). A peaky line
@@ -64,12 +73,14 @@ narration.
      - `repeat` (last resort): the footage shown farthest away, framed tighter with a slow pull.
    - It is never footage another slice or the other insert shows (1 s margin either side). It is never a still, a
      screen recording, a map or a slide.
-6. **The card is ASS, drawn on the insert only.**
+6. **The button is ASS, drawn on the insert only, minimal and only while the line plays** (#1227).
    - 1920×1080, lower left: x ≥ 96, never past the centre, bottom 78 px above the frame or any letterbox bar, higher
-     above burned captions. It fades and rises 24 px into place, and fades out before the insert ends.
-   - Mid: a thumbs-up, a red SUBSCRIBE pill, a cursor that presses it (the pill turns into a grey SUBSCRIBED) and a bell
-     that swings.
-   - End: a comment bubble and "Tell us in the comments" (or `end.label`) over the same button.
+     above burned captions. It fades and rises 18 px into place, 0.1 s into the insert, and fades out 0.1 s before
+     the insert ends.
+   - Mid: a small red SUBSCRIBE pill (260×56, soft shadow). A cursor presses it and the pill turns into a grey
+     SUBSCRIBED. There is no panel, thumbs-up or bell.
+   - End: the same pill, under a small slate chip with a cyan comment bubble and "Tell us in the comments" (or
+     `end.label`).
    - German: ABONNIEREN / ABONNIERT and "Schreib's in die Kommentare".
    - With `sfx`, a soft click (`cta_click`, a sample peak of about −27 dBFS, 6 dB under the film's other UI sounds)
      plays at the press, under the voice.
@@ -102,8 +113,8 @@ narration.
 - `check_film {only_changed: true}` falls back to a full check after CTAs are added, because the film's length and
   its own words changed (`full_because` says so). When the rest was checked already, check the two inserts by eye
   (`get_frame` or a contact sheet) instead.
-- The film is longer by the inserts (about 8.4 s for both). Chapter times and captions in the upload package change
-  with it, so a package made before the CTAs must be made again.
+- The film is longer by the inserts: their lines plus about 0.55 s (mid) and 0.8 s (end). Chapter times and captions
+  in the upload package change with it, so a package made before the CTAs must be made again.
 - A clean (`graphics: false`) render and a full render keep the same timing, so `make_edit_draft` still lines up.
 - Reading a cloud line costs about one credit a character of the line, once (cached).
 - The German films (made by re-fitting the English picture through `roughcut.run`) get the same inserts at the same
