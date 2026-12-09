@@ -1,11 +1,11 @@
-# ADR-0072: Clean-plan fixes without repeats, dense slice reads, recurring tags
+# ADR-0072: Clean-plan fixes without repeats, dense slice reads, recurring tags, partial film checks
 
-Status: Accepted. Issue #1215. Amends ADR-0062 decisions 2 and 3.
+Status: Accepted. Issues #1215 and #1216. Amends ADR-0062 decisions 2 and 3, and adds a partial mode to its film check.
 
 ## Context
 
 The Mega Project season-2 films (2026-12-09) went through `plan_visuals` → `verify_clean_plan` (fix) → render →
-`check_film`. Two faults in the clean-picture pipeline cost hours of work by hand.
+`check_film`. Three faults in the clean-picture pipeline cost hours of work by hand.
 
 **Repeated footage.**
 - `verify_clean_plan` blocked the text it read, then made the whole plan again.
@@ -28,6 +28,11 @@ The Mega Project season-2 films (2026-12-09) went through `plan_visuals` → `ve
   - two were automatic slices with a tag at the crop's edge, read in none of their 10 frames.
   - The season's own re-check of 36 slices that "carry such text" ran `check_clean_window` without the slices' crops,
     on the full frame. Inside their crops, the plan's reads were clean in every frame.
+
+**Every re-check reads the whole film.**
+- After a few slices change (`replace_timeline_clip`, `edit_scene_cuts`, a fix round), the new render can only be
+  checked with a full `check_film`: 3–3.5 hours for a 16-minute film on a busy PC.
+- Everything outside the changed slices is the same picture as in the last check.
 
 ## Decision
 
@@ -81,6 +86,30 @@ The Mega Project season-2 films (2026-12-09) went through `plan_visuals` → `ve
    - `find_clean_windows` lists the tags it found (`recurring_tags`).
 5. **A hand pick that cannot be cleaned says so.** In the clean framing, `replace_timeline_clip` returns a `warning`
    when no crop is known to clear the text of the chosen stretch, because the slice then shows the full frame.
+6. **`check_film` can re-check only what changed** (#1216).
+   - Every check now stores in `check.json` what it saw (`basis`) and when (`checked_at`):
+     - one mark per slice: a hash of its whole entry in the plan (source, start, end, crop, kind, time and the rest);
+     - one mark for what lies over the whole film: the script hash, the plan's graphics, the render options that draw
+       on the picture (graphics, captions, caption size), the film's own words, the narration and film lengths.
+   - `only_changed: true` compares the render's plan with the project's newest saved check that has a `basis`, of any
+     render. The slices whose mark is new are the changed ones; `slices: [{scene_id, index}]` adds chosen slices (and
+     implies `only_changed`).
+   - The frame checks (flashes, text, read, bars, blur) then read only `AROUND` = 1 s either side of each changed slice
+     and answer for `EDGE` = 0.5 s of that; the rest is context (a cut needs the frame before it, a reading its
+     neighbours 0.4 s away). Windows less than a second apart are read as one.
+   - Each window is decoded from an exact seek half a frame before its first frame, so frame times stay on the film's
+     own 30 fps grid; FFmpeg's scene-cut times are counted from that same seek.
+   - The report is merged: the earlier findings stand outside the re-checked spans and the new ones inside. A finding
+     shorter than 0.5 s (a flash, a reading) goes by its middle; a longer one (a bar, a blur run) is cut at the span's
+     edges. Blur judges only the changed slices, against the film's sharpness from the earlier check.
+   - The merged report becomes the next basis, so the following `only_changed` compares with it.
+   - Continuity is read from the plan, so it always covers the whole film.
+   - The whole film is checked instead, and `full_because` says why, when:
+     - there is no saved check with a basis (checks from before this change have none);
+     - the whole-film mark changed;
+     - a chosen frame check is missing from the earlier report;
+     - the re-checked spans would cover more than `PARTIAL_MOST` = 60% of the film.
+   - The full check stays the default.
 
 ## Consequences
 
@@ -93,6 +122,11 @@ The Mega Project season-2 films (2026-12-09) went through `plan_visuals` → `ve
   - fresh footage keeps the 1 s margin;
   - the windows of sources with recurring tags are a little more zoomed, or shorter.
 - Existing plans are unchanged until they are planned or fixed again.
+- A partial re-check after a fix round reads a few percent of the film instead of all of it.
+- It trusts that a slice whose plan entry did not change renders to the same frames. A change of encoder settings or of
+  something outside the plan and the whole-film mark (a new FFmpeg, say) needs a full check.
+- `check.json` gains `basis` and `checked_at`, and `partial` after a partial check. The
+  contact sheets of a partial check cover the merged findings; text boxes are drawn only for intervals read this time.
 - No durable schema changes:
   - the plan's slices keep their fields;
   - `clean_blocks.json`, `clean_checks.json` and `clean_windows.json` keep their shapes;

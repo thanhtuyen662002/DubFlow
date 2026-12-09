@@ -5,7 +5,8 @@
 * ``check_window``: what a crop window really shows, read at the source's own resolution;
 * ``verify``: every footage slice of the plan read that way, and (``fix``) the slices that read text replaced with
   unused clean footage, never with footage another slice shows (#1215);
-* ``check_film``: a rendered film checked frame by frame (``filmqa``);
+* ``check_film``: a rendered film checked frame by frame (``filmqa``), or (``only_changed``, ``slices``, #1216) only
+  around the slices that changed since the project's last saved check, whose findings stand everywhere else;
 * ``save_render``: keep a render under its own name (``renders/<name>.mp4``), as the next render replaces documentary.mp4;
 * ``upload_package``: the YouTube folder of a render; a source without a recorded creator is credited by its title,
   platform and link and reported as a warning, never a refusal.
@@ -13,6 +14,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -209,22 +211,145 @@ def _skip(run: Path, film: Path, duration: float) -> list[list[float]]:
     return spans
 
 
-def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any = None, ffmpeg: Path, ffprobe: Path,
-               readers: textcheck.Readers, cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+# A partial check that would read more than this share of the film runs as a full check (#1216).
+PARTIAL_MOST = 0.6
+FULL_BECAUSE = {
+    "none": "chưa có lần kiểm tra nào lưu lại những gì nó đã xem (các lần kiểm tra trước tính năng này không lưu)",
+    "film": "tùy chọn dựng (đồ họa, phụ đề), chữ của phim, kịch bản hoặc độ dài phim đã đổi từ lần kiểm tra trước",
+    "checks": "lần kiểm tra trước không chạy {checks}",
+    "most": "phần lớn phim đã đổi ({share:.0%})",
+    "plan": "bản dựng này không có kế hoạch hình ảnh",
+}
+
+
+def _mark(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def _length(piece: dict[str, Any]) -> float:
+    """A slice's length in the film (a generated picture may give only its duration)."""
+    try:
+        return float(piece.get("duration") or float(piece["end"]) - float(piece["start"]))
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
+def _render_options(run: Path, film: Path) -> dict[str, Any]:
+    saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
+    options = saved.get("options") if isinstance(saved, dict) else None
+    return options if isinstance(options, dict) else overlays.load_options(run)
+
+
+def check_basis(run: Path, film: Path, plan: dict[str, Any], duration: float, intended: Sequence[str]) -> dict[str, Any]:
+    """What a check of ``film`` sees, for the next partial check to compare with (#1216): one mark for what lies over
+    the whole film (the script, the graphics, the render options that draw on the picture, the film's own words, its
+    length) and one per slice (its whole entry in the plan: source, start, end, crop, kind, time…)."""
+    options = _render_options(run, film)
+    whole = {"script": plan.get("script_sha256"), "graphics": plan.get("graphics"), "narration": plan.get("duration"),
+             "film": round(float(duration), 2), "intended": sorted(intended),
+             "options": {key: options.get(key) for key in ("graphics", "captions", "caption_size")}}
+    marks = sorted(_mark(piece) for scene in plan.get("scenes", []) for piece in scene.get("slices", []) if isinstance(piece, dict))
+    return {"film": _mark(whole), "slices": marks}
+
+
+def last_check(run: Path) -> tuple[Path, dict[str, Any]] | None:
+    """The project's newest saved check that recorded what it saw (any render's)."""
+    newest: tuple[str, Path, dict[str, Any]] | None = None
+    for path in sorted((run / QA).glob("*/check.json")) if (run / QA).is_dir() else []:
+        report = _json(path)
+        if not isinstance(report, dict) or not isinstance(report.get("basis"), dict):
+            continue
+        stamp = str(report.get("checked_at") or "")
+        if newest is None or stamp > newest[0]:
+            newest = (stamp, path, report)
+    return (newest[1], newest[2]) if newest is not None else None
+
+
+def _slice_refs(value: Any) -> list[tuple[str, int]]:
+    if value in (None, ""):
+        return []
+    if not isinstance(value, list) or len(value) > 400:
+        raise DocuError("slices: danh sách tối đa 400 {scene_id, index}")
+    refs = []
+    for item in value:
+        if not isinstance(item, dict) or not isinstance(item.get("scene_id"), str) or type(item.get("index")) is not int:
+            raise DocuError("slices: mỗi mục là {scene_id, index} (inspect_timeline_state)")
+        refs.append((item["scene_id"], item["index"]))
+    return refs
+
+
+def plan_partial(run: Path, plan: dict[str, Any], basis: dict[str, Any], checks: Sequence[str], duration: float,
+                 named: Sequence[tuple[str, int]] = (), reads: bool = True) -> tuple[dict[str, Any] | None, str | None]:
+    """The partial check ``check_film`` runs (#1216): the slices whose entry in the plan is not one the project's last
+    saved check saw, and the ``named`` ones, with that check's report; or (None, why the whole film is checked)."""
+    pieces = [(scene.get("scene_id"), index, piece) for scene in plan.get("scenes", [])
+              for index, piece in enumerate(scene.get("slices", [])) if isinstance(piece, dict)]
+    known = {(scene_id, index) for scene_id, index, _piece in pieces}
+    missing = [f"{scene_id}#{index}" for scene_id, index in named if (scene_id, index) not in known]
+    if missing:
+        raise DocuError(f"Không có lát cắt {', '.join(missing[:5])} trong kế hoạch của bản dựng này (inspect_timeline_state)")
+    if not pieces:
+        return None, FULL_BECAUSE["plan"]
+    last = last_check(run)
+    if last is None:
+        return None, FULL_BECAUSE["none"]
+    path, report = last
+    before = report["basis"]
+    if before.get("film") != basis["film"]:
+        return None, FULL_BECAUSE["film"]
+    needed = [name for name in checks if name in filmqa.REPORT_KEYS and (reads or name not in ("text", "read"))]
+    absent = [name for name in needed if filmqa.REPORT_KEYS[name] not in report]
+    if absent:
+        return None, FULL_BECAUSE["checks"].format(checks=", ".join(absent))
+    seen = set(before.get("slices") or [])
+    wanted = set(named)
+    changed = []
+    for scene_id, index, piece in sorted(pieces, key=lambda item: float(item[2].get("at") or 0.0)):
+        if _mark(piece) in seen and (scene_id, index) not in wanted:
+            continue
+        at = float(piece.get("at") or 0.0)
+        changed.append({"scene_id": scene_id, "index": index, "at": round(at, 3), "until": round(at + _length(piece), 3),
+                        **({"named": True} if (scene_id, index) in wanted else {})})
+    spans = [[item["at"], item["until"]] for item in changed if item["until"] > item["at"]]
+    answered, _read = filmqa.regions(spans, duration)
+    share = sum(b - a for a, b in answered) / duration if duration > 0 else 1.0
+    if share > PARTIAL_MOST:
+        return None, FULL_BECAUSE["most"].format(share=share)
+    return {"spans": spans, "previous": report,
+            "report": {"since": str(path), "since_checked_at": report.get("checked_at"), "changed": changed[:400]}}, None
+
+
+def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any = None, only_changed: Any = False,
+               slices: Any = None, ffmpeg: Path, ffprobe: Path, readers: textcheck.Readers | None,
+               cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
     film = _film(run, render)
     chosen = tuple(checks) if checks else filmqa.CHECKS
     if any(item not in filmqa.CHECKS for item in chosen):
         raise DocuError(f"checks chỉ gồm {', '.join(filmqa.CHECKS)}")
+    named = _slice_refs(slices)
     duration = probe_duration_ms(ffprobe, film) / 1000
     out = run / QA / (film.stem if film.parent.name == RENDERS else "documentary")
     plan = _render_plan(run, film)
+    intended = _intended(run)
+    basis = check_basis(run, film, plan, duration, intended)
+    partial, full_because = None, None
+    if only_changed is True or named:
+        partial, full_because = plan_partial(run, plan, basis, chosen, duration, named, reads=readers is not None)
     result = filmqa.check(film, ffmpeg=ffmpeg, duration=duration, readers=readers, out=out, skip=_skip(run, film, duration),
-                          checks=chosen, every=float(every or filmqa.READ_EVERY), intended=_intended(run), cancelled=cancelled,
-                          plan=plan or None, cuts=_cuts(run, plan))
+                          checks=chosen, every=float(every or filmqa.READ_EVERY), intended=intended, cancelled=cancelled,
+                          plan=plan or None, cuts=_cuts(run, plan), partial=partial, basis=basis)
     flow = result.get("continuity") or {}
     flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")]}
                for item in result.get("reads", [])]
     flagged = [item for item in flagged if item["reads"]]
+    scope: dict[str, Any] = {"mode": "full"}
+    if full_because is not None:
+        scope["full_because"] = full_because
+    if partial is not None:
+        done = result["partial"]
+        scope = {"mode": "partial", "partial": {
+            "since": done["since"], "checked": done["spans"][:60], "seconds": done["seconds"], "of": round(duration, 3),
+            "changed_slices": len(done["changed"]), "slices": done["changed"][:60]}}
     return {"film": str(film), "summary": result["summary"], "flashes": result.get("flashes", [])[:60],
             "steps": result.get("steps", [])[:60],
             "text_reads": flagged[:60], "bars": result.get("bars", [])[:60],
@@ -232,8 +357,10 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
             "blur": (result.get("blur") or {}).get("intervals", [])[:60],
             "soft_slices": (result.get("blur") or {}).get("slices", [])[:60],
             "continuity": {key: flow.get(key, [])[:60] for key in ("splits", "jump_cuts", "short", "repeats")} if flow else {},
-            "report": str(out / "check.json"), "sheets": result["sheets"],
-            "note": ("overlay: chữ in đè (phụ đề, credit, watermark) phải bỏ; unsure: xem ảnh; physical: chữ trên vật thật "
+            "report": str(out / "check.json"), "sheets": result["sheets"], **scope,
+            "note": ("partial: chỉ đọc lại quanh các lát đã đổi (checked), phần còn lại giữ kết quả của lần kiểm tra "
+                     "trước (since); báo cáo đã gộp nên lần only_changed sau so với bản này. " if partial is not None else "")
+            + ("overlay: chữ in đè (phụ đề, credit, watermark) phải bỏ; unsure: xem ảnh; physical: chữ trên vật thật "
                      "(biển hiệu, tên tàu) thường giữ được. flashes: khung chớp ở chỗ nối, phải sửa; steps: chuỗi cảnh nhảy đều nhịp "
                      "(timelapse, hyperlapse của nguồn), không tính là lỗi, chỉ xem ảnh nếu nguồn không phải timelapse. "
                      "blur: blocky là khối nén 8 px do bản dựng (dựng lại lát đó), soft là khung/lát nhòe hơn chuẩn của "
