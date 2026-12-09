@@ -38,7 +38,7 @@ import subprocess
 import time
 from typing import Any, Callable, Sequence
 
-from . import audiolib, automix, overlays, roughcut, soundscape, visual
+from . import audiolib, automix, cta, overlays, roughcut, soundscape, visual
 from .project import LANGUAGE_NAMES, DocuError, captions_name, project_language, work_dir, write_json
 
 RENDERS = "renders"
@@ -398,6 +398,10 @@ def marker_items(script: dict[str, Any], timeline: dict[str, Any], report: dict[
             for scene in chapter.get("scenes", [])}
     scenes = []
     for scene in sorted(timeline.get("scenes", []), key=lambda item: float(item.get("start") or 0.0)):
+        if scene.get("cta") in cta.KIND_VI:
+            # A CTA insert (#1223): marked where it starts, before its line.
+            acts.append({"at": round(max(0.0, float(scene["start"]) - cta.LEAD), 3), "label": cta.KIND_VI[scene["cta"]]})
+            continue
         label = " ".join(f"{scene['scene_id']} · {said.get(scene['scene_id'], '')}".split())
         scenes.append({"at": round(float(scene["start"]), 3),
                        "label": label if len(label) <= MAX_MARKER_CHARS else label[:MAX_MARKER_CHARS - 3] + "…"})
@@ -412,9 +416,12 @@ def volume_of(gain_db: float) -> float:
 
 def assemble(*, film: Path, title: str, duration: float, clips: Sequence[Clip], texts: Sequence[dict[str, Any]],
              lines: Sequence[tuple[int, int, str]], markers: Sequence[dict[str, Any]], previous: dict[str, Any] | None,
-             mark: dict[str, Any], main_volume: float = 1.0, language: str = "en") -> dict[str, Any]:
+             mark: dict[str, Any], main_volume: float = 1.0, language: str = "en", cuts: Sequence[float] = (),
+             stills: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
     """The editor's draft (schema 4) of the clean film with every layer, ids numbered as the editor numbers them. The
-    Phụ đề track is the film's language (#1184): "Phụ đề tiếng Đức" (``de``) for a German film."""
+    Phụ đề track is the film's language (#1184): "Phụ đề tiếng Đức" (``de``) for a German film. ``cuts``: where the
+    film's one segment is split (a CTA insert is a segment of its own, #1223); ``stills``: pictures laid over the film
+    (``path``, ``title``, ``width``, ``height``, ``at``, ``length``, ``x``, ``y``, ``w``, ``fade_in``, ``fade_out``)."""
     counter = 0
 
     def new_id(letter: str) -> str:
@@ -435,15 +442,29 @@ def assemble(*, film: Path, title: str, duration: float, clips: Sequence[Clip], 
     lang = "de" if language == "de" else "en"
     track = {"id": f"t-{lang}", "name": f"Phụ đề {LANGUAGE_NAMES[lang]}", "lang": lang, "hidden": False, "burn": False,
              "style": SUB_STYLE, "lines": rows}
-    segment = {"id": new_id("s"), "mediaId": "main", "start": 0.0, "end": round(duration, 3), "speed": 1, "volume": 1}
+    bounds = [0.0] + sorted(round(at, 3) for at in cuts if 0.05 < at < duration - 0.05) + [round(duration, 3)]
+    segments = [{"id": new_id("s"), "mediaId": "main", "start": a, "end": b, "speed": 1, "volume": 1}
+                for a, b in zip(bounds, bounds[1:]) if b - a > 1e-3]
+    segment = segments[0]
+    media_items, laid = [], []
+    for still in stills:
+        media_id = new_id("m")
+        media_items.append({"id": media_id, "kind": "file", "path": str(still["path"]), "title": str(still["title"])[:300],
+                            "duration": 3600.0, "width": int(still["width"]), "height": int(still["height"]), "fps": 30,
+                            "hasAudio": False})
+        laid.append({"id": new_id("o"), "mediaId": media_id, "at": round(float(still["at"]), 3), "start": 0.0,
+                     "end": round(float(still["length"]), 3), "x": round(float(still["x"]), 4), "y": round(float(still["y"]), 4),
+                     "w": round(float(still["w"]), 4), "volume": 0, "fadeIn": round(float(still.get("fade_in") or 0.0), 1),
+                     "fadeOut": round(float(still.get("fade_out") or 0.0), 1)})
     old = previous or {}
     main = next((dict(item) for item in old.get("media") or [] if isinstance(item, dict) and item.get("id") == "main"), None) or {
         "id": "main", "kind": "main", "path": str(film), "title": title, "fps": 30, "hasAudio": True, "width": roughcut.WIDTH,
         "height": roughcut.HEIGHT}
     main.update({"path": str(film), "duration": round(duration, 3)})
     draft = {"schema_version": 4, "duration": round(duration, 3), "changes": int(old.get("changes") or 0) + 1 if isinstance(old.get("changes"), int) else 1,
-             "cover": old.get("cover"), "main_volume": round(min(MAX_VOLUME, main_volume), 4), "markers": marked, "media": [main],
-             "next_id": counter + 1, "overlays": [], "segments": [segment], "selected": segment["id"], "texts": shown, "transitions": {},
+             "cover": old.get("cover"), "main_volume": round(min(MAX_VOLUME, main_volume), 4), "markers": marked,
+             "media": [main, *media_items], "next_id": counter + 1, "overlays": laid, "segments": segments, "selected": segment["id"],
+             "texts": shown, "transitions": {},
              "audio": audio, "subtitles": {"burn": False, "style": SUB_STYLE, "lines": rows, "tracks": [track], "active": track["id"]},
              "agent": mark}
     for key in ("canvas", "thumbnail"):
@@ -604,6 +625,36 @@ def use_clean_film(run: Path, clean: Path, options: dict[str, Any], seconds: flo
     return True
 
 
+def _cta_stills(run: Path, inserts: Sequence[dict[str, Any]], options: dict[str, Any], folder: Path, ffmpeg: Path,
+                notes: list[str]) -> list[dict[str, Any]]:
+    """Each CTA card the full render drew, as a still over its insert (the editor has no animated card: the still is
+    the card once its button is pressed)."""
+    record = cta.record_of(run)
+    language = str(record.get("language") or project_language(run))
+    spans = {kind: (a, b) for kind, a, b in cta.film_spans(inserts)}
+    bar = 0
+    plan = _json(run / visual.PLAN) or {}
+    for item in plan.get("sources", []):
+        framing = item.get("framing") if isinstance(item, dict) else None
+        if isinstance(framing, dict) and framing.get("letterbox"):
+            bar = max(bar, roughcut._even(float(framing.get("letterbox") or 0.0) * roughcut.HEIGHT))
+    stills = []
+    for item in inserts:
+        kind = str(item.get("kind"))
+        a, b = spans[kind]
+        try:
+            path, (x, y, w, h) = cta.card_png(ffmpeg, folder, kind, language, b - a, bar=bar, label=str(item.get("label") or "") or None)
+        except DocuError as error:
+            notes.append(f"{cta.KIND_VI[kind]}: {error.message}")
+            continue
+        stills.append({"path": path, "title": f"Thẻ {cta.KIND_VI[kind]}", "width": w, "height": h, "at": a + cta.CARD_IN,
+                       "length": max(0.5, b - a - 2 * cta.CARD_IN), "x": x / roughcut.WIDTH, "y": y / roughcut.HEIGHT,
+                       "w": max(0.2, w / roughcut.WIDTH), "fade_in": cta.FADE_IN, "fade_out": cta.FADE_OUT})
+    if stills:
+        notes.append("Thẻ CTA trong Chỉnh sửa là ảnh tĩnh (nút đã bấm); bản đầy đủ có hoạt hình con trỏ bấm nút")
+    return stills
+
+
 # ----------------------------------------------------------------------------------------------------------- the step
 def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Path, install: bool = True,
           runner: Runner = run_quiet, probe: Probe | None = None,
@@ -632,6 +683,10 @@ def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Pat
     if still:
         raise DocuError(f"Bản hình + giọng vẫn in sẵn {', '.join(still)}: dựng lại với graphics, captions, sfx tắt và music none")
     duration = probe(clean_film)
+    # The CTA inserts (#1223): both films must have them at the same places, or their layers would not line up.
+    inserts = cta.placed(run, clean_film if clean_name else None)
+    if cta.layout_key(cta.placed(run, full_film)) != cta.layout_key(inserts):
+        raise DocuError("Bản đầy đủ và bản hình + giọng có CTA khác nhau (chỗ chèn hay độ dài): dựng lại cả hai sau cùng một set_cta")
     full_seconds = float(full_info.get("duration") or probe(full_film))
     if abs(duration - full_seconds) > 0.5:
         raise DocuError(f"Hai bản render dài khác nhau ({full_seconds:.1f} s và {duration:.1f} s): dựng lại cả hai từ cùng lời đọc")
@@ -640,6 +695,8 @@ def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Pat
     if not isinstance(script, dict) or not isinstance(timeline, dict):
         raise DocuError("Dự án thiếu kịch bản hoặc lời đọc")
     plan = full_info.get("plan") if isinstance(full_info.get("plan"), dict) else _json(run / visual.PLAN) or {}
+    timeline = cta.film_timeline(timeline, inserts)
+    plan = cta.film_plan(plan, inserts)
     folder = run.joinpath(*LAYERS)
     notes: list[str] = []
     clips: list[Clip] = []
@@ -668,10 +725,18 @@ def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Pat
     upload = run.parent / "youtube_upload" / f"04_{name}"
     captions = upload if upload.is_file() else run / name
     try:
-        lines = srt_lines(captions.read_text(encoding="utf-8-sig"))
+        if inserts:
+            # Shifted past the CTAs, their lines captioned (an upload package's copy may be of another render).
+            text = cta.captions_for(run, language, inserts)
+            if text is None:
+                raise OSError(name)
+            lines = srt_lines(text)
+        else:
+            lines = srt_lines(captions.read_text(encoding="utf-8-sig"))
     except OSError:
         lines = []
         notes.append(f"Không có phụ đề {LANGUAGE_NAMES[language]} ({name})")
+    stills = _cta_stills(run, inserts, full_options, folder, ffmpeg, notes) if full_options["graphics"] else []
     markers = marker_items(script, timeline, report)
     started = time.monotonic()
     for clip in clips:
@@ -686,8 +751,10 @@ def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Pat
     mark = {"id": f"layers-{int(stamp.timestamp() * 1000)}", "saved": stamp.isoformat(timespec="seconds"), "by": "make_edit_draft"}
     title = str(script.get("project_title") or run.parent.name)
     film = run / roughcut.VIDEO
+    spans = cta.film_spans(inserts)
     draft = assemble(film=film, title=title, duration=duration, clips=clips, texts=texts, lines=lines, markers=markers,
-                     previous=previous, mark=mark, language=language)
+                     previous=previous, mark=mark, language=language, cuts=[at for _kind, a, b in spans for at in (a, b)],
+                     stills=stills)
     # documentary.mp4 must be the clean film before its sound is measured and the editor opens it.
     swapped = use_clean_film(run, clean_film, clean_options, duration) if install and clean_name else False
     before = measure_draft(ffmpeg, clean_film, draft, runner)
@@ -719,6 +786,7 @@ def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Pat
         "schema_version": 1, "project": str(run), "full_render": full_info.get("name", full), "clean_render": clean_name or roughcut.VIDEO,
         "film": str(film), "duration": round(duration, 3), "audio": len(draft["audio"]), "by_kind": kinds, "texts": len(draft["texts"]),
         "subtitle_lines": len(lines), "markers": len(draft["markers"]), "main_volume": draft["main_volume"], "loudness": loudness,
+        "cta": [{"kind": kind, "start": a, "end": b} for kind, a, b in spans], "overlays": len(draft["overlays"]),
         "layers_folder": str(folder), "notes": notes, "seconds": round(time.monotonic() - started, 1), "mark": mark["id"],
         "installed": False, "film_replaced": swapped}
     out = edit / REPORT

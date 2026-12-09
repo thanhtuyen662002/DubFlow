@@ -2,27 +2,30 @@
  * An agent's Tổng hợp, Gói đăng bài or documentary narration read with the profile's cloud voice (Issue #1147,
  * ADR-0066): the MCP server cannot hold the voice keys, so it leaves an inbox request (inbox.rs::parse_tool) and the
  * open app starts the run with its own command, adding the voice, the key plan and its own choices. The keys stay in
- * the host. Without a cloud voice the MCP server runs these tools itself, as before.
+ * the host. Without a cloud voice the MCP server runs these tools itself, as before. A documentary's CTA lines
+ * (Issue #1223, ADR-0073) are read the same way, always in the voice and settings that read its narration.
  */
 import { keyPlan, toolVoice, useVoice, type VibiChoice } from "./model.ts";
 
-export type RunKind = "compilation" | "package" | "docu_narrate";
+export type RunKind = "compilation" | "package" | "docu_narrate" | "docu_cta";
 export type AgentRun = {
   id: string; kind: RunKind; request: Record<string, unknown>;
   voiceService: "profile" | "vibi" | "elevenlabs"; voiceKey: number | null;
 };
 
-/** The request keys an agent may send per kind (inbox.rs COMPILATION_KEYS, PACKAGE_KEYS, NARRATE_KEYS). */
+/** The request keys an agent may send per kind (inbox.rs COMPILATION_KEYS, PACKAGE_KEYS, NARRATE_KEYS, CTA_KEYS). */
 export const RUN_KEYS: Readonly<Record<RunKind, readonly string[]>> = {
   compilation: ["title", "layout", "voiceId", "speed", "music", "musicVolume", "intro", "outro", "items", "outputRoot"],
   package: ["outputPath", "intro", "outro", "voiceId", "speed", "music", "musicVolume", "background"],
   docu_narrate: ["dir", "voice", "speed"],
+  docu_cta: ["dir"],
 };
 
-const NAMES: Record<RunKind, string> = { compilation: "Tổng hợp", package: "Gói đăng bài", docu_narrate: "lời đọc phim tài liệu" };
+const NAMES: Record<RunKind, string> = { compilation: "Tổng hợp", package: "Gói đăng bài", docu_narrate: "lời đọc phim tài liệu",
+  docu_cta: "câu kêu gọi (CTA) của phim tài liệu" };
 
 function isKind(value: unknown): value is RunKind {
-  return value === "compilation" || value === "package" || value === "docu_narrate";
+  return value === "compilation" || value === "package" || value === "docu_narrate" || value === "docu_cta";
 }
 
 /** take_inbox's runs (inbox.rs already checked them), checked again. */
@@ -47,6 +50,8 @@ export function parseAgentRuns(value: unknown): AgentRun[] {
 /** The command that starts a run and its arguments, or why the profile's voice cannot read it now. */
 export function runCommand(run: AgentRun, choice: VibiChoice, cpuOnly: boolean):
   { command: string; args: Record<string, unknown> } | { refused: string } {
+  // The CTA lines are read in the narration's own voice and key plan (saved with the project), never the profile's.
+  if (run.kind === "docu_cta") return { command: "docu_cta_voice", args: { dir: run.request.dir } };
   const job = { service: run.voiceService, ...(run.voiceKey ? { key: run.voiceKey } : {}) };
   const name = NAMES[run.kind];
   const refused = { refused: !choice.settings
@@ -70,5 +75,6 @@ export function startedReport(run: AgentRun, result: unknown): Record<string, un
   const name = NAMES[run.kind];
   const where = run.kind === "compilation" ? { run: typeof result === "string" ? result : null }
     : run.kind === "package" ? { video: run.request.outputPath } : { project: run.request.dir };
+  if (run.kind === "docu_cta") return { state: "STARTED", message: `DubFlow đang đọc ${name} bằng giọng đã đọc lời dẫn.`, ...where };
   return { state: "STARTED", message: `DubFlow đang làm ${name} bằng giọng đám mây (khóa có đủ credit được chọn trước khi đọc).`, ...where };
 }

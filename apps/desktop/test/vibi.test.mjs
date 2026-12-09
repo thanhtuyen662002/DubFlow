@@ -195,9 +195,15 @@ const runs = parseAgentRuns([
   { kind: "package", id: "mcp-20261205-100000-dddddddd", voice_service: "built_in", request: {} },
   { kind: "compilation", id: "mcp-20261205-100000-eeeeeeee", voice_service: "vibi", request: { cpuOnly: true } },
   { kind: "product_render", id: "mcp-20261205-100000-ffffffff", voice_service: "vibi", request: {} }, null,
+  { kind: "docu_cta", id: "mcp-20261205-100000-gggggggg", voice_service: "profile", request: { dir: "D:/Phim" } },
+  { kind: "docu_cta", id: "mcp-20261205-100000-hhhhhhhh", voice_service: "profile", request: { dir: "D:/Phim", voice: "x" } },
 ]);
 assert.deepEqual(runs.map((run) => [run.kind, run.voiceService, run.voiceKey]),
-  [["compilation", "profile", null], ["package", "vibi", 2], ["docu_narrate", "elevenlabs", null]]);
+  [["compilation", "profile", null], ["package", "vibi", 2], ["docu_narrate", "elevenlabs", null], ["docu_cta", "profile", null]]);
+// The CTA lines: the narration's own voice, whatever the profile's switch says (Issue #1223).
+assert.deepEqual(runCommand(runs[3], { settings: null, use: {}, key_choice: "auto" }, false), { command: "docu_cta_voice", args: { dir: "D:/Phim" } });
+assert.equal(startedReport(runs[3], null).project, "D:/Phim");
+assert.deepEqual(RUN_KEYS.docu_cta, ["dir"]);
 assert.deepEqual(RUN_KEYS.docu_narrate, ["dir", "voice", "speed"]);
 const off = { settings: fresh, use: { ...NO_USE }, key_choice: "auto" };
 assert.match(runCommand(runs[0], off, false).refused, /đang tắt giọng đám mây cho Tổng hợp/);
@@ -214,7 +220,7 @@ assert.equal(startedReport(runs[1], null).video, "D:/x/final_vi.mp4");
 assert.equal(startedReport(runs[2], null).project, "D:/Phim");
 // The inbox keys match the host's lists.
 const inbox = readFileSync(new URL("../src-tauri/src/inbox.rs", import.meta.url), "utf8");
-for (const [name, kind] of [["COMPILATION_KEYS", "compilation"], ["PACKAGE_KEYS", "package"], ["NARRATE_KEYS", "docu_narrate"]]) {
+for (const [name, kind] of [["COMPILATION_KEYS", "compilation"], ["PACKAGE_KEYS", "package"], ["NARRATE_KEYS", "docu_narrate"], ["CTA_KEYS", "docu_cta"]]) {
   const found = inbox.match(new RegExp(`const ${name}: \\[&str; (\\d+)\\] = \\[([^\\]]+)\\]`));
   assert.ok(found, name);
   assert.deepEqual([...found[2].matchAll(/"([A-Za-z]+)"/g)].map((match) => match[1]), [...RUN_KEYS[kind]]);

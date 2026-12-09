@@ -1,5 +1,5 @@
 """python -m engine.dubflow.docu {context,check,narrate,plan,reframe,cover,slices,options,transcribe,render,keep-render,edit-draft,capcut,
-brief,source,archive-search,archive-download,plan-options}; the last stdout line is ASCII JSON."""
+brief,source,archive-search,archive-download,plan-options,cta-voice}; the last stdout line is ASCII JSON."""
 from __future__ import annotations
 
 import argparse
@@ -204,6 +204,11 @@ def main(argv: list[str] | None = None) -> int:
     fetch.add_argument("--id", required=True)
     fetch.add_argument("--folder", type=Path, help="default Videos\\DubFlow Sources, as MCP's download_archive_item")
     fetch.add_argument("--file")
+    # Issue #1223: the CTA lines in the narration's own voice; a cloud voice's keys come in the environment, from the app.
+    lines = commands.add_parser("cta-voice", help="read the project's CTA lines in its narration's voice (cached by text)")
+    for name in ("run-dir", "app-root", "model-root", "ffmpeg"):
+        lines.add_argument(f"--{name}", type=Path, required=True)
+    lines.add_argument("--vibi", type=Path, help="the narration's cloud voice settings (JSON), as the app copied them")
     knobs = commands.add_parser("plan-options", help="the project's plan options (#1202); --set changes some")
     knobs.add_argument("--run-dir", type=Path, required=True)
     knobs.add_argument("--set", type=Path, help="JSON file: {option: value or null}")
@@ -294,6 +299,14 @@ def main(argv: list[str] | None = None) -> int:
             result = roughcut.run(args.run_dir, load_spec(spec_path(args.run_dir)), ffmpeg=args.ffmpeg,
                                   probe=lambda video: roughcut.probe_display(args.ffprobe, video),
                                   encoders=h264.h264_encoders(args.ffmpeg))
+            print(json.dumps(result, ensure_ascii=True))
+            return 0 if result.get("state") == "COMPLETED" else 1
+        elif args.command == "cta-voice":
+            from . import cta
+            from .project import work_dir
+            cancel = work_dir(args.run_dir) / cta.FOLDER / "cancel"
+            result = cta.make_voice(args.run_dir, ffmpeg=args.ffmpeg, model_root=args.model_root, app_root=args.app_root,
+                                    settings_path=args.vibi, cancelled=cancel.exists)
             print(json.dumps(result, ensure_ascii=True))
             return 0 if result.get("state") == "COMPLETED" else 1
         elif args.command in ("narrate", "plan"):

@@ -21,6 +21,7 @@ import time
 from typing import Any, Callable
 import uuid
 
+from . import cta
 from .project import DocuError, Spec, captions_name, script_path, work_dir, write_json
 from .script import load_draft
 
@@ -251,6 +252,20 @@ def export(run_dir: Path, spec: Spec, *, root: Path, running: Callable[[], bool]
     folder = root / folder_name(title, root)
     now = clock()
     seconds = float(json.loads((run_dir / "master_audio_timeline.json").read_text(encoding="utf-8"))["duration"])
+    # The CTA inserts the render put in (#1223): the narration with their lines, the captions after them.
+    inserts = cta.placed(run_dir)
+    captions = run_dir / captions_name(spec.language)
+    if inserts:
+        spliced = render / "narration-cta.wav"
+        if not spliced.is_file():
+            raise DocuError("Bản nháp đã dựng thiếu lời đọc có CTA; hãy dựng lại")
+        narration = media / spliced.name
+        _link(spliced, narration)
+        seconds += sum(int(item["frames"]) for item in inserts) / FPS
+        text = cta.captions_for(run_dir, spec.language, inserts)
+        if text is not None:
+            captions = media / captions_name(spec.language)
+            captions.write_text(text, encoding="utf-8", newline="\n")
     content, meta, entry = build(clips, (narration, seconds), title=title, folder=folder, root=root, now_micro=int(now * MICRO))
     partial = root / f".{folder.name}.dubflow-partial"
     shutil.rmtree(partial, ignore_errors=True)
@@ -262,6 +277,6 @@ def export(run_dir: Path, spec: Spec, *, root: Path, running: Callable[[], bool]
     backup = register(root, entry)
     result = {"schema_version": 1, "folder": str(folder), "name": folder.name, "clips": len(clips),
               "duration": round(content["duration"] / MICRO, 3), "backup": str(backup), "exported_at": int(now),
-              "captions": str(run_dir / captions_name(spec.language))}
+              "captions": str(captions)}
     write_json(work_dir(run_dir) / "capcut.json", result)
     return result

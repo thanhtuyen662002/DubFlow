@@ -21,7 +21,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import archives, audiolib, automix, clean, graphics, infographic, mapgen, motion, overlays, routemap, safezone, soundscape, stills
+from . import archives, audiolib, automix, clean, cta, graphics, infographic, mapgen, motion, overlays, routemap, safezone, soundscape, stills
 from .narration import _Status
 from .project import DocuError, Spec, replace, script_path, work_dir, write_json
 from .script import CHAPTERS, load_draft
@@ -619,7 +619,8 @@ def unplaced_graphics(plan: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def ui_cues(plan: dict[str, Any], events: Sequence[overlays.Event]) -> list[tuple[str, float]]:
-    """The UI micro-sounds: a telemetry sweep as the map cuts in, a slide tick as a data slide or a hero card appears."""
+    """The UI micro-sounds: a telemetry sweep as the map cuts in, a slide tick as a data slide or a hero card appears, a
+    soft click as a CTA's cursor presses its button (``plan``: the film's, ``cta.film_plan``)."""
     cues = []
     for scene in plan.get("scenes", []):
         for piece in scene.get("slices", []):
@@ -627,6 +628,8 @@ def ui_cues(plan: dict[str, Any], events: Sequence[overlays.Event]) -> list[tupl
                 cues.append(("telemetry_sweep", float(piece["at"])))
             elif piece.get("kind") == "infographic":
                 cues.append(("hud_slide_tick", float(piece["at"]) + 0.05))
+            elif piece.get("kind") == "cta" and isinstance(piece.get("click"), (int, float)):
+                cues.append(("cta_click", float(piece["at"]) + float(piece["click"])))
     cues += [("hud_slide_tick", start) for start in overlays.hero_starts(events)]
     return sorted(cues, key=lambda cue: (cue[1], cue[0]))
 
@@ -706,7 +709,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         total = float(plan["duration"])
         frames = frame_counts([float(piece["at"]) for piece in slices], total)
         card = spec.burn_end_credits
-        status.write(total=len(slices) + int(card) + 1)
+        # The CTAs (#1223): inserts at slice boundaries, which leave every slice's encode as it is.
+        inserts = cta.layout(run_dir, plan, timeline, cta.load_options(run_dir), spec.language)
+        status.write(total=len(slices) + len(inserts) + int(card) + 1)
         sizes: dict[str, tuple[int, int]] = {}
         from .visual import cover_framing, load_pacing
         pace = load_pacing(run_dir)["ken_burns"]
@@ -867,6 +872,10 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
             made.append((name, make, receipt, key, encoder, ffmpeg_runner))
             parts.append(name)
             status.write(done=index, message=f"Đang dựng lát cắt {index}/{len(slices)}")
+        after, encoder = _insert_parts(run_dir, work, plan, timeline, spec, inserts, slices, frames, videos=videos, sizes=sizes,
+                                       probe=probe, framings=framings, preset=preset, push=push, bar=bar, options=options,
+                                       ffmpeg=ffmpeg, runner=ffmpeg_runner, encoders=encoders, encoder=encoder, made=made,
+                                       status=status, cancelled=cancel.exists)
         for position, (name, make, receipt, key, used, runner) in enumerate(made):
             # A GPU that failed part-way: redo the slices it made on the encoder that finished.
             if used != encoder:
@@ -886,7 +895,13 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                     runner = pipe(source)
                 encoder = _encode(runner, encoders, encoder, work, cancel.exists, make, work / f"{name}.partial.mp4", work / name)
                 write_json(receipt, {"key": key, "encoder": encoder})
-        seconds = total
+        # Each insert's part goes in after the slice it follows.
+        parts = [name for index, part in enumerate(parts) for name in (part, *after.get(index, []))]
+        seconds = total + sum(item.seconds for item in inserts)
+        narration = _film_narration(narration, inserts, work)
+        timeline = cta.film_timeline(timeline, inserts)
+        plan = cta.film_plan(plan, inserts, click=bool(options["graphics"] and options["sfx"]))
+        events = cta.film_events(events, inserts)
         if card:
             (work / "credits.ass").write_text(end_card(spec), encoding="utf-8")
             count = round(END_CARD * FPS)
@@ -901,7 +916,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
             _auto_mix(run_dir, work, ffmpeg=ffmpeg, runner=ffmpeg_runner, cancelled=cancel.exists, status=status,
                       measure=measure or (lambda path: audiolib.measure(ffmpeg, path)), script=script, timeline=timeline, plan=plan,
                       events=events, options=options, narration=narration, seconds=seconds, output=partial)
-            return _finish(run_dir, spec, script, timeline, status, partial, seconds, options)
+            return _finish(run_dir, spec, script, timeline, status, partial, seconds, options, inserts)
         bed = None
         mega = options.get("mix") == "mega"
         bed_lufs = overlays.MEGA_BED_LUFS if mega else overlays.BED_LUFS
@@ -938,7 +953,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         status.write(message="Đang ghép hình với lời đọc…")
         partial = work / "documentary.partial.mp4"
         ffmpeg_runner(mux_argv(ffmpeg, "concat.txt", narration, seconds, partial, bed, ambience, mega), work, cancel.exists)
-        return _finish(run_dir, spec, script, timeline, status, partial, seconds, options)
+        return _finish(run_dir, spec, script, timeline, status, partial, seconds, options, inserts)
     except Cancelled:
         status.write(state="CANCELLED", message="Đã hủy dựng bản nháp")
         return status.value
@@ -951,16 +966,115 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         return status.value
 
 
+def _insert_seek(picture: dict[str, Any], slices: Sequence[dict[str, Any]], frames: Sequence[int], index: int, count: int) -> float:
+    """Where an insert's encode seeks its source: on from the exact frame after the slice it continues, back from the
+    exact frame before the slice it leads into, else the frame nearest its start (``index``: the slice it follows)."""
+    tier, source = picture.get("tier"), str(picture.get("source_id"))
+    if tier == "continue" and str(slices[index].get("source_id")) == source:
+        piece = slices[index]
+        return seek_time(float(piece["start"]), float(piece["at"])) + frames[index] / FPS
+    if tier == "lead_in" and index + 1 < len(slices) and str(slices[index + 1].get("source_id")) == source:
+        piece = slices[index + 1]
+        return max(0.0, seek_time(float(piece["start"]), float(piece["at"])) - count / FPS)
+    return max(0.0, float(picture["start"]) - 0.5 / FPS)
+
+
+def _insert_parts(run_dir: Path, work: Path, plan: dict[str, Any], timeline: dict[str, Any], spec: Spec, inserts: Sequence[cta.Insert],
+                  slices: Sequence[dict[str, Any]], frames: Sequence[int], *, videos: dict[str, Path], sizes: dict[str, Any],
+                  probe: Probe, framings: dict[str, Any], preset: str, push: float, bar: int, options: dict[str, Any], ffmpeg: Path,
+                  runner: Callable, encoders: Sequence[str], encoder: str, made: list, status: Any,
+                  cancelled: Callable[[], bool]) -> tuple[dict[int, list[str]], str]:
+    """Encode each CTA insert (#1223): its footage (``cta.pick_picture``), its gentle push and its card. Returns the
+    parts to put after each slice (by its index) and the encoder used; each part joins ``made`` like a slice."""
+    after: dict[int, list[str]] = {}
+    if not inserts:
+        return after, encoder
+    from .visual import cover_framing
+    ends: dict[int, int] = {}
+    position = 0
+    for index, count in enumerate(frames):
+        position += count
+        ends[position] = index
+    footage = cta.footage_of(run_dir, plan, still_ids=[source.id for source in spec.sources if source.kind == "still"],
+                             screen_ids=[source.id for source in spec.sources if source.kind == "screen"], push=push,
+                             ken_burns_shot=KEN_BURNS_SHOT, ken_burns_slice=KEN_BURNS_SLICE)
+    for number, item in enumerate(inserts):
+        if cancelled():
+            raise Cancelled()
+        index = ends.get(item.frame)
+        if index is None:
+            raise DocuError(f"{cta.KIND_VI[item.kind]} không rơi đúng chỗ nối hai lát cắt; hãy lập lại kế hoạch hình ảnh")
+        status.write(done=len(slices) + number, message=f"Đang dựng {cta.KIND_VI[item.kind]}…")
+        item.picture = picture = cta.pick_picture(plan, item, footage, timeline)
+        source_id = str(picture["source_id"])
+        video = videos.get(source_id)
+        if video is None or not video.is_file():
+            raise DocuError(f"Không tìm thấy video của {source_id}")
+        if source_id not in sizes:
+            sizes[source_id] = probe(video)
+        width, height, *rest = sizes[source_id]
+        matrix = rest[0] if rest else "bt709"
+        count = item.frames
+        rows = cta.caption_rows(item, spec.language, options.get("caption_size", "normal")) if options.get("captions") else []
+        text = cta.insert_ass(item.kind, spec.language, count / FPS, bar=bar, label=item.label or None,
+                              graphic=bool(options.get("graphics")), caption_rows=rows)
+        file = f"cta-{item.kind}.mp4"
+        ass = None
+        if text is not None:
+            ass = f"cta-{item.kind}.ass"
+            (work / ass).write_text(text, encoding="utf-8")
+        crop = picture.get("crop")
+        if crop is None and preset == "clean":
+            crop = [0.0, 0.0, 1.0]
+        zoom_from, zoom_to = (float(value) for value in (picture.get("zoom") or (1.0, 1.0)))
+        moved = {"from": {"x": 0.5, "y": 0.5, "zoom": zoom_from}, "to": {"x": 0.5, "y": 0.5, "zoom": zoom_to}, "ease": "linear"}
+        if crop is not None:
+            graph = clean_filter(width, height, crop, frames=count, ken_burns=False, labels=ass, matrix=matrix, moved=moved)
+        else:
+            framing = cover_framing(framings.get(source_id, {}), None, preset)
+            graph = video_filter(width, height, framing, frames=count, ken_burns=True, zoom_push=cta.PUSH, labels=ass, matrix=matrix,
+                                 reused=1 if picture.get("tier") == "repeat" else 0)
+        seek = _insert_seek(picture, slices, frames, index, count)
+        stat = video.stat()
+        key = {"recipe": RECIPE, "cta": cta.PICTURE_RECIPE, "video": [str(video), stat.st_size, stat.st_mtime_ns],
+               "start": round(seek, 6), "frames": count, "graph": graph,
+               "ass": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None}
+        output, receipt, partial = work / file, work / f"cta-{item.kind}.json", work / f"{file}.partial.mp4"
+        saved = _receipt(receipt)
+        make = (lambda chosen, video=video, seek=seek, count=count, graph=graph, partial=partial:
+                slice_argv(ffmpeg, video, seek, count, graph, chosen, partial))
+        if not (output.is_file() and saved and saved.get("key") == key and saved.get("encoder") == encoder):
+            encoder = _encode(runner, encoders, encoder, work, cancelled, make, partial, output)
+            write_json(receipt, {"key": key, "encoder": encoder, "picture": picture})
+        made.append((file, make, receipt, key, encoder, runner))
+        after.setdefault(index, []).append(file)
+    return after, encoder
+
+
+def _film_narration(narration: Path, inserts: Sequence[cta.Insert], work: Path) -> Path:
+    """The narration as the film plays it: with each CTA's span (its line in the narrator's voice) put in."""
+    if not inserts:
+        return narration
+    output = work / "narration-cta.wav"
+    key = cta.splice_key(narration, inserts)
+    if _receipt(work / "narration-cta.json") != {"key": key} or not output.is_file():
+        cta.splice(narration, inserts, output)
+        write_json(work / "narration-cta.json", {"key": key})
+    return output
+
+
 def _finish(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[str, Any], status: Any, partial: Path, seconds: float,
-            options: dict[str, Any]) -> dict[str, Any]:
+            options: dict[str, Any], inserts: Sequence[cta.Insert] = ()) -> dict[str, Any]:
+    """``timeline``: the film's (``cta.film_timeline``), so the description's chapters fall where the film has them."""
     try:
         replace(partial, run_dir / VIDEO)
     except PermissionError as error:
         raise DocuError("documentary.mp4 đang mở ở chỗ khác (trình phát hay trình chỉnh sửa); hãy đóng nó rồi dựng lại") from error
     write_json(run_dir / "source_credit.json", {"schema_version": 1, "sources": credits(spec)})
     (run_dir / "description.txt").write_text(description(script, timeline, spec), encoding="utf-8", newline="\n")
+    record = cta.write_record(run_dir, inserts, graphics=bool(options.get("graphics")), language=spec.language)
     status.write(state="COMPLETED", done=status.value["total"], message="Đã dựng bản nháp", path=str(run_dir / VIDEO),
-                 duration=round(seconds, 3), overlays=overlays.describe(options))
+                 duration=round(seconds, 3), overlays=overlays.describe(options), cta=cta.summary(record))
     return status.value
 
 

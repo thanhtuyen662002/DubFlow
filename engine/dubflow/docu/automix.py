@@ -29,7 +29,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Sequence
 
-from . import audiolib, overlays, soundscape
+from . import audiolib, cta, overlays, soundscape
 
 L_VO_DEFAULT = -16.0
 MUSIC_BASE_DB = 15.0
@@ -74,7 +74,8 @@ RATE = 48_000
 REPORT = "audio_mix_report.json"
 
 # Sounds the library may lack, and the synthesised sound standing in (the old mix's), else nothing.
-UI_FALLBACK = {"map_radar_sweep": "telemetry_sweep", "hero_card_slide": "hud_slide_tick", "chart_bar_rise": "hud_slide_tick"}
+UI_FALLBACK = {"map_radar_sweep": "telemetry_sweep", "hero_card_slide": "hud_slide_tick", "chart_bar_rise": "hud_slide_tick",
+               "subscribe_click": "cta_click"}
 HIT_FALLBACK = ("act_sub_drop", "reverse_cymbal_swell")
 DEFAULT_LENGTHS = {"riser_tension_3s": 3.0, "reverse_cymbal_swell": 2.0, "silence_vacuum_suck": 1.2}
 # The synthesised stand-ins as they are placed (stereo, at their old gains), measured with the bundled FFmpeg
@@ -83,6 +84,7 @@ SYNTH_LEVELS: dict[str, dict[str, float]] = {
     "act_hit": {"max_momentary_lufs": -14.1, "true_peak_dbtp": -7.7},
     "telemetry_sweep": {"sample_peak_dbfs": -10.9},
     "hud_slide_tick": {"sample_peak_dbfs": -1.6},
+    "cta_click": {"sample_peak_dbfs": -27.0},
 }
 
 
@@ -407,6 +409,11 @@ class Planner:
                     add("map_gps_lock_beep", at + 1.0, "ui", "the map locks on")
                 elif piece.get("kind") == "infographic":
                     add("chart_bar_rise", at + 0.05, "ui", "a data slide opens")
+                elif piece.get("kind") == "cta" and isinstance(piece.get("click"), (int, float)):
+                    # The CTA card's cursor presses its button (#1223): a click well under the voice.
+                    click = self._cue("subscribe_click", at + float(piece["click"]), "ui", "the CTA's cursor clicks subscribe")
+                    click.gain_db = round((click.gain_db or 0.0) + cta.CLICK_DB, 2)
+                    found.append(click)
         for start in overlays.hero_starts(events):
             add("hero_card_slide", start, "ui", "a hero card slides in")
             add("digital_counter_tick", start + overlays.SLIDE_MS / 1000, "ui", "the hero number lands")
