@@ -1,7 +1,7 @@
 DUBFLOW_PR_V1
 Issue: #1223
 Lease-Owner: Claude/issue-1223-docu-cta
-Lease-Heartbeat: 2026-12-09T17:14:54Z
+Lease-Heartbeat: 2026-12-09T17:29:05Z
 Tested-Base-SHA: 1a4105554b1d80ca2abdac0c72171ab40d59d6bb
 Conflict-Domains: docu-roughcut, mcp-docu-tools, desktop-inbox
 Expected-Paths:
@@ -24,4 +24,4 @@ Expected-Paths:
 - apps/desktop/test/vibi.test.mjs
 - tests/docu/
 - docs/adr/ADR-0073-docu-cta-inserts.md
-Required-CI: PR Fast + PR Integration
+Required-CI: PR Fast + PR Integration + PR Desktop Editor Windows + PR Documentary Windows
