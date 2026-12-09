@@ -43,7 +43,7 @@ VOICE = "voice"
 # What the render placed, next to its slices (and copied into a kept render's json by save_render).
 RECORD = "cta.json"
 KINDS = ("mid", "end")
-VOICE_RECIPE = "cta-voice-v1"
+VOICE_RECIPE = "cta-voice-v2"  # v2: a soft limiter brings a peaky line to the loudness
 # The insert's own encode (its footage, motion and card), next to the slices' recipe in its receipt.
 PICTURE_RECIPE = "cta-picture-v1"
 MAX_TEXT = 200
@@ -72,6 +72,11 @@ SHOT_MARGIN = 0.12
 SILENCE = 0.0032
 TRIM_KEEP = 0.04
 TRUE_PEAK = -1.5
+# A line whose peaks stop the gain short of the narration's loudness goes through a soft limiter, taking at most
+# LIMIT_MOST dB off its peaks (beyond it the line stays that much quieter); its sample ceiling leaves room for the
+# true peak between samples.
+LIMIT_MOST = 6.0
+LIMIT_CEILING = TRUE_PEAK - 0.5
 DEFAULT_LUFS = -16.0
 
 LABELS = {"en": {"subscribe": "SUBSCRIBE", "subscribed": "SUBSCRIBED", "comment": "Tell us in the comments"},
@@ -226,15 +231,46 @@ def trim_silence(samples: Sequence[float], rate: int = RATE, threshold: float = 
     return list(samples[max(0, loud[0] - pad): min(len(samples), loud[-1] + 1 + pad)])
 
 
-def match_gain(measured: dict[str, float] | None, target: float) -> tuple[float, bool]:
-    """The gain (dB) that brings a line to the narration's loudness, and whether the true peak held it back."""
+def match_gain(measured: dict[str, float] | None, target: float) -> tuple[float, float]:
+    """(the gain in dB that brings a line to the narration's loudness, the dB the limiter must take off its peaks for
+    the true peak to stay at ``TRUE_PEAK``: 0 when none). The limiter takes at most ``LIMIT_MOST``; the gain is less
+    by what it cannot take."""
     if not measured or not isinstance(measured.get("integrated_lufs"), (int, float)) or not math.isfinite(measured["integrated_lufs"]):
-        return 0.0, False
+        return 0.0, 0.0
     gain = target - float(measured["integrated_lufs"])
     peak = measured.get("true_peak_dbtp")
-    if isinstance(peak, (int, float)) and math.isfinite(peak) and float(peak) + gain > TRUE_PEAK:
-        return round(TRUE_PEAK - float(peak), 2), True
-    return round(gain, 2), False
+    if not isinstance(peak, (int, float)) or not math.isfinite(peak):
+        return round(gain, 2), 0.0
+    over = float(peak) + gain - TRUE_PEAK
+    if over > LIMIT_MOST:
+        gain -= over - LIMIT_MOST
+        over = LIMIT_MOST
+    return round(gain, 2), round(max(0.0, over), 2)
+
+
+def limit_argv(ffmpeg: Path, source: Path, gain: float) -> list[str]:
+    """The line with ``gain`` and a soft look-ahead limiter at ``LIMIT_CEILING`` (no delay, no auto level), as 48 kHz
+    mono 16-bit PCM on stdout."""
+    ceiling = 10 ** (LIMIT_CEILING / 20)
+    return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-i", str(source), "-af",
+            f"volume={gain:.2f}dB,alimiter=limit={ceiling:.4f}:attack=5:release=60:level=disabled:latency=1",
+            "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:1"]
+
+
+def _limited(ffmpeg: Path, source: Path, gain: float) -> list[float]:
+    import subprocess
+    try:
+        result = subprocess.run(limit_argv(ffmpeg, source, gain), capture_output=True, timeout=120,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DocuError("Không đưa được câu CTA về độ to của lời dẫn") from error
+    if result.returncode != 0 or len(result.stdout) < 4:
+        raise DocuError("Không đưa được câu CTA về độ to của lời dẫn")
+    pcm = array("h")
+    pcm.frombytes(result.stdout[: len(result.stdout) // 2 * 2])
+    if sys.byteorder != "little":
+        pcm.byteswap()
+    return [value / 32768.0 for value in pcm]
 
 
 def _write_wav(path: Path, samples: Iterable[float], rate: int = RATE) -> None:
@@ -322,8 +358,15 @@ def speak(run_dir: Path, timeline: dict[str, Any], options: dict[str, Any], lang
                 samples = resampled
             samples = trim_silence(list(samples))
             _write_wav(raw, samples)
-            gain, held = match_gain(measure(raw), target)
+            gain, limit = match_gain(measure(raw), target)
             factor = 10 ** (gain / 20)
+            if limit > 0:
+                # Peaks would pass the ceiling at the gain the loudness needs: a soft limiter takes them off.
+                samples, factor = _limited(ffmpeg, raw, gain), 1.0
+                _write_wav(raw, samples)
+                peak = (measure(raw) or {}).get("true_peak_dbtp")
+                if isinstance(peak, (int, float)) and math.isfinite(peak) and peak > TRUE_PEAK:
+                    factor = 10 ** ((TRUE_PEAK - float(peak)) / 20)
             pcm = array("h", (max(-32768, min(32767, round(value * factor * 32767))) for value in samples))
             if sys.byteorder != "little":
                 pcm.byteswap()
@@ -337,11 +380,13 @@ def speak(run_dir: Path, timeline: dict[str, Any], options: dict[str, Any], lang
             partial.replace(path)
             raw.unlink(missing_ok=True)
             seconds = round(len(samples) / RATE, 3)
+            level = (measure(path) or {}).get("integrated_lufs")
+            lufs = round(float(level), 1) if isinstance(level, (int, float)) and math.isfinite(level) else target
             info = {"schema_version": 1, "kind": kind, "text": text, "said": spoken, **identity, "seconds": seconds,
-                    "lufs": target, "gain_db": gain, "peak_limited": held, "characters": len(spoken)}
+                    "lufs": lufs, "target_lufs": target, "gain_db": gain, "limited_db": limit, "characters": len(spoken)}
             write_json(path.with_suffix(".json"), info)
-            made.append({"kind": kind, "text": text, "cached": False, "seconds": seconds, "lufs": target, "gain_db": gain,
-                         "characters": len(spoken)})
+            made.append({"kind": kind, "text": text, "cached": False, "seconds": seconds, "lufs": lufs, "target_lufs": target,
+                         "gain_db": gain, "limited_db": limit, "characters": len(spoken)})
     finally:
         if voice is not None and hasattr(voice, "close"):
             voice.close()

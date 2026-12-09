@@ -392,6 +392,19 @@ class VoiceTests(unittest.TestCase):
             self.assertEqual(_samples(voice)[0], 0)  # trimmed to the tone, with its short pad kept
             self.assertLess(len(_samples(voice)), RATE * 1.2)
 
+    def test_a_peaky_line_is_limited_up_to_the_loudness_not_left_quieter(self):
+        self.assertEqual(cta.match_gain({"integrated_lufs": -20.0, "true_peak_dbtp": -12.0}, -16.0), (4.0, 0.0))
+        # +7.5 dB would put the peak 2.5 dB over the ceiling: the limiter takes those 2.5 dB.
+        self.assertEqual(cta.match_gain({"integrated_lufs": -23.9, "true_peak_dbtp": -6.5}, -16.4), (7.5, 2.5))
+        # It takes at most LIMIT_MOST; the rest of the gain is given up.
+        self.assertEqual(cta.match_gain({"integrated_lufs": -30.0, "true_peak_dbtp": -1.0}, -16.0), (5.5, cta.LIMIT_MOST))
+        self.assertEqual(cta.match_gain(None, -16.0), (0.0, 0.0))
+        argv = cta.limit_argv(Path("ffmpeg"), Path("line.wav"), 7.5)
+        chain = argv[argv.index("-af") + 1]
+        self.assertTrue(chain.startswith("volume=7.50dB,alimiter=limit=0.7943:"), chain)
+        self.assertIn("level=disabled", chain)
+        self.assertIn("latency=1", chain)
+
     def test_a_cloud_line_needs_the_app_unless_the_shared_cache_has_it(self):
         from engine.dubflow.tts import vibi
         with TemporaryDirectory() as temp:

@@ -27,13 +27,17 @@ narration.
    `{enabled, mid: {after_scene: "auto" | "sc_NNN", text}, end: {text, label?}}`.
    - `auto` is the chapter boundary nearest the middle within 45–55 % of the runtime; else the scene boundary nearest
      the middle in that window; else the chapter boundary nearest the middle.
+   - Within each of those, a cut between two camera shots comes first: an insert where one shot goes on across the
+     scene boundary would cut away from it and come back (`splits_shot`). A named `after_scene` there gets a warning.
+     A boundary whose cut falls inside a spoken line is never taken.
    - A boundary is never inside the hook (the first 60 s, or the hook chapter if it is longer; 0.5 s slack, because
      a chapter ends at its pause, a few ms after the cut).
    - `after_scene` must be a narrated scene and not the last one.
    - The text is written per film, in the film's language. A line over 9 s is refused; one over 5 s gets a warning.
 3. **Voice: the narration's own.**
    - Each line is read with the producer, voice and speed of `master_audio_timeline.json`.
-   - The line is trimmed and brought to the narration's integrated loudness (true peak ≤ −1.5 dBTP).
+   - The line is trimmed and brought to the narration's integrated loudness (true peak ≤ −1.5 dBTP). A peaky line
+     the ceiling would leave quieter goes through a soft look-ahead limiter (at most 6 dB off its peaks) instead.
    - It is cached by `(recipe, producer, voice, speed, spoken text)` in `.dubflow-work/cta/voice`. A render never
      pays twice, and a changed line is the only one read again.
    - A cloud narration's settings (`narration/vibi_voice.json`) must still be the narration's voice.
@@ -58,8 +62,8 @@ narration.
      - `chapter`: a clean window no slice shows, from a source of that chapter.
      - `film`: the same from any source of the film.
      - `repeat` (last resort): the footage shown farthest away, framed tighter with a slow pull.
-   - It is never footage another slice shows (1 s margin either side). It is never a still, a screen recording, a map
-     or a slide.
+   - It is never footage another slice or the other insert shows (1 s margin either side). It is never a still, a
+     screen recording, a map or a slide.
 6. **The card is ASS, drawn on the insert only.**
    - 1920×1080, lower left: x ≥ 96, never past the centre, bottom 78 px above the frame or any letterbox bar, higher
      above burned captions. It fades and rises 24 px into place, and fades out before the insert ends.
