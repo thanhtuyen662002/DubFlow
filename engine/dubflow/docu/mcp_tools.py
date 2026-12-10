@@ -19,7 +19,7 @@ import stat
 import subprocess
 from typing import Any, Callable
 
-from . import capcut_draft, clean, planopts, roughcut, visual
+from . import archives, capcut_draft, clean, planopts, roughcut, visual
 from . import script as docu_script
 from .project import DocuError, load_spec, script_path, spec_path, work_dir, write_json
 from .script import CHAPTERS
@@ -189,12 +189,19 @@ def inspect(run: Path) -> dict[str, Any]:
                            "labels": [label for label in labels if label.get("scene_id") == scene["scene_id"]]})
         chapters.append({"chapter_type": chapter.get("chapter_type"), "scenes": scenes})
     render = _json(work_dir(run) / "render" / "status.json") or {}
+    planned_ids = {item["id"] for item in plan.get("sources", [])}
+    # Every project source (#1229): one added after the plan too, marked in_plan false (its entry is made when a slice
+    # is first pointed at it), each with its licence; nc_sources lists those forbidding commercial use and their slices.
+    later = [{"source_id": source.id, "in_plan": False, **({"kind": source.kind} if source.kind != "video" else {}),
+              **_credit_state(spec, source.id)} for source in spec.sources if source.id not in planned_ids]
+    flagged = visual.nc_sources(spec, plan)
     return {"project": str(run), "title": script.get("project_title") or spec.title, "framing": spec.cinematic_framing_preset,
             "narration_seconds": timeline.get("duration"),
             "sources": [{"source_id": item["id"], "duration": item["duration"], "framing": item.get("framing"),
                          **({"kind": item["kind"]} if item.get("kind") else {}),
                          **({"picture_size": item["still"]["size"]} if isinstance(item.get("still"), dict) else {}),
-                         **_credit_state(spec, item["id"])} for item in plan.get("sources", [])],
+                         **_credit_state(spec, item["id"])} for item in plan.get("sources", [])] + later,
+            **({"nc_sources": flagged} if flagged else {}),
             "plan_warnings": plan.get("warnings", []), "plan_flow": plan.get("flow"), "subjects": plan.get("subjects"),
             "unplaced_graphics": roughcut.unplaced_graphics(plan), "pacing": visual.load_pacing(run),
             "plan_options": planopts.load(run), **_replan_state(run, plan), "chapters": chapters,
@@ -308,6 +315,9 @@ def _credit_state(spec: Any, source_id: str) -> dict[str, Any]:
         state["credit_missing"] = True
     if isinstance(credit.get("licence"), dict):
         state["licence"] = credit["licence"].get("name")
+        if archives.noncommercial(credit["licence"]):
+            # Forbids commercial use (#1229): never in a film for a monetized channel.
+            state["noncommercial"] = True
     return state
 
 
@@ -524,6 +534,11 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     if scene is None or not isinstance(slice_index, int) or not 0 <= slice_index < len(scene["slices"]):
         raise DocuError("Không có lát cắt đó trong cảnh")
     source = next((item for item in plan["sources"] if item["id"] == source_id), None)
+    # A source added after planning (#1229) gets its plan entry here, built as plan_visuals builds it; nothing else of
+    # the plan changes.
+    added = visual.ensure_sources(run, plan, [source_id]) if source is None and isinstance(source_id, str) else []
+    if added:
+        source = plan["sources"][-1]
     if source is None:
         raise DocuError(f"Không có nguồn {source_id}")
     piece = scene["slices"][slice_index]
@@ -546,8 +561,8 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     # Remembered, so a new plan (pacing, framing, a fresh scan) keeps the choice.
     work_dir(run).joinpath(visual.OVERRIDES + ".partial").unlink(missing_ok=True)
     visual.save_override(run, plan.get("script_sha256"), scene_id, slice_index, source_id, float(start), chosen)
-    result = {"scene_id": scene_id, "slice": piece, **_unplaced(plan), "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay "
-              "đổi; lập lại kế hoạch vẫn giữ lựa chọn này"}
+    result = {"scene_id": scene_id, "slice": piece, **_unplaced(plan), **({"sources_added": added} if added else {}),
+              "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi; lập lại kế hoạch vẫn giữ lựa chọn này"}
     if chosen is None and plan.get("cinematic_framing_preset") == "clean" and not source.get("kind"):
         # The Pinglu film (2026-12-09): five hand-picked slices showed their source's full frame, watermarks and all.
         result["warning"] = ("Khung sạch: không khung ≤ 1,3x nào tránh được chữ đã dò ở đoạn này, nên lát cắt hiện toàn khung "

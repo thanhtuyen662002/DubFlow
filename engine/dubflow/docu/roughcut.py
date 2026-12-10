@@ -123,6 +123,25 @@ def seek_time(start: float, at: float) -> float:
     return max(0.0, float(start) + (round(float(at) * FPS) / FPS - float(at)) - 0.5 / FPS)
 
 
+def render_framings(run_dir: Path, spec: Spec, plan: dict[str, Any]) -> dict[str, Any]:
+    """Each planned source's framing. A source a footage slice shows that the plan does not list (added after the
+    plan, #1229) gets its entry first, kept in the plan; one that cannot be built yet (no scan) is framed as before:
+    its slice's own crop, else the whole frame."""
+    from .visual import PLAN, ensure_sources
+    known = {source.id for source in spec.sources}
+    shown = [piece.get("source_id") for scene in plan.get("scenes", []) for piece in scene.get("slices", [])
+             if isinstance(piece, dict) and not piece.get("kind")]
+    added = []
+    for source_id in dict.fromkeys(item for item in shown if isinstance(item, str) and item in known):
+        try:
+            added += ensure_sources(run_dir, plan, [source_id], spec)
+        except DocuError:
+            continue
+    if added:
+        write_json(run_dir / PLAN, plan)
+    return {source["id"]: source["framing"] for source in plan["sources"]}
+
+
 def frame_counts(starts: Sequence[float], total: float) -> list[int]:
     """Frames per slice from rounded boundaries, so the sum is exactly the film's frames."""
     bounds = [round(start * FPS) for start in starts] + [round(total * FPS)]
@@ -694,7 +713,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         pictures = {source.id: source.image for source in spec.sources if source.kind == "still" and source.image is not None}
         screens = {source.id for source in spec.sources if source.kind == "screen"}
         still_count = 0
-        framings = {source["id"]: source["framing"] for source in plan["sources"]}
+        framings = render_framings(run_dir, spec, plan)
         preset = plan.get("cinematic_framing_preset") or spec.cinematic_framing_preset
         cuts: dict[str, list[float]] = {}
         for source in spec.sources:

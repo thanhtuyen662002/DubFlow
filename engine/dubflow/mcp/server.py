@@ -57,7 +57,7 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "shows at source resolution, verify_clean_plan reads every slice and replaces the ones with text by unused clean footage, "
                 "plan_visuals {replace: [{scene_id, index}]} does the same for slices you choose (never footage another slice "
                 "shows; prefer it to a hand pick with replace_timeline_clip), add_sources grows the "
-                "pool (up to 40), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it; after a few slices change, check_film {only_changed: true} re-reads only around them. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
+                "pool (up to 80; point slices at a new source, no new plan needed; NonCommercial licences are flagged), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it; after a few slices change, check_film {only_changed: true} re-reads only around them. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
                 "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
                 "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
                 "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link). "
@@ -352,12 +352,17 @@ TOOLS = [
                             "output_folder (Thư mục kết quả) and the user's Videos\\DubFlow Output"}}, [],
           read_only=True),
     _tool("inspect_timeline_state", "The project's timeline: chapters, scenes with narration and times, the B-roll slices of each scene, "
-          "labels, plan warnings (e.g. burned-in captions), review flags, pacing and the rough cut / CapCut state. unplaced_graphics: "
+          "labels, plan warnings (e.g. burned-in captions), review flags, pacing and the rough cut / CapCut state. sources lists "
+          "every project source with its creator and licence (noncommercial true when the licence forbids commercial use; "
+          "in_plan false for one added after the plan); nc_sources lists those the plan shows, with the slices "
+          "(scene_id:index) that show them. unplaced_graphics: "
           "planned maps and data slides no slice draws (e.g. a cut edit took them out); they are not in the film, and a "
           "data slide's scene shows its number card instead.",
           {"project": _PROJECT}, ["project"], read_only=True),
     _tool("replace_timeline_clip", "Point one B-roll slice of a scene at other footage (another source or time). The slice keeps its "
-          "length, set by the narration. The choice survives a new plan (pacing, framing). Re-render to see it.",
+          "length, set by the narration. The choice survives a new plan (pacing, framing). A source added after the plan "
+          "(add_sources) works too: its plan entry is added (sources_added) and nothing else changes; in the clean framing "
+          "run find_clean_windows on it first. Re-render to see it.",
           {"project": _PROJECT, "scene_id": {"type": "string"}, "clip_index": {"type": "integer", "minimum": 0},
            "new_source_id": {"type": "string", "description": "src_01…"},
            "start_time": {"type": "number", "minimum": 0, "description": "Seconds into the source"}, "crop": _CROP},
@@ -483,9 +488,13 @@ TOOLS = [
                             "documentary.mp4 when it was rendered clean"},
            "install": {"type": "boolean", "description": "Default true; false only writes the draft and its report"}},
           ["project", "full_render"]),
-    _tool("add_sources", "Add videos or still pictures to a project's B-roll pool (up to 40 sources in all) without starting over: they get the next "
-          "source ids, speech is recognised when no .srt is given; script, narration and hand cuts stay. Run plan_visuals again "
-          "to use them.",
+    _tool("add_sources", "Add videos or still pictures to a project's B-roll pool (up to 80 sources in all) without starting over: they get the next "
+          "source ids, speech is recognised when no .srt is given; script, narration and hand cuts stay. Use them without a new "
+          "plan by pointing slices at them (replace_timeline_clip, edit_scene_cuts, edit_timeline_cuts, plan_visuals replace; "
+          "in the clean framing run find_clean_windows on the source first): the plan gets the source's entry then and "
+          "nothing else changes. plan_visuals again re-plans the whole film with them. A source whose licence forbids "
+          "commercial use (NonCommercial, CC BY-NC…) is still added and named in warnings and nc_sources: a monetized "
+          "channel must not show it.",
           {"project": _PROJECT, "sources": {"type": "array", "minItems": 1, "maxItems": 25, "items": _SOURCE},
            "source_language": {"type": "string", "enum": ["zh", "en"]}}, ["project", "sources"]),
     _tool("set_source_credit", "Set who made a source (the original channel or uploader) for the film's credits; "
@@ -531,7 +540,9 @@ TOOLS = [
           "check's findings elsewhere; the report is merged, so the next only_changed compares with it. mode says what ran: "
           "partial (partial.checked lists the spans read) or full, with full_because when only_changed could not be "
           "honoured (no saved check yet, the render options, on-screen words, script or film length changed, a chosen "
-          "check missing from the last report, or most of the film changed). Continuity always covers the whole plan.",
+          "check missing from the last report, or most of the film changed). Continuity always covers the whole plan. "
+          "summary.nc_sources lists the slices (scene_id:index) showing a source whose licence forbids commercial use, and "
+          "the film is then not clean: a monetized channel must replace them.",
           {"project": _PROJECT, "render": {"type": "string", "description": "A name from list_renders; default documentary.mp4"},
            "checks": {"type": "array", "items": {"type": "string",
                                                  "enum": ["flashes", "text", "read", "bars", "blur", "continuity"]},
@@ -550,7 +561,8 @@ TOOLS = [
           "hashtags), tags and the film's captions (04_captions_en.srt, 04_captions_de.srt with German headings for a German "
           "film). Always built for any credits: a source without a recorded creator is listed by "
           "its title, platform and link (no name) and returned in credit_missing as a warning; a source the render shows that "
-          "the project no longer lists is credited by its kept title and returned in sources_not_in_project. Refused only when "
+          "the project no longer lists is credited by its kept title and returned in sources_not_in_project; footage of a "
+          "source whose licence forbids commercial use is a problem and returned in nc_sources. Refused only when "
           "the text names "
           "voice or music generators.",
           {"project": _PROJECT, "render": {"type": "string"},

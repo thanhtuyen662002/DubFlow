@@ -63,7 +63,8 @@ That work also showed gaps in DubFlow itself:
    - Slices seek on the 30 fps frame grid (`roughcut.seek_time`), so a joint never repeats or drops a frame. The roughcut
      recipe goes up to `docu-roughcut-v8`, which re-renders each slice once.
    - A cut may keep a planned generated picture (the map) by index.
-   - `add_sources` grows a project to 40 sources (`MAX_POOL`). New projects still start from 2–15.
+   - `add_sources` grows a project to 40 sources (`MAX_POOL`), 80 since #1229 (ADR-0074). New projects still start
+     from 2–15.
    - `render_rough_cut save_as` keeps a render as `renders/<name>.mp4`, with its plan, options and mix report.
    - `download_video` records the uploader with the file (Bilibili owner, YouTube channel by oEmbed, SkyPixel user).
      `create_project` and `add_sources` read that record, and `set_source_credit` sets the uploader by hand.

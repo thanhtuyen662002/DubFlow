@@ -10,10 +10,11 @@ import hashlib
 import json
 from pathlib import Path
 import traceback
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import clean, continuity, faces, infographic, keywords, look, mapgen, matcher, motion, planopts, routemap, safezone, shots, stills, subject
+from . import (archives, clean, continuity, faces, infographic, keywords, look, mapgen, matcher, motion, planopts, routemap,
+               safezone, shots, stills, subject)
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
@@ -637,6 +638,143 @@ def source_warnings(sources: list[dict[str, Any]], preset: str) -> list[str]:
     return warnings + [portrait_warning(source["id"]) for source in sources if source["framing"].get("portrait")]
 
 
+def _clean_framing(found: list[list[float]], size: list[int] | None) -> dict[str, Any]:
+    """A source's framing in the clean framing (ADR-0062): never covered; how many clean windows it has, how long, and
+    the zoom its crops may reach."""
+    return {"band": None, "zoom": 1.0, "shift": 0.0, "letterbox": 0.0, "clear": True, "shift_x": 0.0,
+            "frame_size": size, "portrait": safezone.is_portrait(size), "logos": [], "text_spans": [],
+            "heavy_watermark": False, "usable": bool(found),
+            "clean": {"windows": len(found), "seconds": clean.tiers(found), "zmax": clean.zmax_for(*(size or (None, None)))}}
+
+
+def _entry(source: matcher.Source, framing: dict[str, Any], kind: str, still: tuple[int, int] | None,
+           looked: dict[str, Any] | None) -> dict[str, Any]:
+    """One item of the plan's ``sources``: what the render, the editor and every tool look a source up in."""
+    return {"id": source.id, "duration": source.duration, "shots": len(source.cuts) + 1, "framing": framing,
+            "heavy_watermark": source.heavy, "usable": source.usable,
+            **({"kind": kind} if kind != "video" else {}),
+            **({"still": {"size": list(still)}} if still is not None else {}),
+            **({"look": looked} if looked is not None else {}),
+            **({"people": [list(span) for span in source.people]} if source.people else {})}
+
+
+def _saved(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def source_entry(run_dir: Path, spec: Spec, source_id: str, preset: str) -> dict[str, Any]:
+    """The plan entry ``run`` writes for one project source, built from what earlier scans of it left cached, without
+    reading any media (#1229): its shots (``shots.json``), its look and face scans when there are any, its hand marks
+    and cover, and in the clean framing its clean windows (``find_clean_windows``, or an earlier plan's scan, is
+    needed first); in the other framings its caption and logo scans when there are any (none: nothing is covered, as
+    a plan made without OCR)."""
+    source = next((item for item in spec.sources if item.id == source_id), None)
+    if source is None:
+        raise DocuError(f"Không có nguồn {source_id}")
+    context = _saved(context_path(run_dir, source_id))
+    try:
+        duration = float(context["duration"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise DocuError(f"Chưa có ngữ cảnh của nguồn {source_id}: thêm lại nguồn bằng add_sources") from error
+    if source.kind == "screen":
+        return _entry(matcher.Source(source_id, duration, ()), dict(SCREEN_FRAMING), "screen", None, None)
+    folder = context_path(run_dir, source_id)
+    cuts = tuple(_source_cuts(run_dir, source_id))
+    found_still = stills.info(run_dir, source_id) if source.kind == "still" else None
+    still = (int(found_still["size"][0]), int(found_still["size"][1])) if found_still is not None else None
+    scan = look.load(folder.with_name(LOOK_SCAN))
+    hand = load_subjects(run_dir).get(source_id, {})
+    if isinstance(hand.get("people"), list):
+        people = tuple((float(a), float(b)) for a, b in hand["people"])
+    else:
+        faced = faces.load(folder.with_name(FACE_SCAN))
+        people = tuple(faces.person_spans(faced)) if faced is not None else ()
+    looks: dict[str, dict[str, Any]] = {}
+    if preset == "clean":
+        saved = _saved(folder.with_name(CLEAN_WINDOWS))
+        if not isinstance(saved, dict) or not isinstance(saved.get("windows"), list):
+            raise DocuError(f"Nguồn {source_id} chưa được dò chữ cho khung sạch: gọi find_clean_windows "
+                            f"{{source_id: \"{source_id}\"}} trước, rồi chọn start trong các cửa sổ sạch của nó")
+        found = load_clean_windows(run_dir, source_id)
+        side = saved.get("source") if isinstance(saved.get("source"), list) and len(saved["source"]) == 2 else [None, None]
+        size = [int(side[0]), int(side[1])] if side[0] and side[1] else None
+        _looked(source_id, scan, size, [(float(a), float(b), [float(x), float(y), float(w)]) for a, b, _zoom, x, y, w in found],
+                looks)
+        built = matcher.Source(source_id, duration, cuts, safezone.is_portrait(size), usable=bool(found), people=people)
+        return _entry(built, _clean_framing(found, size), source.kind, still, looks.get(source_id))
+    band, size, logos, texts = None, None, [], []
+    if source.kind != "still":
+        captions = _saved(folder.with_name("captions.json"))
+        if isinstance(captions, dict):
+            try:
+                band = safezone.Band(**captions["band"]) if isinstance(captions.get("band"), dict) else None
+            except TypeError:
+                band = None
+            frame = captions.get("frame_size")
+            size = tuple(frame) if isinstance(frame, list) and len(frame) == 2 else None
+        marks_saved = _saved(folder.with_name("logos.json"))
+        if isinstance(marks_saved, dict) and isinstance(marks_saved.get("logos"), list) and isinstance(marks_saved.get("text_spans"), list):
+            logos, texts = marks_saved["logos"], marks_saved["text_spans"]
+    edit = load_cover_edits(run_dir).get(source_id)
+    if edit is not None:
+        band, logos = _checked_band(edit.get("band")), _checked_logos(edit.get("logos", []))
+    framed = safezone.frame_logos(band, logos, preset)
+    portrait = safezone.is_portrait(size)
+    marks = safezone.watermark_state(framed, logos, texts, duration)
+    framing = {"band": band.__dict__ if band else None, **framed.to_dict(), "frame_size": list(size) if size else None,
+               "portrait": portrait, "logos": logos, "text_spans": texts, **marks}
+    across = [0.0, 0.0, 1.0 / max(1.0, float(framed.zoom))]
+    _looked(source_id, scan, None, [(a, b, across) for a, b in matcher.Source(source_id, duration, cuts).windows], looks)
+    built = matcher.Source(source_id, duration, cuts, portrait, tuple((a, b) for a, b in texts), (), marks["heavy_watermark"],
+                           marks["usable"], people=people)
+    return _entry(built, framing, source.kind, still, looks.get(source_id))
+
+
+def ensure_sources(run_dir: Path, plan: dict[str, Any], source_ids: Iterable[Any], spec: Spec | None = None, *,
+                   strict: bool = True) -> list[str]:
+    """Append to ``plan["sources"]`` the entry (``source_entry``) of each project source in ``source_ids`` the plan
+    does not list yet, and return their ids (#1229): a source added after planning can then be cut in, rendered and
+    checked without a new plan, which would change a picture already checked frame by frame. The entries already
+    there are never touched, and ``plan`` changes only when every entry could be built (the caller writes it). A source
+    the project does not have is refused (``strict``) or left for the caller to refuse."""
+    have = {item.get("id") for item in plan.get("sources", []) if isinstance(item, dict)}
+    missing = list(dict.fromkeys(item for item in source_ids if isinstance(item, str) and item and item not in have))
+    if not missing:
+        return []
+    spec = spec or load_spec(spec_path(run_dir))
+    known = {source.id for source in spec.sources}
+    if strict and any(source_id not in known for source_id in missing):
+        raise DocuError(f"Không có nguồn {next(source_id for source_id in missing if source_id not in known)}")
+    missing = [source_id for source_id in missing if source_id in known]
+    preset = plan.get("cinematic_framing_preset") or spec.cinematic_framing_preset
+    entries = [source_entry(run_dir, spec, source_id, preset) for source_id in missing]
+    plan.setdefault("sources", []).extend(entries)
+    return missing
+
+
+def nc_sources(spec: Spec, plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """The project sources whose licence forbids commercial use (``archives.noncommercial``, #1229) that the plan's
+    footage shows, each with its licence and the slices showing it ("scene_id:index", a CTA insert's too)."""
+    licences = {source.id: (source.credit or {}).get("licence") for source in spec.sources if isinstance(source.credit, dict)}
+    flagged = {source_id: licence for source_id, licence in licences.items() if archives.noncommercial(licence)}
+    found: dict[str, list[str]] = {}
+    for scene in plan.get("scenes", []) if isinstance(plan, dict) else []:
+        for index, piece in enumerate(scene.get("slices", []) if isinstance(scene, dict) else []):
+            if isinstance(piece, dict) and piece.get("kind") in (None, "cta") and piece.get("source_id") in flagged:
+                found.setdefault(piece["source_id"], []).append(f"{scene.get('scene_id')}:{index}")
+    return [{"source_id": source_id, "licence": licence_name(flagged[source_id]), "slices": found[source_id]}
+            for source_id in sorted(found)]
+
+
+def licence_name(licence: Any) -> str | None:
+    """A credit's licence name (``{name, url}``, or a bare name)."""
+    name = licence.get("name") if isinstance(licence, dict) else licence
+    return name.strip() or None if isinstance(name, str) else None
+
+
 def reframe(run_dir: Path, preset: str) -> dict[str, Any]:
     """Change the project's framing; the plan's slices, hand edits and scans stay, only each source's framing is redone."""
     if preset not in FRAMING_PRESETS:
@@ -872,6 +1010,10 @@ def edit_slices(run_dir: Path, request: Any) -> dict[str, Any]:
         plan = json.loads(plan_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise DocuError("Dự án chưa có kế hoạch hình ảnh") from error
+    # A cut on a source added after planning (#1229) gets that source's plan entry first; an unknown one is refused.
+    added = ensure_sources(run_dir, plan, [item.get("source_id") for raw in scenes_in if isinstance(raw, dict)
+                                           and isinstance(raw.get("slices"), list) for item in raw["slices"] if isinstance(item, dict)],
+                           strict=False)
     durations = {source["id"]: float(source["duration"]) for source in plan["sources"]}
     scenes = {scene["scene_id"]: scene for scene in plan["scenes"]}
     originals = {(scene["scene_id"], index): dict(piece) for scene in plan["scenes"] for index, piece in enumerate(scene["slices"])}
@@ -901,7 +1043,8 @@ def edit_slices(run_dir: Path, request: Any) -> dict[str, Any]:
         cuts[scene_id] = {"start": scenes[scene_id]["start"], "end": scenes[scene_id]["end"], "slices": pieces}
     saved["scenes"] = cuts
     write_json(work_dir(run_dir) / OVERRIDES, saved)
-    return {"scenes": len(edited), "slices": sum(len(scene["slices"]) for scene in plan["scenes"])}
+    return {"scenes": len(edited), "slices": sum(len(scene["slices"]) for scene in plan["scenes"]),
+            **({"sources_added": added} if added else {})}
 
 
 def reset_cuts(run_dir: Path, scene_ids: list[str] | None = None) -> int:
@@ -1065,12 +1208,19 @@ def _look(run_dir: Path, source: Any, duration: float, looker: Looker | None, ca
     if looker is not None:
         status.write(done=done, message=f"Đang đo độ nét của {source.id}…")
     scan = look_source(run_dir, source.id, source.video, duration, looker, cancelled)
+    return _looked(source.id, scan, size, windows, looks)
+
+
+def _looked(source_id: str, scan: dict[str, Any] | None, size: list[int] | None,
+            windows: list[tuple[float, float, list[float] | None]], looks: dict[str, dict[str, Any]]
+            ) -> tuple[tuple[tuple[float, float], ...], tuple[tuple[float, float, float], ...]]:
+    """What a look scan (or none) says of a source's windows: its soft ones, its motion and its plan ``look``."""
     # The source's own size: the clean scan's, else what the look scan decoded (the caption scan's is a small copy).
     size = size or (scan or {}).get("analysed")
     if scan is None and not size:
         return (), ()
     spans, found = soft_spans(scan, windows, size)
-    looks[source.id] = {"baseline": (scan or {}).get("baseline"), "analysed": (scan or {}).get("analysed"),
+    looks[source_id] = {"baseline": (scan or {}).get("baseline"), "analysed": (scan or {}).get("analysed"),
                         "windows": len(windows), "soft_windows": len(found),
                         "soft_seconds": round(sum(item["end"] - item["start"] for item in found), 1), "soft": found[:200]}
     motion = tuple((float(s[0]), float(s[5]), float(s[6])) for s in (scan or {}).get("samples") or [] if len(s) >= 7)
@@ -1086,11 +1236,15 @@ REPAIR_SKIPPED = {"unknown": "Không có lát cắt này trong kế hoạch (ins
 
 
 def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[str, Any], sources: list[matcher.Source],
-            windows_of: dict[str, list[list[float]]], redo: Any) -> dict[str, Any]:
+            windows_of: dict[str, list[list[float]]], redo: Any,
+            entries: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     """Replace the plan's slices ``redo`` names ([{scene_id, index}], #1215) with fresh clean footage of the same
     length, keeping every other slice as it is (``matcher.repair``). Only planned footage of a video source is replaced:
     a generated picture, a hand-picked slice, a still or a screen recording is left alone (``skipped``, with why). A
-    slice nothing fresh fits is kept and reported: footage another slice shows is never used again."""
+    slice nothing fresh fits is kept and reported: footage another slice shows is never used again.
+
+    A replacement may show a source added after the plan (#1229): its entry (``entries``, as this run's scan made it,
+    else ``source_entry``) is appended to the plan's ``sources`` and listed in ``sources_added``."""
     try:
         plan = json.loads((run_dir / PLAN).read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -1146,9 +1300,15 @@ def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
             piece["crop"] = crop
         replaced.append({**where, "from": old, "to": {"source_id": new.source_id, "start": new.start, "end": new.end},
                          **({"flags": list(new.flags)} if new.flags else {})})
+    have = {item.get("id") for item in plan.get("sources", []) if isinstance(item, dict)}
+    added = list(dict.fromkeys(item["to"]["source_id"] for item in replaced if item["to"]["source_id"] not in have))
+    if entries is not None and all(source_id in entries for source_id in added):
+        plan.setdefault("sources", []).extend(entries[source_id] for source_id in added)
+    else:
+        ensure_sources(run_dir, plan, added, spec)
     plan["flow"] = continuity.analyse(plan, {source.id: source.cuts for source in sources})["summary"]
     write_json(run_dir / PLAN, plan)
-    return {"replaced": replaced, "kept": kept, "skipped": skipped}
+    return {"replaced": replaced, "kept": kept, "skipped": skipped, **({"sources_added": added} if added else {})}
 
 
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | None, ocr_identity: dict[str, Any] | None,
@@ -1212,11 +1372,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                     warnings.append(portrait_warning(source.id))
                 if not found:
                     warnings.append(no_clean_warning(source.id))
-                framings[source.id] = {"band": None, "zoom": 1.0, "shift": 0.0, "letterbox": 0.0, "clear": True, "shift_x": 0.0,
-                                       "frame_size": size, "portrait": portrait, "logos": [], "text_spans": [],
-                                       "heavy_watermark": False, "usable": bool(found),
-                                       "clean": {"windows": len(found), "seconds": clean.tiers(found),
-                                                 "zmax": clean.zmax_for(*(size or (None, None)))}}
+                framings[source.id] = _clean_framing(found, size)
                 soft, motion = _look(run_dir, source, duration, looker, cancel.exists, status, done, size,
                                      [(float(a), float(b), [float(x), float(y), float(w)]) for a, b, _zoom, x, y, w in found], looks)
                 done += 1 if looker else 0
@@ -1274,9 +1430,18 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         if any(item.get("failed") for item in people_found.values()):
             warnings.append(FACES_FAILED.format(sources=", ".join(sorted(key for key, item in people_found.items()
                                                                           if item.get("failed")))))
+        kinds = {source.id: source.kind for source in spec.sources}
+        stills_of = {}
+        for source in spec.sources:
+            found = stills.info(run_dir, source.id) if source.kind == "still" else None
+            if found is not None:
+                stills_of[source.id] = (int(found["size"][0]), int(found["size"][1]))
         if repair is not None:
             status.write(done=done, message="Đang thay các lát cắt đã chọn bằng cảnh sạch chưa dùng…")
-            report = _repair(run_dir, spec, script, timeline, sources, windows_of, repair)
+            # A source added after planning that a replacement shows gets its plan entry as this scan made it (#1229).
+            entries = {source.id: _entry(source, framings[source.id], kinds[source.id], stills_of.get(source.id),
+                                         looks.get(source.id)) for source in sources}
+            report = _repair(run_dir, spec, script, timeline, sources, windows_of, repair, entries)
             status.write(state="COMPLETED", done=status.value["total"], repair=report,
                          message=f"Đã thay {len(report['replaced'])} lát cắt; giữ {len(report['kept'])} lát vì hết cảnh sạch "
                                  "chưa dùng")
@@ -1298,12 +1463,6 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             status.write(done=done, message="Đang tải ảnh vệ tinh cho bản đồ lộ trình…")
             for route in routes:
                 routemap.fetch_tiles(route, mapgen.tile_folder(work_dir(run_dir)), cancelled=cancel.exists)
-        kinds = {source.id: source.kind for source in spec.sources}
-        stills_of = {}
-        for source in spec.sources:
-            found = stills.info(run_dir, source.id) if source.kind == "still" else None
-            if found is not None:
-                stills_of[source.id] = (int(found["size"][0]), int(found["size"][1]))
         try:
             planned = matcher.plan(scenes, sources)
         except ValueError as error:
@@ -1318,12 +1477,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             "rules": {"min_slice": matcher.MIN_SLICE, "max_slice": matcher.MAX_SLICE, "shot_margin": matcher.SHOT_MARGIN,
                       "one_shot_per_slice": True, "one_use_per_shot": True, "revisit_gap": matcher.REVISIT_GAP,
                       "hold_max": matcher.HOLD_MAX},
-            "sources": [{"id": source.id, "duration": source.duration, "shots": len(source.cuts) + 1, "framing": framings[source.id],
-                         "heavy_watermark": source.heavy, "usable": source.usable,
-                         **({"kind": kinds[source.id]} if kinds[source.id] != "video" else {}),
-                         **({"still": {"size": list(stills_of[source.id])}} if source.id in stills_of else {}),
-                         **({"look": looks[source.id]} if source.id in looks else {}),
-                         **({"people": [list(span) for span in source.people]} if source.people else {})} for source in sources],
+            "sources": [_entry(source, framings[source.id], kinds[source.id], stills_of.get(source.id), looks.get(source.id))
+                        for source in sources],
             "subjects": {**subjects.to_dict(), "hand": sorted(key for key, item in hand.items() if "names" in item),
                          "people": people_found},
             "scenes": [{"scene_id": scene.scene_id, "start": scene.start, "end": scene.end, "warnings": notes,

@@ -15,8 +15,10 @@ SPEC_LIMIT = 256 * 1024
 # "clean" (ADR-0062): every footage slice shows its own text-free crop of the source; nothing is ever covered.
 FRAMING_PRESETS = ("none", "letterbox_235", "overscan_108", "clean")
 # A new project starts from at most MAX_SOURCES videos; add_sources grows its pool to MAX_POOL (ADR-0062): a clean
-# film cut from text-free windows needs more footage than one that covers captions.
-MIN_SOURCES, MAX_SOURCES, MAX_POOL = 2, 15, 40
+# film cut from text-free windows needs more footage than one that covers captions. 80 since #1229: a 15-17 min clean
+# film used up 40, many sources having only a few clean seconds and some dropped for their licence. Source ids stay
+# two digits (src_01-src_80).
+MIN_SOURCES, MAX_SOURCES, MAX_POOL = 2, 15, 80
 MIN_MINUTES, MAX_MINUTES = 3, 20
 # The film's language (#1183, ADR-0069): what the script, the checks, the narration and the captions are written in.
 # A spec without "language" is English, so every earlier project reads as before.
