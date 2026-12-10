@@ -343,6 +343,11 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
                           checks=chosen, every=float(every or filmqa.READ_EVERY), intended=intended, cancelled=cancelled,
                           plan=plan or None, cuts=_cuts(run, plan), partial=partial, basis=basis)
     flow = result.get("continuity") or {}
+    summary = dict(result["summary"])
+    # Footage whose licence forbids commercial use (#1229): the film is not clean while any slice shows it.
+    licensed = visual.nc_sources(load_spec(spec_path(run)), plan or {})
+    if licensed:
+        summary.update(nc_sources=licensed, clean=False)
     flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")]}
                for item in result.get("reads", [])]
     flagged = [item for item in flagged if item["reads"]]
@@ -354,7 +359,7 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
         scope = {"mode": "partial", "partial": {
             "since": done["since"], "checked": done["spans"][:60], "seconds": done["seconds"], "of": round(duration, 3),
             "changed_slices": len(done["changed"]), "slices": done["changed"][:60]}}
-    return {"film": str(film), "summary": result["summary"], "flashes": result.get("flashes", [])[:60],
+    return {"film": str(film), "summary": summary, "flashes": result.get("flashes", [])[:60],
             "steps": result.get("steps", [])[:60],
             "text_reads": flagged[:60], "bars": result.get("bars", [])[:60],
             "text_intervals": (result.get("text") or {}).get("intervals", [])[:60], "skipped": result["skipped"],
@@ -370,7 +375,9 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
                      "blur: blocky là khối nén 8 px do bản dựng (dựng lại lát đó), soft là khung/lát nhòe hơn chuẩn của "
                      "lát/phim (đổi cảnh). continuity: splits (A/B/A một cú máy), jump_cuts (nhảy trong một cú máy), short "
                      "(lát quá ngắn), repeats (cú máy chiếu lại) — lập lại kế hoạch hoặc thêm nguồn. "
-                     "Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại")}
+                     "Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại"
+                     + (". summary.nc_sources: lát dùng nguồn có giấy phép cấm dùng thương mại (NonCommercial); kênh có "
+                        "kiếm tiền thì phải thay hết (plan_visuals {replace}, replace_timeline_clip)" if licensed else ""))}
 
 
 # ------------------------------------------------------------------------------------------------------------ renders
@@ -548,6 +555,13 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     if missing:
         problems.append(f"Chưa ghi tác giả của {', '.join(missing)}: phần FOOTAGE ghi tên video, nền tảng và link của nguồn đó. "
                         "Muốn ghi tên kênh thì gọi set_source_credit rồi tạo gói lại (không bắt buộc)")
+    # Footage under a licence that forbids commercial use (#1229): never on a monetized channel.
+    licensed = visual.nc_sources(spec, plan)
+    for item in licensed:
+        problems.append(f"{item['source_id']} có giấy phép cấm dùng thương mại ({item['licence']}) mà phim dùng ở "
+                        f"{len(item['slices'])} lát ({', '.join(item['slices'][:12])}{'…' if len(item['slices']) > 12 else ''}): "
+                        "kênh có kiếm tiền thì thay các lát đó (plan_visuals {replace}, replace_timeline_clip), dựng và "
+                        "kiểm tra lại rồi tạo gói lại")
     parts = [str(item).strip() for item in args.get("intro") or [] if str(item).strip()]
     heading = HEADINGS["de" if spec.language == "de" else "en"]
     parts.append(f"{heading['chapters']}\n" + "\n".join(f"{_stamp(at)} {label}" for at, label in lines))
@@ -600,4 +614,6 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
         result["credit_missing"] = missing
     if gone:
         result["sources_not_in_project"] = gone
+    if licensed:
+        result["nc_sources"] = licensed
     return result

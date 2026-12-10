@@ -536,6 +536,30 @@ def checked_licence(value: Any) -> dict[str, Any] | None:
     return result
 
 
+# A licence that forbids commercial use (#1229, ADR-0074). The films go to a monetized channel, so footage under one
+# must never end up in a film. "NonCommercial" / "Non-Commercial" / "Non commercial" (German "Nicht kommerziell"),
+# BY-NC (-SA, -ND), and NC as an element of a CC licence ("CC NC 2.0", "CC-BY-NC 4.0", "NC-SA"); case does not matter.
+_NON_COMMERCIAL = re.compile(r"non[\s_-]*commercial|nicht[\s_-]*kommerziell|(?<![a-z0-9])by[\s_-]*nc(?![a-z0-9])",
+                             re.IGNORECASE)
+_CC_MARK = re.compile(r"(?<![a-z0-9])cc(?![a-z0-9])|creative[\s_-]*commons", re.IGNORECASE)
+# The elements a CC licence is written with; a name of only these and a version ("NC-SA 2.0") is a CC licence.
+_CC_ELEMENTS = frozenset({"cc", "by", "nc", "sa", "nd"})
+
+
+def noncommercial(licence: Any) -> bool:
+    """Whether a licence (its name, or a ``{name, url}`` credit licence) forbids commercial use. "Attribution CC",
+    "CC BY-SA 4.0" or a site's own terms ("SkyPixel Use") do not; "Attribution-NonCommercial CC", "CC BY-NC 4.0" do."""
+    name = licence.get("name") if isinstance(licence, dict) else licence
+    if not isinstance(name, str) or not name.strip():
+        return False
+    if _NON_COMMERCIAL.search(name):
+        return True
+    tokens = [token for token in re.split(r"[^a-z0-9.]+", name.casefold()) if token]
+    if "nc" not in tokens:
+        return False
+    return bool(_CC_MARK.search(name)) or all(token in _CC_ELEMENTS or re.fullmatch(r"\d+(\.\d+)*", token) for token in tokens)
+
+
 def _kind(name: str) -> str | None:
     """The reusable licence a name says (CC BY 4.0, CC BY-SA 3.0 DE, CC0, Public domain), or None (NC, ND, others)."""
     found = _CC_SHORT.fullmatch(name.strip())

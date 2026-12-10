@@ -215,7 +215,8 @@ def _with_download(item: dict[str, Any]) -> dict[str, Any]:
         except DocuError:
             licence = None
         # A Creative Commons or public-domain licence is credited; a site's own terms ("Standard License") are not one.
-        if licence and (licence.get("kind") or licence["name"].casefold().startswith("cc")):
+        # One that forbids commercial use is kept too, however it is worded, so it is flagged (#1229).
+        if licence and (licence.get("kind") or licence["name"].casefold().startswith("cc") or archives.noncommercial(licence)):
             filled["licence"] = licence
     return filled
 
@@ -388,7 +389,9 @@ def _check_sources(sources: list[Any]) -> None:
 def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ffmpeg: Path, ffprobe: Path, language: str = "zh",
                 probe: Callable[[Path], int] | None = None, recognise: Callable[..., Any] | None = None) -> dict[str, Any]:
     """Grow a project's B-roll pool (up to ``MAX_POOL`` sources) without starting over: the new sources get the next ids,
-    their speech is recognised when no .srt is given, and the script, narration and hand cuts stay. Plan again to use them."""
+    their speech is recognised when no .srt is given, and the script, narration and hand cuts stay. A slice pointed at
+    one gets its plan entry then (#1229); a new plan uses them everywhere. A source whose licence forbids commercial use
+    is added and named in ``warnings`` / ``nc_sources``."""
     if not isinstance(sources, list) or not sources:
         raise DocuError("sources: ít nhất một video")
     _check_sources(sources)
@@ -420,10 +423,21 @@ def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ff
     summary = context.build_all(run, spec, probe)
     result: dict[str, Any] = {"project": str(run), "added": [item for item in _kinds(summary, spec) if item["id"] in added],
                               "sources": len(spec.sources),
-                              "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để dùng nguồn mới; kịch bản và lời đọc giữ nguyên"}
+                              "note": "Kịch bản và lời đọc giữ nguyên. Dùng nguồn mới không cần lập lại kế hoạch: replace_timeline_clip, "
+                                      "edit_scene_cuts hay plan_visuals {replace} trỏ lát cắt vào nó (khung sạch: find_clean_windows "
+                                      "nguồn đó trước); lập lại kế hoạch (plan_visuals) thì cả phim chọn lại cảnh"}
     missing = [item["id"] for item in have if item["id"] in added and not ((item.get("credit") or {}).get("creator"))]
     if missing:
         result["credit_missing"] = missing
+    # Added all the same, but named (#1229): footage under a licence that forbids commercial use must never end up in
+    # a film for a monetized channel.
+    licensed = [(item["id"], (item.get("credit") or {}).get("licence")) for item in have
+                if item["id"] in added and archives.noncommercial((item.get("credit") or {}).get("licence"))]
+    if licensed:
+        result["nc_sources"] = [{"source_id": source_id, "licence": licence.get("name")} for source_id, licence in licensed]
+        result["warnings"] = [f"{source_id}: giấy phép “{licence.get('name')}” cấm dùng thương mại (NonCommercial). Đã thêm "
+                              "nguồn, nhưng kênh có kiếm tiền thì đừng đưa cảnh của nguồn này vào phim; check_film và "
+                              "export_upload_package sẽ báo nếu phim dùng nó" for source_id, licence in licensed]
     if notes:
         result["notes"] = notes
     return result
