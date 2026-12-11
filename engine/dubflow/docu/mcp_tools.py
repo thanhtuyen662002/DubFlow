@@ -10,6 +10,7 @@ elsewhere. Tools return plain data; the server turns it into MCP results.
 from __future__ import annotations
 
 import base64
+import copy
 from dataclasses import dataclass
 import json
 import os
@@ -19,7 +20,7 @@ import stat
 import subprocess
 from typing import Any, Callable
 
-from . import archives, capcut_draft, clean, planopts, roughcut, visual
+from . import archives, capcut_draft, clean, matcher, planopts, risks, roughcut, visual
 from . import script as docu_script
 from .project import DocuError, load_spec, script_path, spec_path, work_dir, write_json
 from .script import CHAPTERS
@@ -175,6 +176,9 @@ def inspect(run: Path) -> dict[str, Any]:
     times = {scene["scene_id"]: scene for scene in timeline.get("scenes", [])}
     planned = {scene["scene_id"]: scene for scene in plan.get("scenes", [])}
     labels = roughcut.load_labels(run)
+    # What in the plan breaks a hard rule of the clean film (ADR-0076), per slice and in all.
+    report = risks.assess(plan, run=run, nc=visual.nc_ids(spec)) if plan.get("scenes") else None
+    at_risk = {(item["scene_id"], item["index"]): item["reasons"] for item in (report or {}).get("slices", [])}
     chapters = []
     for chapter in script.get("chapters", []):
         scenes = []
@@ -183,7 +187,9 @@ def inspect(run: Path) -> dict[str, Any]:
             scenes.append({"scene_id": scene["scene_id"], "narration": scene.get("narration_text"),
                            "start": timed.get("start"), "end": timed.get("slot_end"),
                            "cut_from": slots.get("start"), "cut_to": slots.get("end"),
-                           "slices": [_slice_state(i, piece) for i, piece in enumerate(slots.get("slices", []))],
+                           "slices": [{**_slice_state(i, piece),
+                                       **({"risks": at_risk[(scene["scene_id"], i)]} if (scene["scene_id"], i) in at_risk else {})}
+                                      for i, piece in enumerate(slots.get("slices", []))],
                            "plan_warnings": slots.get("warnings", []), "on_screen_graphic": scene.get("on_screen_graphic"),
                            "needs_review": scene.get("needs_review"), "review_notes": scene.get("review_notes", []),
                            "labels": [label for label in labels if label.get("scene_id") == scene["scene_id"]]})
@@ -202,11 +208,16 @@ def inspect(run: Path) -> dict[str, Any]:
                          **({"picture_size": item["still"]["size"]} if isinstance(item.get("still"), dict) else {}),
                          **_credit_state(spec, item["id"])} for item in plan.get("sources", [])] + later,
             **({"nc_sources": flagged} if flagged else {}),
+            **({"risks": {**report["summary"], "slices": report["slices"][:RISK_LIST]}} if report is not None else {}),
             "plan_warnings": plan.get("warnings", []), "plan_flow": plan.get("flow"), "subjects": plan.get("subjects"),
             "unplaced_graphics": roughcut.unplaced_graphics(plan), "pacing": visual.load_pacing(run),
             "plan_options": planopts.load(run), **_replan_state(run, plan), "chapters": chapters,
             "rough_cut": str(run / roughcut.VIDEO) if (run / roughcut.VIDEO).is_file() else None,
             "render_state": render.get("state"), "capcut": _json(work_dir(run) / "capcut.json")}
+
+
+# inspect_timeline_state lists at most this many slices at risk (the summary counts them all).
+RISK_LIST = 150
 
 
 def _replan_state(run: Path, plan: dict[str, Any]) -> dict[str, Any]:
@@ -523,9 +534,15 @@ def set_source_cover(run: Path, source_id: Any, band: Any, logos: Any) -> dict[s
     return {**result, "note": "Dựng lại bản nháp (render_rough_cut) để thấy vùng che mới; lập lại kế hoạch vẫn giữ nó"}
 
 
-def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, start: float, crop: Any = None) -> dict[str, Any]:
+def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, start: float, crop: Any = None,
+                 force: bool = False) -> dict[str, Any]:
     """Point one planned slice at other footage, keeping its length (the narration sets it); ``crop`` shows its own
-    window of the source (in the clean framing one is found when it is left out)."""
+    window of the source (in the clean framing one is found when it is left out).
+
+    The pick keeps to the plan's hard rules (ADR-0076, ``risks``): a pick that breaks one (non-commercial footage, a
+    banned stretch, a face or a presenter the scene does not ask for, a full frame or a mark in the clean framing,
+    a cut, an A/B/A split, a jump cut, a repeat too close) is refused, the plan left as it was, with its ``problems``
+    and up to ``ALTERNATIVES`` clean picks that fit; ``force`` keeps it anyway (reported as ``risks``)."""
     plan_path = run / "visual_plan.json"
     plan = _json(plan_path)
     if not plan:
@@ -546,6 +563,17 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     if not isinstance(start, (int, float)) or start < 0 or start + length > float(source["duration"]) + 1e-3:
         raise DocuError(f"Đoạn {start}–{start + length:.3f} s nằm ngoài video {source_id} ({source['duration']} s)")
     chosen = _auto_crop(run, plan, source_id, float(start), float(start) + length, crop)
+    spec = load_spec(spec_path(run))
+    nc = visual.nc_ids(spec)
+    cuts = risks._cuts(run, [item["id"] for item in plan["sources"] if isinstance(item.get("id"), str)])
+    before = risks.assess(plan, nc=nc, cuts=cuts)
+    problems = _pick_problems(plan, before, scene_id, slice_index, source_id, float(start), length, chosen, nc, cuts)
+    if problems and not force:
+        return {"scene_id": scene_id, "index": slice_index, "applied": False, "problems": problems,
+                "alternatives": _alternatives(run, plan, before, scene_id, slice_index, source_id, float(start), length, nc,
+                                              cuts),
+                "note": "Không đổi: lựa chọn phạm luật cứng của phim sạch (problems). Chọn một alternatives, hoặc gửi lại "
+                        "với force: true nếu chắc chắn muốn giữ"}
     piece.update({"source_id": source_id, "start": round(float(start), 3), "end": round(float(start) + length, 3), "tier": -1})
     # Hand-picked footage is framed as planned, not as a repeat, and replaces a generated picture (map, data slide) too.
     # It keeps the slice's speed (#1201): ``length`` is what it reads of its source.
@@ -561,7 +589,8 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     # Remembered, so a new plan (pacing, framing, a fresh scan) keeps the choice.
     work_dir(run).joinpath(visual.OVERRIDES + ".partial").unlink(missing_ok=True)
     visual.save_override(run, plan.get("script_sha256"), scene_id, slice_index, source_id, float(start), chosen)
-    result = {"scene_id": scene_id, "slice": piece, **_unplaced(plan), **({"sources_added": added} if added else {}),
+    result = {"scene_id": scene_id, "slice": piece, "applied": True, **_unplaced(plan),
+              **({"sources_added": added} if added else {}), **({"risks": problems} if problems else {}),
               "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi; lập lại kế hoạch vẫn giữ lựa chọn này"}
     if chosen is None and plan.get("cinematic_framing_preset") == "clean" and not source.get("kind"):
         # The Pinglu film (2026-12-09): five hand-picked slices showed their source's full frame, watermarks and all.
@@ -569,6 +598,100 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
                              "nguồn (còn chữ, logo). Chọn start trong find_clean_windows hoặc truyền crop, rồi kiểm tra bằng "
                              "check_clean_window")
     return result
+
+
+# replace_timeline_clip offers at most this many clean picks when it refuses one.
+ALTERNATIVES = 5
+# Seconds between the starts it tries inside one clean window, and how many picks it checks against the flow at most.
+ALTERNATIVE_STEP = 0.5
+ALTERNATIVE_CHECKS = 120
+
+
+def _trial(plan: dict[str, Any], scene_id: str, index: int, source_id: str, start: float, length: float,
+           crop: list[float] | None) -> dict[str, Any]:
+    """A copy of the plan with that slice pointed at [start, start + length] of ``source_id``."""
+    trial = copy.deepcopy(plan)
+    scene = next(item for item in trial["scenes"] if item["scene_id"] == scene_id)
+    piece = scene["slices"][index]
+    for key in ("reused", "variation", "kind", "ref", "crossed", "crop", "motion", "step", "flags"):
+        piece.pop(key, None)
+    piece.update({"source_id": source_id, "start": round(start, 3), "end": round(start + length, 3), "tier": -1})
+    if crop is not None:
+        piece["crop"] = crop
+    return trial
+
+
+def _pick_problems(plan: dict[str, Any], before: dict[str, Any], scene_id: str, index: int, source_id: str, start: float,
+                   length: float, crop: list[float] | None, nc: set[str], cuts: dict[str, list[float]]
+                   ) -> list[dict[str, Any]]:
+    """The hard rules a pick breaks: the slice's own reasons, and what it breaks for the slices around it."""
+    after = risks.assess(_trial(plan, scene_id, index, source_id, start, length, crop), nc=nc, cuts=cuts)
+    had = {(item["scene_id"], item["index"]): set(item["reasons"]) for item in before["slices"]}
+    found = []
+    for item in after["slices"]:
+        key = (item["scene_id"], item["index"])
+        reasons = item["reasons"] if key == (scene_id, index) else [r for r in item["reasons"] if r not in had.get(key, set())]
+        if reasons:
+            found.append({"scene_id": key[0], "index": key[1], "reasons": reasons})
+    return found
+
+
+def _alternatives(run: Path, plan: dict[str, Any], before: dict[str, Any], scene_id: str, index: int, source_id: str,
+                  start: float, length: float, nc: set[str], cuts: dict[str, list[float]]) -> list[dict[str, Any]]:
+    """Up to ``ALTERNATIVES`` picks of that length that break no hard rule and show footage no other slice shows: in
+    the source asked for first (its clean windows in the clean framing, its shots otherwise), closest to ``start``,
+    then in the other sources of the plan."""
+    clean_mode = plan.get("cinematic_framing_preset") == "clean"
+    used: dict[str, list[tuple[float, float]]] = {}
+    for scene in plan["scenes"]:
+        for i, piece in enumerate(scene["slices"]):
+            if not piece.get("kind") and (scene["scene_id"], i) != (scene_id, index):
+                used.setdefault(str(piece["source_id"]), []).append((float(piece["start"]), float(piece["end"])))
+    target = next(item for item in plan["scenes"] if item["scene_id"] == scene_id)
+    checks = 0
+    entries = [item for item in plan["sources"] if isinstance(item.get("id"), str) and not item.get("kind")]
+    order = sorted(entries, key=lambda item: (item["id"] != source_id, item["id"]))
+    found: list[dict[str, Any]] = []
+    for entry in order:
+        key = entry["id"]
+        if key in nc:
+            continue
+        if clean_mode:
+            windows = [(float(a), float(b), [float(x), float(y), float(w)])
+                       for a, b, _zoom, x, y, w in visual.load_clean_windows(run, key)]
+        else:
+            windows = [(a, b, None) for a, b in matcher.Source(key, float(entry["duration"]), tuple(cuts.get(key) or ())).windows]
+        tries: list[tuple[float, float, list[float] | None]] = []
+        for a, b, crop in windows:
+            if b - a < length - 1e-6:
+                continue
+            steps = int((b - a - length) / ALTERNATIVE_STEP) + 1
+            tries += [(round(a + k * ALTERNATIVE_STEP, 3), abs(a + k * ALTERNATIVE_STEP - start), crop)
+                      for k in range(min(steps, 40))]
+        tries.sort(key=lambda item: (item[1] if key == source_id else 0.0, item[0]))
+        taken = 0
+        for at, _distance, crop in tries:
+            if any(at - matcher.REUSE_MARGIN < b and at + length + matcher.REUSE_MARGIN > a for a, b in used.get(key, ())):
+                continue
+            if any(item["source_id"] == key and at < item["end"] and at + length > item["start"] for item in found):
+                continue
+            piece = {"source_id": key, "start": at, "end": at + length, **({"crop": crop} if crop is not None else {})}
+            if risks.slice_reasons(piece, entry, target, preset=str(plan.get("cinematic_framing_preset") or ""),
+                                   cuts=cuts.get(key) or [], nc=False):
+                continue
+            checks += 1
+            if checks > ALTERNATIVE_CHECKS:
+                return found
+            if _pick_problems(plan, before, scene_id, index, key, at, length, crop, nc, cuts):
+                continue
+            found.append({"source_id": key, "start": at, "end": round(at + length, 3),
+                          **({"crop": clean.crop_json(crop)} if crop is not None else {})})
+            taken += 1
+            if len(found) >= ALTERNATIVES or taken >= 3:
+                break
+        if len(found) >= ALTERNATIVES:
+            break
+    return found
 
 
 def apply_label(run: Path, scene_id: str, text: str, x: float, y: float, width: float, clip_index: int | None = None) -> dict[str, Any]:

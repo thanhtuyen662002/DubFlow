@@ -161,7 +161,12 @@ class LateSourceTests(unittest.TestCase):
 
     def test_replace_timeline_clip_onto_it_adds_exactly_one_entry(self):
         _scanned(self.run, "src_03")
-        result = mcp_tools.replace_clip(self.run, "sc_003", 0, "src_03", 31.0)
+        # src_03 is CC BY-NC: a hand pick of it breaks a hard rule (ADR-0076) and is refused unless forced.
+        refused = mcp_tools.replace_clip(self.run, "sc_003", 0, "src_03", 31.0)
+        self.assertFalse(refused["applied"])
+        self.assertIn("nc", refused["problems"][0]["reasons"])
+        self.assertEqual(_plan(self.run), self.before, "a refused pick changes nothing")
+        result = mcp_tools.replace_clip(self.run, "sc_003", 0, "src_03", 31.0, force=True)
         self.assertEqual(result["sources_added"], ["src_03"])
         plan = _plan(self.run)
         self.assertEqual(len(plan["sources"]), len(self.before["sources"]) + 1)
@@ -176,7 +181,7 @@ class LateSourceTests(unittest.TestCase):
         self.assertEqual((result["slice"]["source_id"], result["slice"]["crop"]), ("src_03", [0.0, 0.0, 1.0]))
         self.assertNotIn("warning", result)
         # Pointing another slice at it adds nothing more.
-        again = mcp_tools.replace_clip(self.run, "sc_001", 0, "src_03", 10.0)
+        again = mcp_tools.replace_clip(self.run, "sc_001", 0, "src_03", 10.0, force=True)
         self.assertNotIn("sources_added", again)
         self.assertEqual(again["slice"]["crop"], [0.05, 0.0, 0.9091])
         self.assertEqual([item["id"] for item in _plan(self.run)["sources"]], ["src_01", "src_02", "src_03"])
@@ -197,7 +202,7 @@ class LateSourceTests(unittest.TestCase):
 
     def test_the_clean_framing_needs_its_clean_windows_first(self):
         with self.assertRaises(DocuError) as refused:
-            mcp_tools.replace_clip(self.run, "sc_003", 0, "src_03", 31.0)
+            mcp_tools.replace_clip(self.run, "sc_003", 0, "src_03", 31.0, force=True)
         self.assertIn("find_clean_windows", refused.exception.message)
         self.assertEqual(_plan(self.run), self.before, "nothing is written")
         with self.assertRaises(DocuError) as unknown:
@@ -248,7 +253,7 @@ class LateSourceTests(unittest.TestCase):
 
     def test_check_film_and_the_upload_package_flag_its_slices(self):
         _scanned(self.run, "src_03")
-        mcp_tools.replace_clip(self.run, "sc_003", 0, "src_03", 31.0)
+        mcp_tools.replace_clip(self.run, "sc_003", 0, "src_03", 31.0, force=True)
         (self.run / roughcut.VIDEO).write_bytes(b"film")
         clean_result = {"summary": {"flashes": 0, "clean": True}, "skipped": [], "sheets": {}}
         with mock.patch.object(clean_tools, "probe_duration_ms", return_value=16000), \
@@ -264,7 +269,7 @@ class LateSourceTests(unittest.TestCase):
         self.assertTrue(any("src_03" in problem and "CC BY-NC 4.0" in problem and "sc_003:0" in problem
                             for problem in package["problems"]), package["problems"])
         # Moved off it, the film is clean again and the package has nothing to say about licences.
-        mcp_tools.replace_clip(self.run, "sc_003", 0, "src_02", 0.0)
+        mcp_tools.replace_clip(self.run, "sc_003", 0, "src_02", 0.0, force=True)
         with mock.patch.object(clean_tools, "probe_duration_ms", return_value=16000), \
                 mock.patch.object(filmqa, "check", return_value=clean_result):
             again = clean_tools.check_film(self.run, checks=["continuity"], ffmpeg=Path("ffmpeg"), ffprobe=Path("ffprobe"),
@@ -280,7 +285,7 @@ class LateSourceTests(unittest.TestCase):
         band = {"top": 0.82, "bottom": 0.92, "share": 0.9}
         write_json(context_path(self.run, "src_03").with_name("captions.json"), {"identity": {}, "band": band, "frame_size": [1280, 720]})
         write_json(context_path(self.run, "src_03").with_name("shots.json"), {"identity": {}, "cuts": [10.0]})
-        result = mcp_tools.replace_clip(self.run, "sc_003", 0, "src_03", 2.0)
+        result = mcp_tools.replace_clip(self.run, "sc_003", 0, "src_03", 2.0, force=True)
         self.assertEqual(result["sources_added"], ["src_03"])
         entry = _plan(self.run)["sources"][2]
         expected = safezone.frame_logos(safezone.Band(**band), [], "letterbox_235").to_dict()

@@ -13,8 +13,8 @@ import traceback
 from typing import Any, Callable, Iterable
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import (archives, clean, continuity, faces, infographic, keywords, look, mapgen, matcher, motion, planopts, routemap,
-               safezone, shots, stills, subject)
+from . import (archives, clean, continuity, faces, infographic, ingest, keywords, look, mapgen, matcher, motion, planopts,
+               routemap, safezone, shots, stills, subject)
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
@@ -30,6 +30,10 @@ LOOK_SCAN = "look_scan.json"
 # (video, duration, cache file, cancelled) -> the source's face scan (``faces.scan``); None leaves only hand marks.
 Facer = Callable[[Path, float, Path, Callable[[], bool]], dict[str, Any]]
 FACE_SCAN = "face_scan.json"
+# (video, duration, cache file, cancelled) -> the source's frame scan (``ingest.scan``, ADR-0076); None uses only one
+# an earlier plan or scan_sources left cached.
+Framer = Callable[[Path, float, Path, Callable[[], bool]], dict[str, Any]]
+FRAME_SCAN = ingest.FRAME_SCAN
 SUBJECTS = "subjects.json"
 
 
@@ -493,6 +497,120 @@ def face_source(run_dir: Path, source_id: str, video: Path, duration: float, fac
         return None
 
 
+def frame_source(run_dir: Path, source_id: str, video: Path, duration: float, framer: Framer | None,
+                 cancelled: Callable[[], bool]) -> dict[str, Any] | None:
+    """The source's frame scan (``ingest``, cached next to its context): made by ``framer``, else the cached one when
+    it still matches the video; None without either or when the scan fails (the plan then has no banned stretches or
+    marks for it, as before ADR-0076)."""
+    cache = context_path(run_dir, source_id).with_name(FRAME_SCAN)
+    if framer is None:
+        try:
+            return ingest.load(cache, ingest.identity_of(video))
+        except OSError:
+            return None
+    try:
+        return framer(video, duration, cache, cancelled)
+    except Cancelled:
+        raise
+    except Exception:  # a failed frame scan never stops the plan: only the OCR and face scans keep footage out
+        traceback.print_exc()
+        return None
+
+
+def source_ingest(run_dir: Path, source_id: str, video: Path, duration: float, cuts: Iterable[float],
+                  framer: Framer | None, cancelled: Callable[[], bool] = lambda: False
+                  ) -> tuple[list[list[Any]], list[list[float]]]:
+    """(banned spans [start, end, kind], mark boxes) of one video source from its frame scan (ADR-0076)."""
+    scan = frame_source(run_dir, source_id, video, duration, framer, cancelled)
+    return ingest.banned(scan, list(cuts)), ingest.marks_of(scan)
+
+
+def nc_ids(spec: Spec) -> set[str]:
+    """The project sources whose licence forbids commercial use (``archives.noncommercial``): never in a plan's pool."""
+    return {source.id for source in spec.sources
+            if isinstance(source.credit, dict) and archives.noncommercial(source.credit.get("licence"))}
+
+
+def pool(sources: list[matcher.Source], excluded: set[str]) -> list[matcher.Source]:
+    """The sources a plan or a repair may cut from: all but ``excluded`` (non-commercial, ADR-0076), unless that leaves
+    none."""
+    return [source for source in sources if source.id not in excluded] or sources
+
+
+def scan_sources(run_dir: Path, source_ids: Any = None, *, ffmpeg: Path, framer: Framer | None, facer: Facer | None,
+                 scanner: ScannerFactory | None = None, ocr_identity: dict[str, Any] | None = None,
+                 cancelled: Callable[[], bool] = lambda: False, ffmpeg_runner: Callable = run_ffmpeg) -> dict[str, Any]:
+    """The ingest scan (ADR-0076) of the project's video sources (all, or ``source_ids``), made where missing: what
+    each source gives the plan under the hard rules. In the clean framing, a source whose text scan is cached also gets
+    its clean seconds under these rules (its clean windows, redone with the marks and banned stretches)."""
+    spec = load_spec(spec_path(run_dir))
+    known = {source.id for source in spec.sources}
+    if source_ids is not None:
+        if not isinstance(source_ids, list) or not all(isinstance(item, str) for item in source_ids):
+            raise DocuError("source_ids: danh sách mã nguồn (src_01…)")
+        unknown = [item for item in source_ids if item not in known]
+        if unknown:
+            raise DocuError(f"Không có nguồn {unknown[0]}")
+    wanted = set(source_ids) if source_ids else known
+    contexts = load_contexts(run_dir, spec)
+    excluded = nc_ids(spec)
+    licences = {source.id: licence_name((source.credit or {}).get("licence")) for source in spec.sources
+                if isinstance(source.credit, dict)}
+    hand = load_subjects(run_dir)
+    clean_mode = spec.cinematic_framing_preset == "clean"
+    blocks = load_blocks(run_dir) if clean_mode else {}
+    rows: list[dict[str, Any]] = []
+    for source in spec.sources:
+        if source.id not in wanted:
+            continue
+        nc = {"nc": True, "licence": licences.get(source.id)} if source.id in excluded else {}
+        if source.kind != "video" or not source.video.is_file():
+            rows.append({"source_id": source.id, "kind": source.kind, **nc,
+                         **({"missing": True} if source.kind == "video" else {})})
+            continue
+        duration = float(contexts[source.id]["duration"])
+        cuts = shots.detect(source.video, duration, context_path(run_dir, source.id).with_name("shots.json"), ffmpeg=ffmpeg,
+                            run=ffmpeg_runner, cancelled=cancelled)
+        banned, marks = source_ingest(run_dir, source.id, source.video, duration, cuts, framer, cancelled)
+        face = face_source(run_dir, source.id, source.video, duration, facer, cancelled) if facer is not None else \
+            faces.load(context_path(run_dir, source.id).with_name(FACE_SCAN))
+        entry = hand.get(source.id, {})
+        presenter = ([(float(a), float(b)) for a, b in entry["people"]] if isinstance(entry.get("people"), list)
+                     else faces.person_spans(face))
+        kinds: dict[str, float] = {}
+        for start, end, kind in banned:
+            kinds[kind] = round(kinds.get(kind, 0.0) + end - start, 1)
+        row: dict[str, Any] = {
+            "source_id": source.id, "seconds": round(duration, 1), "shots": len(cuts) + 1,
+            "banned_seconds": round(sum(b - a for a, b in ingest.union(banned)), 1), "banned": kinds,
+            "marks": marks, "face_seconds": round(sum(b - a for a, b in ingest.faces_in_view(face)), 1),
+            "presenter_seconds": round(sum(b - a for a, b in presenter), 1), **nc}
+        if face is None:
+            row["faces_unknown"] = True
+        if clean_mode and scanner is not None and ocr_identity is not None and load_clean_scan(run_dir, source.id) is not None:
+            found, _size = clean_source(run_dir, source.id, source.video, duration, list(cuts), ffmpeg=ffmpeg, scanner=scanner,
+                                        identity=ocr_identity, blocked=blocks.get(source.id, []), cancelled=cancelled,
+                                        marks=marks, banned=banned)
+            seen = ingest.faces_in_view(face, found)
+            total = sum(b - a for a, b, *_ in found)
+            covered = sum(max(0.0, min(b, y) - max(a, x)) for a, b, *_ in found for x, y in seen)
+            row["clean_seconds"] = round(total, 1)
+            row["clean_without_faces"] = round(max(0.0, total - covered), 1)
+        rows.append(row)
+    usable = [row for row in rows if not row.get("nc") and "clean_seconds" in row]
+    return {"sources": rows,
+            "summary": {"sources": len(rows), "nc": sorted(row["source_id"] for row in rows if row.get("nc")),
+                        "banned_seconds": round(sum(row.get("banned_seconds", 0.0) for row in rows), 1),
+                        "with_marks": sum(1 for row in rows if row.get("marks")),
+                        **({"clean_seconds": round(sum(row["clean_seconds"] for row in usable), 1),
+                            "clean_without_faces": round(sum(row["clean_without_faces"] for row in usable), 1)}
+                           if usable else {})}}
+
+
+NC_LEFT_OUT = ("Đã loại {sources} khỏi kế hoạch vì giấy phép không cho dùng thương mại (NC); thay bằng nguồn khác nếu "
+               "cần cảnh của chúng")
+
+
 def soft_spans(scan: dict[str, Any] | None, windows: list[tuple[float, float, list[float] | None]],
                size: list[int] | None) -> tuple[list[tuple[float, float]], list[dict[str, Any]]]:
     """The windows that look soft in the film (``look.window_quality``) and the quality of each soft one."""
@@ -591,21 +709,26 @@ def clean_crop(run_dir: Path, plan: dict[str, Any], source_id: str, start: float
     duration = next((float(item["duration"]) for item in plan.get("sources", []) if item.get("id") == source_id), None)
     duration = duration or (float(scan["samples"][-1][0]) + 0.5 if scan["samples"] else float(end))
     width, height = scan.get("source") or scan.get("frame") or (1920, 1080)
+    marks = ingest.marks_of(ingest.load(context_path(run_dir, source_id).with_name(FRAME_SCAN)))
     return clean.crop_for_span(scan, _source_cuts(run_dir, source_id), duration, float(start), float(end),
-                               clean.zmax_for(width, height))
+                               clean.zmax_for(width, height), marks=marks)
 
 
 def clean_source(run_dir: Path, source_id: str, video: Path, duration: float, cuts: list[float], *, ffmpeg: Path,
                  scanner: ScannerFactory, identity: dict[str, Any], blocked: list[list[float]],
-                 cancelled: Callable[[], bool] = lambda: False) -> tuple[list[list[float]], list[int] | None]:
-    """A source's clean windows ([start, end, zoom, x, y, size]) and its size, scanning it once (cached)."""
+                 cancelled: Callable[[], bool] = lambda: False, marks: list[list[float]] | None = None,
+                 banned: list[list[Any]] | None = None) -> tuple[list[list[float]], list[int] | None]:
+    """A source's clean windows ([start, end, zoom, x, y, size]) and its size, scanning it once (cached). The ingest
+    scan's ``marks`` stay out of every crop and its ``banned`` stretches out of every window (ADR-0076)."""
+    blocked = [[float(item[0]), float(item[1])] for item in blocked] + [list(span) for span in ingest.union(banned or [])]
+    marks = [list(box) for box in marks or []]
     folder = context_path(run_dir, source_id).parent
     scan_identity = clean.identity_of(video, identity)
     scan = clean.scan(video, ffmpeg=ffmpeg, scanner=scanner, cache=folder / CLEAN_SCAN, identity=scan_identity,
                       cancelled=cancelled, duration=duration)
     width, height = scan.get("source") or scan.get("frame") or (None, None)
     zmax = clean.zmax_for(width, height)
-    key = clean.windows_key(scan_identity, cuts, duration, zmax, blocked)
+    key = clean.windows_key(scan_identity, cuts, duration, zmax, blocked, marks)
     path = folder / CLEAN_WINDOWS
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
@@ -613,7 +736,7 @@ def clean_source(run_dir: Path, source_id: str, video: Path, duration: float, cu
             return saved["windows"], [width, height] if width else None
     except (OSError, ValueError, KeyError):
         pass
-    found = clean.runs(scan, cuts, duration, zmax, blocked=blocked)
+    found = clean.runs(scan, cuts, duration, zmax, blocked=blocked, marks=marks)
     write_json(path, {"schema_version": 1, "key": key, "zmax": zmax, "source": [width, height], "tiers": clean.tiers(found),
                       "windows": found})
     return found, [width, height] if width else None
@@ -648,14 +771,32 @@ def _clean_framing(found: list[list[float]], size: list[int] | None) -> dict[str
 
 
 def _entry(source: matcher.Source, framing: dict[str, Any], kind: str, still: tuple[int, int] | None,
-           looked: dict[str, Any] | None) -> dict[str, Any]:
-    """One item of the plan's ``sources``: what the render, the editor and every tool look a source up in."""
+           looked: dict[str, Any] | None, found: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One item of the plan's ``sources``: what the render, the editor and every tool look a source up in. ``found``:
+    what its ingest scan found (ADR-0076; ``banned`` spans with their kind, ``marks``, ``faces``, ``nc``)."""
     return {"id": source.id, "duration": source.duration, "shots": len(source.cuts) + 1, "framing": framing,
             "heavy_watermark": source.heavy, "usable": source.usable,
             **({"kind": kind} if kind != "video" else {}),
             **({"still": {"size": list(still)}} if still is not None else {}),
             **({"look": looked} if looked is not None else {}),
-            **({"people": [list(span) for span in source.people]} if source.people else {})}
+            **({"people": [list(span) for span in source.people]} if source.people else {}),
+            **({"ingest": found} if found else {})}
+
+
+def ingest_entry(banned: list[list[Any]], marks: list[list[float]], face_spans: Iterable[tuple[float, float]],
+                 nc: bool) -> dict[str, Any] | None:
+    """A source's plan ``ingest``: what a slice of it may not show (ADR-0076). None when nothing was found."""
+    found: dict[str, Any] = {}
+    if banned:
+        found["banned"] = [list(span) for span in banned]
+    if marks:
+        found["marks"] = [list(box) for box in marks]
+    face_list = [[a, b] for a, b in face_spans]
+    if face_list:
+        found["faces"] = face_list
+    if nc:
+        found["nc"] = True
+    return found or None
 
 
 def _saved(path: Path) -> Any:
@@ -687,11 +828,15 @@ def source_entry(run_dir: Path, spec: Spec, source_id: str, preset: str) -> dict
     still = (int(found_still["size"][0]), int(found_still["size"][1])) if found_still is not None else None
     scan = look.load(folder.with_name(LOOK_SCAN))
     hand = load_subjects(run_dir).get(source_id, {})
+    faced = faces.load(folder.with_name(FACE_SCAN))
     if isinstance(hand.get("people"), list):
         people = tuple((float(a), float(b)) for a, b in hand["people"])
     else:
-        faced = faces.load(folder.with_name(FACE_SCAN))
         people = tuple(faces.person_spans(faced)) if faced is not None else ()
+    # What an earlier frame scan of it found (ADR-0076): none is made here.
+    banned, marks_found = (source_ingest(run_dir, source_id, source.video, duration, cuts, None)
+                           if source.kind == "video" else ([], []))
+    nc = source_id in nc_ids(spec)
     looks: dict[str, dict[str, Any]] = {}
     if preset == "clean":
         saved = _saved(folder.with_name(CLEAN_WINDOWS))
@@ -703,8 +848,11 @@ def source_entry(run_dir: Path, spec: Spec, source_id: str, preset: str) -> dict
         size = [int(side[0]), int(side[1])] if side[0] and side[1] else None
         _looked(source_id, scan, size, [(float(a), float(b), [float(x), float(y), float(w)]) for a, b, _zoom, x, y, w in found],
                 looks)
-        built = matcher.Source(source_id, duration, cuts, safezone.is_portrait(size), usable=bool(found), people=people)
-        return _entry(built, _clean_framing(found, size), source.kind, still, looks.get(source_id))
+        seen = tuple(ingest.faces_in_view(faced, found))
+        built = matcher.Source(source_id, duration, cuts, safezone.is_portrait(size), usable=bool(found), people=people,
+                               faces=seen, banned=tuple(ingest.union(banned)))
+        return _entry(built, _clean_framing(found, size), source.kind, still, looks.get(source_id),
+                      ingest_entry(banned, marks_found, seen, nc))
     band, size, logos, texts = None, None, [], []
     if source.kind != "still":
         captions = _saved(folder.with_name("captions.json"))
@@ -728,9 +876,10 @@ def source_entry(run_dir: Path, spec: Spec, source_id: str, preset: str) -> dict
                "portrait": portrait, "logos": logos, "text_spans": texts, **marks}
     across = [0.0, 0.0, 1.0 / max(1.0, float(framed.zoom))]
     _looked(source_id, scan, None, [(a, b, across) for a, b in matcher.Source(source_id, duration, cuts).windows], looks)
+    seen = tuple(ingest.faces_in_view(faced))
     built = matcher.Source(source_id, duration, cuts, portrait, tuple((a, b) for a, b in texts), (), marks["heavy_watermark"],
-                           marks["usable"], people=people)
-    return _entry(built, framing, source.kind, still, looks.get(source_id))
+                           marks["usable"], people=people, faces=seen, banned=tuple(ingest.union(banned)))
+    return _entry(built, framing, source.kind, still, looks.get(source_id), ingest_entry(banned, [], seen, nc))
 
 
 def ensure_sources(run_dir: Path, plan: dict[str, Any], source_ids: Iterable[Any], spec: Spec | None = None, *,
@@ -1087,14 +1236,16 @@ def _scenes(script: dict[str, Any], timeline: dict[str, Any], paces: dict[str, f
         tags = [tag for tag in scene.get("visual_search_tags") or [] if isinstance(tag, str)]
         terms = keywords.scene_terms(tags, str(scene.get("narration_text") or ""))
         classes: tuple[tuple[str, int, int], ...] = ()
-        people_ok = False
+        people_ok = heads_ok = False
         if subjects is not None:
             scene_id = timed["scene_id"]
             classes = tuple((source_id, subjects.subject(scene_id, source_id), subjects.similarity.get((scene_id, source_id), 0))
                             for source_id in source_ids)
             people_ok = subjects.people.get(scene_id, False)
+            heads_ok = subjects.heads.get(scene_id, False)
         result.append(matcher.Scene(timed["scene_id"], float(timed["start"]), float(timed["slot_end"]), cited, pace, terms,
-                                    _hold(timeline["scenes"], index), subjects=classes, people_ok=people_ok))
+                                    _hold(timeline["scenes"], index), subjects=classes, people_ok=people_ok,
+                                    heads_ok=heads_ok))
     if result:
         # The film starts with the first picture, not with the first word.
         result[0] = replace(result[0], start=0.0)
@@ -1181,13 +1332,17 @@ def source_lines(context: dict[str, Any]) -> tuple[tuple[float, float, frozenset
 
 
 def _people(run_dir: Path, source: Any, duration: float, hand: dict[str, dict[str, Any]], facer: Facer | None,
-            cancelled: Callable[[], bool], status: Any, done: int, found: dict[str, dict[str, Any]]
-            ) -> tuple[tuple[float, float], ...]:
-    """The stretches of a source showing a presenter or an interviewee: marked by hand, else found by the face scan."""
+            cancelled: Callable[[], bool], status: Any, done: int, found: dict[str, dict[str, Any]],
+            scans: dict[str, dict[str, Any]] | None = None) -> tuple[tuple[float, float], ...]:
+    """The stretches of a source showing a presenter or an interviewee: marked by hand, else found by the face scan.
+    The face scan itself goes to ``scans`` (for the faces in view, ADR-0076), the cached one too when hand marks win."""
     entry = hand.get(source.id, {})
     if isinstance(entry.get("people"), list):
         spans = tuple((float(a), float(b)) for a, b in entry["people"])
         found[source.id] = {"from": "hand", "spans": len(spans), "seconds": round(sum(b - a for a, b in spans), 1)}
+        cached = faces.load(context_path(run_dir, source.id).with_name(FACE_SCAN))
+        if scans is not None and cached is not None:
+            scans[source.id] = cached
         return spans
     if facer is None:
         return ()
@@ -1196,6 +1351,8 @@ def _people(run_dir: Path, source: Any, duration: float, hand: dict[str, dict[st
     if scan is None:
         found[source.id] = {"from": "faces", "failed": True}
         return ()
+    if scans is not None:
+        scans[source.id] = scan
     spans = tuple(faces.person_spans(scan))
     found[source.id] = {"from": "faces", "spans": len(spans), "seconds": round(sum(b - a for a, b in spans), 1)}
     return spans
@@ -1237,7 +1394,7 @@ REPAIR_SKIPPED = {"unknown": "Không có lát cắt này trong kế hoạch (ins
 
 def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[str, Any], sources: list[matcher.Source],
             windows_of: dict[str, list[list[float]]], redo: Any,
-            entries: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+            entries: dict[str, dict[str, Any]] | None = None, excluded: set[str] | None = None) -> dict[str, Any]:
     """Replace the plan's slices ``redo`` names ([{scene_id, index}], #1215) with fresh clean footage of the same
     length, keeping every other slice as it is (``matcher.repair``). Only planned footage of a video source is replaced:
     a generated picture, a hand-picked slice, a still or a screen recording is left alone (``skipped``, with why). A
@@ -1280,7 +1437,7 @@ def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
             continue
         if key not in wanted:
             wanted.append(key)
-    found = matcher.repair(scenes, sources, placed, wanted)
+    found = matcher.repair(scenes, pool(sources, excluded if excluded is not None else nc_ids(spec)), placed, wanted)
     replaced, kept = [], []
     for key in wanted:
         piece = by_key[key]
@@ -1295,6 +1452,8 @@ def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
         piece.update({"source_id": new.source_id, "start": new.start, "end": new.end, "tier": new.tier})
         if new.flags:
             piece["flags"] = list(new.flags)
+        if new.reused:
+            piece["reused"] = True
         crop = clean.window_crop(windows_of.get(new.source_id, []), new.start, new.end)
         if crop is not None:
             piece["crop"] = crop
@@ -1313,9 +1472,10 @@ def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
 
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | None, ocr_identity: dict[str, Any] | None,
         ffmpeg_runner: Callable = run_ffmpeg, looker: Looker | None = None, facer: Facer | None = None,
-        repair: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        repair: list[dict[str, Any]] | None = None, framer: Framer | None = None) -> dict[str, Any]:
     """Make the visual plan; with ``repair`` ([{scene_id, index}]) replace only those slices of the saved plan
-    (``_repair``) and report them in the status's ``repair``."""
+    (``_repair``) and report them in the status's ``repair``. ``framer`` makes each video source's frame scan
+    (``ingest``, ADR-0076): its banned stretches and marks are kept out of the plan."""
     work = work_dir(run_dir) / "visual"
     work.mkdir(parents=True, exist_ok=True)
     cancel = work / "cancel"
@@ -1343,6 +1503,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         hand = load_subjects(run_dir)
         looks: dict[str, dict[str, Any]] = {}
         people_found: dict[str, dict[str, Any]] = {}
+        face_scans: dict[str, dict[str, Any]] = {}
+        ingested: dict[str, dict[str, Any] | None] = {}
+        excluded = nc_ids(spec)
         for source in spec.sources:
             if cancel.exists():
                 raise Cancelled()
@@ -1361,10 +1524,17 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             cuts = shots.detect(source.video, duration, context_path(run_dir, source.id).with_name("shots.json"),
                                 ffmpeg=ffmpeg, run=ffmpeg_runner, cancelled=cancel.exists)
             done += 1
+            banned: list[list[Any]] = []
+            marks: list[list[float]] = []
+            if source.kind == "video":
+                if framer is not None:
+                    status.write(done=done, message=f"Đang quét khung hình {source.id} (chớp, chuyển cảnh, logo)…")
+                banned, marks = source_ingest(run_dir, source.id, source.video, duration, cuts, framer, cancel.exists)
             if clean_mode:
                 status.write(done=done, message=f"Đang dò chữ trên toàn khung của {source.id}…")
                 found, size = clean_source(run_dir, source.id, source.video, duration, list(cuts), ffmpeg=ffmpeg, scanner=scanner,
-                                           identity=ocr_identity, blocked=blocks.get(source.id, []), cancelled=cancel.exists)
+                                           identity=ocr_identity, blocked=blocks.get(source.id, []), cancelled=cancel.exists,
+                                           marks=marks, banned=banned)
                 done += 1
                 windows_of[source.id] = found
                 portrait = safezone.is_portrait(size)
@@ -1376,13 +1546,16 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                 soft, motion = _look(run_dir, source, duration, looker, cancel.exists, status, done, size,
                                      [(float(a), float(b), [float(x), float(y), float(w)]) for a, b, _zoom, x, y, w in found], looks)
                 done += 1 if looker else 0
+                people = _people(run_dir, source, duration, hand, facer, cancel.exists, status, done, people_found, face_scans)
+                seen = tuple(ingest.faces_in_view(face_scans.get(source.id), found))
+                ingested[source.id] = ingest_entry(banned, marks, seen, source.id in excluded)
                 sources.append(matcher.Source(source.id, duration, tuple(cuts), portrait, (), source_lines(contexts[source.id]),
                                               False, bool(found), clean=tuple((float(a), float(b)) for a, b, *_ in found),
-                                              soft=soft, motion=motion,
-                                              people=_people(run_dir, source, duration, hand, facer, cancel.exists, status, done,
-                                                             people_found)))
+                                              soft=soft, motion=motion, people=people, faces=seen,
+                                              banned=tuple(ingest.union(banned))))
                 continue
             band, size, logos, texts = None, None, [], []
+            # The ingest marks are a crop's business (the clean framing); the other framings cover OCR'd logos only.
             # A still is drawn from its original picture with its own motion (ADR-0071): no caption band or logo to frame.
             if scanner is not None and ocr_identity is not None and source.kind != "still":
                 status.write(done=done, message=f"Đang dò phụ đề gốc của {source.id}…")
@@ -1422,11 +1595,13 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             soft, motion = _look(run_dir, source, duration, looker, cancel.exists, status, done, None,
                                  [(a, b, across) for a, b in plain.windows], looks)
             done += 1 if looker else 0
+            people = _people(run_dir, source, duration, hand, facer, cancel.exists, status, done, people_found, face_scans)
+            seen = tuple(ingest.faces_in_view(face_scans.get(source.id)))
+            ingested[source.id] = ingest_entry(banned, [], seen, source.id in excluded)
             sources.append(matcher.Source(source.id, duration, tuple(cuts), portrait, tuple((a, b) for a, b in texts),
                                           source_lines(contexts[source.id]), marks["heavy_watermark"], marks["usable"],
-                                          soft=soft, motion=motion,
-                                          people=_people(run_dir, source, duration, hand, facer, cancel.exists, status, done,
-                                                         people_found)))
+                                          soft=soft, motion=motion, people=people, faces=seen,
+                                          banned=tuple(ingest.union(banned))))
         if any(item.get("failed") for item in people_found.values()):
             warnings.append(FACES_FAILED.format(sources=", ".join(sorted(key for key, item in people_found.items()
                                                                           if item.get("failed")))))
@@ -1440,8 +1615,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             status.write(done=done, message="Đang thay các lát cắt đã chọn bằng cảnh sạch chưa dùng…")
             # A source added after planning that a replacement shows gets its plan entry as this scan made it (#1229).
             entries = {source.id: _entry(source, framings[source.id], kinds[source.id], stills_of.get(source.id),
-                                         looks.get(source.id)) for source in sources}
-            report = _repair(run_dir, spec, script, timeline, sources, windows_of, repair, entries)
+                                         looks.get(source.id), ingested.get(source.id)) for source in sources}
+            report = _repair(run_dir, spec, script, timeline, sources, windows_of, repair, entries, excluded)
             status.write(state="COMPLETED", done=status.value["total"], repair=report,
                          message=f"Đã thay {len(report['replaced'])} lát cắt; giữ {len(report['kept'])} lát vì hết cảnh sạch "
                                  "chưa dùng")
@@ -1463,8 +1638,12 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             status.write(done=done, message="Đang tải ảnh vệ tinh cho bản đồ lộ trình…")
             for route in routes:
                 routemap.fetch_tiles(route, mapgen.tile_folder(work_dir(run_dir)), cancelled=cancel.exists)
+        cut_from = pool(sources, excluded)
+        left_out = sorted({source.id for source in sources} - {source.id for source in cut_from})
+        if left_out:
+            warnings.append(NC_LEFT_OUT.format(sources=", ".join(left_out)))
         try:
-            planned = matcher.plan(scenes, sources)
+            planned = matcher.plan(scenes, cut_from)
         except ValueError as error:
             if clean_mode:
                 seconds = sum(b - a for found in windows_of.values() for a, b, *_ in found)
@@ -1476,12 +1655,17 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             "duration": timeline["duration"], "cinematic_framing_preset": spec.cinematic_framing_preset,
             "rules": {"min_slice": matcher.MIN_SLICE, "max_slice": matcher.MAX_SLICE, "shot_margin": matcher.SHOT_MARGIN,
                       "one_shot_per_slice": True, "one_use_per_shot": True, "revisit_gap": matcher.REVISIT_GAP,
-                      "hold_max": matcher.HOLD_MAX},
-            "sources": [_entry(source, framings[source.id], kinds[source.id], stills_of.get(source.id), looks.get(source.id))
+                      "hold_max": matcher.HOLD_MAX, "max_showings": matcher.MAX_SHOWINGS,
+                      "far_repeat": matcher.FAR_REPEAT, "split_window": matcher.SPLIT_WINDOW,
+                      "face_shown": ingest.FACE_SHOWN},
+            "sources": [_entry(source, framings[source.id], kinds[source.id], stills_of.get(source.id), looks.get(source.id),
+                               ingested.get(source.id))
                         for source in sources],
             "subjects": {**subjects.to_dict(), "hand": sorted(key for key, item in hand.items() if "names" in item),
                          "people": people_found},
             "scenes": [{"scene_id": scene.scene_id, "start": scene.start, "end": scene.end, "warnings": notes,
+                        # What the scene asks for (ADR-0076): faces in the picture, a presenter (risks, replace).
+                        **({"people_ok": True} if scene.people_ok else {}), **({"heads_ok": True} if scene.heads_ok else {}),
                         "slices": [slice_json(piece) for piece in slices]}
                        for scene, slices, notes in planned],
             "graphics": graphics,

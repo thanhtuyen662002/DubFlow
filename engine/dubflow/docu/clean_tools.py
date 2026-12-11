@@ -24,7 +24,8 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
-from . import archives, clean, cta, filmqa, look, overlays, owntext, roughcut, sheets, shots, textcheck, visual
+from . import (archives, clean, cta, filmqa, ingest, look, overlays, owntext, roughcut, sheets, shots, textcheck,
+               visual)
 from .project import DocuError, captions_name, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
 RENDERS = "renders"
@@ -67,14 +68,17 @@ def frame_box(size: Sequence[int] | None, crop: Sequence[float]) -> list[float]:
 # ------------------------------------------------------------------------------------------------------- clean windows
 def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[], Any], identity: dict[str, Any],
                  sheet: bool = False, cancelled: Callable[[], bool] = lambda: False,
-                 looker: visual.Looker | None = None) -> dict[str, Any]:
+                 looker: visual.Looker | None = None, framer: visual.Framer | None = None) -> dict[str, Any]:
     source = _source(run, source_id)
     duration = _duration(run, source.id)
     cuts = shots.detect(source.video, duration, context_path(run, source.id).with_name("shots.json"), ffmpeg=ffmpeg,
                         run=run_ffmpeg, cancelled=cancelled)
     blocked = visual.load_blocks(run).get(source.id, [])
+    # The same ingest scan the plan keeps to (ADR-0076): its marks out of every crop, its banned stretches out of windows.
+    banned, marks = (visual.source_ingest(run, source.id, source.video, duration, cuts, framer, cancelled)
+                     if source.kind == "video" else ([], []))
     windows, size = visual.clean_source(run, source.id, source.video, duration, list(cuts), ffmpeg=ffmpeg, scanner=scanner,
-                                        identity=identity, blocked=blocked, cancelled=cancelled)
+                                        identity=identity, blocked=blocked, cancelled=cancelled, marks=marks, banned=banned)
     # How each window will look in the 1080p film (ADR-0064): soft, upscaled or blocky ones rank last.
     scan = visual.look_source(run, source.id, source.video, duration, looker, cancelled)
     judged = size or (scan or {}).get("analysed")
@@ -90,6 +94,11 @@ def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[
     result: dict[str, Any] = {"source_id": source.id, "duration": round(duration, 2), "size": size,
                               "zmax": clean.zmax_for(*(size or (None, None))), "seconds": clean.tiers(windows),
                               "soft_seconds": soft_seconds, "windows": rows, "blocked": blocked}
+    if banned:
+        result["banned"] = {"seconds": round(sum(b - a for a, b in ingest.union(banned)), 1),
+                            "spans": [list(span) for span in banned[:60]]}
+    if marks:
+        result["marks"] = marks
     tags = clean.recurring([(float(t), list(boxes)) for t, boxes in (visual.load_clean_scan(run, source.id) or {}).get("samples") or []])
     if tags:
         # Text that comes and goes at one spot (an uploader's tag, a channel logo, a date stamp, #1215): every window

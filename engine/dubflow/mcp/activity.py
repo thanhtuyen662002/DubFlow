@@ -117,6 +117,9 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "set_source_credit": lambda: f"Ghi tác giả {arg('creator', 60)} cho {arg('source_id', 10)}",
         "set_source_subject": lambda: f"Đặt chủ thể cho {arg('source_id', 10)}",
         "find_clean_windows": lambda: f"Tìm đoạn sạch chữ của {arg('source_id', 10)}",
+        # ADR-0076: the ingest scan.
+        "scan_sources": lambda: (f"Quét {len(args.get('source_ids') or [])} nguồn (chớp, chuyển cảnh, logo, mặt người)"
+                                 if args.get("source_ids") else "Quét mọi nguồn (chớp, chuyển cảnh, logo, mặt người)"),
         "check_clean_window": lambda: f"Đọc chữ trong khung {arg('source_id', 10)} {arg('start', 10)}-{arg('end', 10)} s",
         "verify_clean_plan": lambda: "Đọc chữ mọi lát cắt" + (" và sửa kế hoạch" if args.get("fix", True) else ""),
         "check_film": lambda: (f"Kiểm tra phần {arg('render', 60) or 'bản nháp'} khác bản đã kiểm tra"
