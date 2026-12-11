@@ -68,7 +68,7 @@ export const CHART_STYLE_NAMES: Record<ChartStyle, string> = { line: "Đường"
 export const ROUTE_MODES = ["road", "rail", "ship", "flight", "walk"] as const;
 export type RouteMode = typeof ROUTE_MODES[number];
 export const ROUTE_MODE_NAMES: Record<RouteMode, string> = { road: "Đường bộ", rail: "Đường sắt", ship: "Đường biển", flight: "Đường bay", walk: "Đi bộ" };
-export const CHART_LIMITS = { points: { line: 12, bar: 8 }, minPoints: 2, columns: [2, 4], rows: [2, 6], stops: [2, 8], label: 24, unit: 24, cell: 32, stop: 40 } as const;
+export const CHART_LIMITS = { points: { line: 12, bar: 8 }, minPoints: 2, columns: [2, 4], rows: [2, 6], stops: [2, 8], label: 40, unit: 24, cell: 40, stop: 40 } as const;
 export type ChartPoint = { label: string; value: number };
 export type ChartData = { style: "line" | "bar"; unit?: string; points: ChartPoint[] } | { style: "table"; columns: string[]; rows: string[][] };
 export type RouteStop = { name: string; lat: number; lng: number };
@@ -274,8 +274,21 @@ export function cleanString(value: unknown, limit: number): string {
   return [...value.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").replace(/\s+/gu, " ").trim()].slice(0, limit).join("");
 }
 
+/** A graphic's words, a chart's label, cell or unit, a stop's name: no longer than `limit` characters, shortened at a
+ * word with "…" when longer, never cut mid-word (#1269; textfit.cut_words in the engine). */
+export function cutWords(value: unknown, limit: number): string {
+  const text = cleanString(value, Number.MAX_SAFE_INTEGER);
+  if ([...text].length <= limit) return text;
+  let head = [...text].slice(0, Math.max(1, limit - 1)).join("");
+  if (head.trim().includes(" ")) {
+    head = head.trimEnd();
+    head = head.slice(0, head.lastIndexOf(" "));
+  }
+  return head.replace(/[ ,;:–-]+$/u, "") + "…";
+}
+
 const finite = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null;
-const cellText = (value: unknown): string => cleanString(typeof value === "number" && Number.isFinite(value) ? String(value) : value, CHART_LIMITS.cell);
+const cellText = (value: unknown): string => cutWords(typeof value === "number" && Number.isFinite(value) ? String(value) : value, CHART_LIMITS.cell);
 
 /** A chart's data as the engine reads it: its style, labelled numeric points (line, bar) or a table of text cells;
  * extra points, columns and rows cut. What is left too short is for the engine's check to flag. */
@@ -283,16 +296,16 @@ export function normalizeChart(value: unknown): ChartData {
   const chart = obj(value);
   const style = (CHART_STYLES as readonly string[]).includes(string(chart?.style)) ? chart!.style as ChartStyle : "line";
   if (style === "table") {
-    const columns = (Array.isArray(chart?.columns) ? chart!.columns : []).slice(0, CHART_LIMITS.columns[1]).map(column => cleanString(column, CHART_LIMITS.label));
+    const columns = (Array.isArray(chart?.columns) ? chart!.columns : []).slice(0, CHART_LIMITS.columns[1]).map(column => cutWords(column, CHART_LIMITS.label));
     const rows = (Array.isArray(chart?.rows) ? chart!.rows : []).filter(Array.isArray).slice(0, CHART_LIMITS.rows[1])
       .map(row => (row as unknown[]).slice(0, columns.length).map(cellText));
     return { style, columns, rows };
   }
   const points = (Array.isArray(chart?.points) ? chart!.points : []).flatMap(raw => {
-    const point = obj(raw), label = cleanString(point?.label, CHART_LIMITS.label), number = finite(point?.value);
+    const point = obj(raw), label = cutWords(point?.label, CHART_LIMITS.label), number = finite(point?.value);
     return label && number !== null ? [{ label, value: number }] : [];
   }).slice(0, CHART_LIMITS.points[style]);
-  const unit = cleanString(chart?.unit, CHART_LIMITS.unit);
+  const unit = cutWords(chart?.unit, CHART_LIMITS.unit);
   return { style, ...(unit ? { unit } : {}), points };
 }
 
@@ -302,7 +315,7 @@ export function normalizeRoute(value: unknown): RouteData {
   const route = obj(value);
   const mode = (ROUTE_MODES as readonly string[]).includes(string(route?.mode)) ? route!.mode as RouteMode : "road";
   const stops = (Array.isArray(route?.stops) ? route!.stops : []).flatMap(raw => {
-    const stop = obj(raw), name = cleanString(stop?.name, CHART_LIMITS.stop);
+    const stop = obj(raw), name = cutWords(stop?.name, CHART_LIMITS.stop);
     const lat = finite(stop?.lat), lng = finite(stop?.lng ?? stop?.lon);
     return name && lat !== null && lng !== null && Math.abs(lat) <= 85 && Math.abs(lng) <= 180 ? [{ name, lat, lng }] : [];
   }).slice(0, CHART_LIMITS.stops[1]);
@@ -313,7 +326,7 @@ export function normalizeGraphic(value: unknown): OnScreenGraphic {
   const graphic = obj(value);
   if (!graphic || !(GRAPHIC_TYPES as readonly string[]).includes(string(graphic.type))) return null;
   const type = graphic.type as GraphicType;
-  return { type, title: cleanString(graphic.title, 60), value: cleanString(graphic.value, 60), subtext: cleanString(graphic.subtext, 120),
+  return { type, title: cutWords(graphic.title, 60), value: cutWords(graphic.value, 60), subtext: cutWords(graphic.subtext, 120),
     ...(type === "CHART" ? { chart: normalizeChart(graphic.chart) } : {}), ...(type === "ROUTE" ? { route: normalizeRoute(graphic.route) } : {}) };
 }
 
@@ -341,7 +354,7 @@ export function parseChartText(style: ChartStyle, text: string, unit = ""): { ch
     if (head && (columns.length < CHART_LIMITS.columns[0] || columns.length > CHART_LIMITS.columns[1] || columns.some(column => !column))) {
       bad.push({ ...head, reason: `dòng đầu là ${CHART_LIMITS.columns[0]}–${CHART_LIMITS.columns[1]} tên cột, cách nhau bằng dấu ;` });
     } else if (head && columns.some(column => tooLong(column, CHART_LIMITS.label))) {
-      bad.push({ ...head, reason: `tên cột dài quá ${CHART_LIMITS.label} ký tự sẽ bị cắt` });
+      bad.push({ ...head, reason: `tên cột dài quá ${CHART_LIMITS.label} ký tự sẽ được rút gọn (…)` });
     }
     const usable = columns.length >= CHART_LIMITS.columns[0] && columns.length <= CHART_LIMITS.columns[1] && columns.every(Boolean);
     const rows: string[][] = [];
@@ -351,7 +364,7 @@ export function parseChartText(style: ChartStyle, text: string, unit = ""): { ch
       if (cells.length !== columns.length || cells.some(cell => !cell)) bad.push({ ...item, reason: `cần đúng ${columns.length} ô, cách nhau bằng dấu ;` });
       else if (rows.length >= CHART_LIMITS.rows[1]) bad.push({ ...item, reason: `bảng có tối đa ${CHART_LIMITS.rows[1]} hàng` });
       else {
-        if (cells.some(cell => tooLong(cell, CHART_LIMITS.cell))) bad.push({ ...item, reason: `ô dài quá ${CHART_LIMITS.cell} ký tự sẽ bị cắt` });
+        if (cells.some(cell => tooLong(cell, CHART_LIMITS.cell))) bad.push({ ...item, reason: `ô dài quá ${CHART_LIMITS.cell} ký tự sẽ được rút gọn (…)` });
         rows.push(cells);
       }
     }
@@ -370,7 +383,7 @@ export function parseChartText(style: ChartStyle, text: string, unit = ""): { ch
     else if (style === "bar" && number < 0) bad.push({ ...item, reason: "biểu đồ cột không vẽ giá trị âm (hãy dùng biểu đồ đường)" });
     else if (points.length >= most) bad.push({ ...item, reason: `biểu đồ ${style === "line" ? "đường" : "cột"} có tối đa ${most} điểm` });
     else {
-      if (tooLong(label, CHART_LIMITS.label)) bad.push({ ...item, reason: `nhãn dài quá ${CHART_LIMITS.label} ký tự sẽ bị cắt` });
+      if (tooLong(label, CHART_LIMITS.label)) bad.push({ ...item, reason: `nhãn dài quá ${CHART_LIMITS.label} ký tự sẽ được rút gọn (…)` });
       points.push({ label, value: number });
     }
   }
@@ -397,7 +410,7 @@ export function parseRouteText(mode: RouteMode, text: string): { route: RouteDat
     else if (Math.abs(lng) > 180) bad.push({ ...item, reason: "kinh độ nằm trong khoảng −180 đến 180" });
     else if (stops.length >= CHART_LIMITS.stops[1]) bad.push({ ...item, reason: `lộ trình có tối đa ${CHART_LIMITS.stops[1]} điểm dừng` });
     else {
-      if (tooLong(name, CHART_LIMITS.stop)) bad.push({ ...item, reason: `tên dài quá ${CHART_LIMITS.stop} ký tự sẽ bị cắt` });
+      if (tooLong(name, CHART_LIMITS.stop)) bad.push({ ...item, reason: `tên dài quá ${CHART_LIMITS.stop} ký tự sẽ được rút gọn (…)` });
       stops.push({ name, lat, lng });
     }
   }

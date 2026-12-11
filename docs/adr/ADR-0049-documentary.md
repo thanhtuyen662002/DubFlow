@@ -419,3 +419,35 @@ The opening line often described something the picture showed only later. Film 0
   - The braam hits on that cut.
 - The plan records `cold_open` (source, start, length, how, size, motion), and `inspect_timeline_state` reports it.
 - Hand-picked slices are saved by scene and index. Turning the cold open on or off moves the first scene's indices by one, as any change to the scene's slicing does.
+
+## On-screen words fitted, never cut (Issue #1269, epic #1268)
+
+Film 11 (Artemis) showed what silent cuts do:
+- Card sublines were cut at 120 characters mid-word, and the hero's subline ran off the right edge.
+- Slide labels were cut at 24 characters ("Dec 2017" became "Dec 20"), and slide notes at 80.
+
+Changes:
+- `textfit` estimates a line's width from Segoe UI's advance widths (Consolas for the slides' small capitals). The estimate errs wide.
+- `fit` tries one line at full size, then up to N lines broken at words, then sizes down to a floor. A text that still overflows gets one more line at the floor and is marked as not fitting.
+- Rooms per element:
+
+  | Element | Room / lines | Smallest size |
+  |---|---|---|
+  | Card | 820 px, right margin to near the middle | — |
+  | Hero | 1500 px from x = 170 | — |
+  | Lower third | 1400 px | — |
+  | Titles | 2 lines | 80 % |
+  | Values | 1 line | 60 % |
+  | Sublines | 2 lines | 80 % |
+
+  A second hero line moves the block up, and the accent bars grow with the block.
+- Slides: labels get the gap to the next label, from `charts.label_room` (shared with the check). Table headers, cells, notes, the value and the header title are fitted the same way. `infographic.classify` no longer cuts title, value or subtext.
+- Hard limits:
+  - Graphic title and value 60, subtext 120.
+  - Chart labels and cells 40, units 24, stop names 40.
+  - Text over a limit is shortened at a word with "…" (`textfit.cut_words`; the page's `cutWords` does the same), and a note says so.
+- The script check also notes:
+  - a number card whose title, value or subline will not fit as the render sets them;
+  - chart labels too long for their place on the slide.
+
+  These notes flag the scene for review; they never block the render.

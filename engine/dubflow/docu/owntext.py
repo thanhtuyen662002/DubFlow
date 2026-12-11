@@ -89,6 +89,8 @@ def event_item(event: overlays.Event, found: dict[str, tuple[int, float, int, in
     if style is None or event.style == "Accent" or not event.text.strip():
         return None
     size, border, align, left, right, vertical = style
+    # Set smaller than its style when its words needed it (#1269).
+    size = event.size or size
     if event.pos is not None:
         x, y = event.pos
         room = WIDTH

@@ -27,7 +27,7 @@ chapters, the edit draft, check_film) is shifted here with ``shift`` / ``film_ti
 from __future__ import annotations
 
 from array import array
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import math
@@ -1355,9 +1355,8 @@ def film_events(events: Sequence[Any], inserts: Sequence[Insert | dict[str, Any]
     """Overlay events (``overlays.Event``) at their film times."""
     if not inserts:
         return list(events)
-    from .overlays import Event
     moved = shifts_of(inserts)
-    return [Event(shift(event.start, moved), shift(event.end, moved), event.style, event.text, event.pos, event.slide)
+    return [replace(event, start=shift(event.start, moved), end=shift(event.end, moved))
             for event in events]
 
 

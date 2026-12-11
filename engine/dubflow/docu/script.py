@@ -15,7 +15,7 @@ import re
 from typing import Any, Sequence
 import unicodedata
 
-from . import charts, units
+from . import charts, textfit, units
 from .project import DocuError, Spec, context_path
 
 CHAPTERS = ("HOOK", "PROBLEM", "ENGINEERING_SOLUTION", "CRITICAL_EVALUATION")
@@ -133,14 +133,43 @@ def _refs(value: Any, durations: dict[str, float]) -> tuple[list[dict[str, Any]]
     return refs[:MAX_REFS], dropped
 
 
+# A graphic's words (#1269): longer ones are shortened at a word with "…" and noted, never cut mid-word.
+GRAPHIC_CHARS = {"title": 60, "value": 60, "subtext": 120}
+GRAPHIC_FIELDS = {"title": "tiêu đề", "value": "giá trị", "subtext": "dòng phụ"}
+
+
+def _card_fit(graphic: dict[str, Any]) -> list[str]:
+    """Notes on a number card's words that will not fit its room as the render sets them (``overlays.fitted``): the
+    title in 2 lines, the value in 1, the subtext in 2, each as small as the render may set it."""
+    from . import overlays  # the render's own sizes and rooms
+    notes = []
+    for field, style, words in (("title", "CardTitle", graphic["title"].upper()), ("value", "CardValue", graphic["value"]),
+                                ("subtext", "CardSub", graphic["subtext"])):
+        size, bold, lines, smallest, _ = overlays.FITS[style]
+        if words and textfit.lines_needed(words, size, overlays.CARD_ROOM, smallest=smallest, bold=bold) > lines:
+            notes.append(f"{GRAPHIC_FIELDS[field].capitalize()} của thẻ số quá dài cho thẻ ({lines} dòng): DubFlow vẫn vẽ "
+                         "đủ chữ nhưng thêm dòng và nhỏ lại; hãy viết ngắn hơn")
+    return notes
+
+
 def _graphic(value: Any, notes: list[str] | None = None) -> dict[str, Any] | None:
     """The scene's graphic, or None. A CHART or ROUTE keeps its data, repaired (``charts``); data that cannot be drawn
-    is dropped with a note in ``notes``, and its title and value stay as a number card."""
+    is dropped with a note in ``notes``, and its title and value stay as a number card. Words too long are shortened
+    at a word and noted, and a number card whose words will not fit it is noted (#1269)."""
     if type(value) is not dict:
         return None
-    graphic: dict[str, Any] = {"type": value.get("type") if value.get("type") in GRAPHIC_TYPES else "METRIC_CALLOUT",
-                               "title": _text(value.get("title"), 60), "value": _text(value.get("value"), 60),
-                               "subtext": _text(value.get("subtext"), 120)}
+    graphic: dict[str, Any] = {"type": value.get("type") if value.get("type") in GRAPHIC_TYPES else "METRIC_CALLOUT"}
+    found: list[str] = []
+    for field, limit in GRAPHIC_CHARS.items():
+        whole = _text(value.get(field), 10 ** 6)
+        graphic[field], cut = textfit.cut_words(whole, limit)
+        if cut:
+            found.append(f"{GRAPHIC_FIELDS[field].capitalize()} của đồ họa dài quá {limit} ký tự; đã rút gọn ở ranh giới "
+                         "từ (…): hãy viết ngắn hơn")
+    if graphic["type"] in ("METRIC_CALLOUT", "CHART", "ROUTE"):
+        found += _card_fit(graphic)
+    if notes is not None:
+        notes.extend(found)
     card = bool(graphic["title"] or graphic["value"])
     if graphic["type"] in ("CHART", "ROUTE"):
         key = graphic["type"].lower()
