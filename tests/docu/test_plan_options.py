@@ -205,12 +205,12 @@ class WiringTests(unittest.TestCase):
             self.assertEqual(step["on_screen_graphic"], {"type": "STEP", "title": "Open Settings", "value": "1", "subtext": ""})
             self.assertFalse(any("Số liệu" in note for note in step["review_notes"]), "a step's number is not a figure")
             self.assertFalse(step["replanned"])
+            self.assertEqual(step["replan_needed"], [], "a STEP banner is drawn from the script (#1270)")
             self.assertEqual(replanned, [])
             after = json.loads(script_path(run).read_text(encoding="utf-8"))
             self.assertEqual(after["script_sha256"], before["script_sha256"], "the narration stays valid")
             self.assertEqual(after["chapters"][0]["scenes"][0]["on_screen_graphic"]["type"], "STEP")
-            state = mcp_tools.inspect(run)
-            self.assertEqual(state["replan_needed"], ["đồ họa cảnh sc_001 đã đổi"])
+            self.assertNotIn("replan_needed", mcp_tools.inspect(run))
             # A figure the sources do not have flags the scene; data that cannot be drawn becomes a number card.
             card = mcp_tools.set_scene_graphic(run, "sc_001", {"type": "METRIC_CALLOUT", "title": "Concrete", "value": "999 tons"},
                                                replan=False, replanner=replanned.append)
@@ -219,6 +219,12 @@ class WiringTests(unittest.TestCase):
             broken = mcp_tools.set_scene_graphic(run, "sc_001", {"type": "CHART", "title": "Riders", "value": "", "chart": {"kind": "pie"}},
                                                  replan=False, replanner=replanned.append)
             self.assertEqual(broken["on_screen_graphic"]["type"], "METRIC_CALLOUT")
+            self.assertNotIn("replan_needed", mcp_tools.inspect(run), "number cards make no slide here")
+            # A chart that draws is a data slide the plan must place.
+            chart = mcp_tools.set_scene_graphic(run, "sc_001", CHART, replan=False, replanner=replanned.append)
+            self.assertEqual(chart["replan_needed"], ["đồ họa cảnh sc_001 đã đổi"])
+            retitled = mcp_tools.set_scene_graphic(run, "sc_001", CHART | {"title": "Riders"}, replan=False, replanner=replanned.append)
+            self.assertEqual(retitled["replan_needed"], ["đồ họa cảnh sc_001 đã đổi"], "the earlier reason stays")
             self.assertEqual(mcp_tools.inspect(run)["replan_needed"], ["đồ họa cảnh sc_001 đã đổi"], "one reason per scene")
             gone = mcp_tools.set_scene_graphic(run, "sc_001", None, replan=True, replanner=lambda path: replanned.append(path) or
                                                {"state": "COMPLETED"})
@@ -228,6 +234,43 @@ class WiringTests(unittest.TestCase):
             for scene_id, graphic in (("sc_009", None), ("sc_001", "STEP"), ("sc_001", ["STEP"])):
                 with self.subTest(scene_id=scene_id, graphic=graphic), self.assertRaises(DocuError):
                     mcp_tools.set_scene_graphic(run, scene_id, graphic, replan=False, replanner=replanned.append)
+
+    def test_a_graphic_only_edit_keeps_the_plan_and_its_hand_cuts(self):
+        """#1270: new words on a planned data slide or route go into the plan; its slices stay as they are."""
+        with TemporaryDirectory() as temp:
+            run = _run(Path(temp))
+            saved = json.loads(script_path(run).read_text(encoding="utf-8"))
+            saved["chapters"][0]["scenes"][0]["on_screen_graphic"] = CARD
+            write_json(script_path(run), saved)
+            plan = json.loads((run / "visual_plan.json").read_text(encoding="utf-8"))
+            backdrop = {"source_id": plan["sources"][0]["id"], "at": 3.0}
+            plan["graphics"] = {"info_01": {**infographic.classify(CARD), "scene_id": "sc_001", "backdrop": backdrop},
+                                "map_01": {"kind": "map", "scene_id": "sc_001"}}
+            plan["scenes"][0]["hand"] = "kept"
+            write_json(run / "visual_plan.json", plan)
+            done = mcp_tools.set_scene_graphic(run, "sc_001", CARD | {"subtext": "of the market in 2024"}, replan=False,
+                                               replanner=lambda path: self.fail("no replan"))
+            self.assertEqual(done["replan_needed"], [])
+            after = json.loads((run / "visual_plan.json").read_text(encoding="utf-8"))
+            self.assertEqual(after["graphics"]["info_01"]["subtext"], "of the market in 2024")
+            self.assertEqual(after["graphics"]["info_01"]["backdrop"], backdrop)
+            self.assertEqual(after["graphics"]["map_01"], {"kind": "map", "scene_id": "sc_001"})
+            self.assertEqual(after["scenes"], plan["scenes"], "the slices and hand cuts stay")
+            # A share that becomes a plain figure is another kind of slide: the plan must place it again.
+            changed = mcp_tools.set_scene_graphic(run, "sc_001", CARD | {"value": "$58 million"}, replan=False,
+                                                  replanner=lambda path: self.fail("no replan"))
+            self.assertEqual(changed["replan_needed"], ["đồ họa cảnh sc_001 đã đổi"])
+
+    def test_a_route_keeps_its_place_when_its_words_change(self):
+        plan = {"graphics": {"route_01": {**route(), "scene_id": "sc_002", "look": "chart"}}}
+        old = {"type": "ROUTE", "title": "", "value": "", "route": {"mode": "rail", "stops": BERLIN_MUNICH}}
+        new = old | {"title": "Berlin to Munich", "value": "4 h"}
+        self.assertTrue(mcp_tools.graphic_in_place(plan, "sc_002", old, new, "", "en"))
+        self.assertEqual(plan["graphics"]["route_01"]["title"], "Berlin to Munich")
+        self.assertEqual(plan["graphics"]["route_01"]["look"], "chart")
+        self.assertFalse(mcp_tools.graphic_in_place(plan, "sc_002", old, None, "", "en"), "a route that goes moves the plan")
+        third = {"type": "LOWER_THIRD", "title": "Munich", "value": "Bavaria"}
+        self.assertTrue(mcp_tools.graphic_in_place(plan, "sc_003", third, third | {"value": "Germany"}, "", "en"))
 
     def test_a_script_saved_by_hand_is_not_rewritten(self):
         with TemporaryDirectory() as temp:

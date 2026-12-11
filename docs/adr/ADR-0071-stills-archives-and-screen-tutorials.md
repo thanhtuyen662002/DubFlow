@@ -189,6 +189,15 @@ once for the whole project. MCP could choose a slice's footage and crop, but not
       the next render. The plan is marked `replan_needed` so its maps, routes and data slides follow; `replan: true`
       re-plans at once.
 
+      **Amendment (#1270).** A re-plan drops every hand cut, and film 11 had to clear the flag by hand after
+      text-only edits. Now the flag is set only when the edit can move something the plan places:
+      - a data slide's kind changes (or a scale card's weight);
+      - a route appears or goes.
+
+      Otherwise (`mcp_tools.graphic_in_place`) the scene's planned data slide or route takes the new words in
+      `visual_plan.json`, keeping its backdrop, language and look. The slices stay as they are, and the result's
+      `replan_needed` lists only reasons left by earlier changes.
+
 11. **The Phim tài liệu page** (#1203). The page offers what MCP offers, through the same engine code:
     - **Sources.**
       - "Thêm ảnh tĩnh" adds a picture with a one-line description, its only source line.

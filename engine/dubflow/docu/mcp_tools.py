@@ -20,7 +20,7 @@ import stat
 import subprocess
 from typing import Any, Callable
 
-from . import archives, capcut_draft, clean, matcher, planopts, risks, roughcut, sheets, visual
+from . import archives, capcut_draft, clean, infographic, matcher, planopts, risks, roughcut, routemap, sheets, visual
 from . import script as docu_script
 from .project import DocuError, load_spec, script_path, spec_path, work_dir, write_json
 from .script import CHAPTERS
@@ -252,10 +252,47 @@ def set_plan_options(run: Path, changes: dict[str, Any], *, replan: bool | None,
     return result
 
 
+def _slide_key(graphic: Any, narration: str, language: str) -> tuple[Any, ...] | None:
+    """What decides whether and where a scene's data slide goes (``infographic.select``, ``placement``): its kind and,
+    for a scale, whether it is a weak picture; None when the graphic makes no slide."""
+    slide = infographic.classify(graphic, narration, language)
+    if slide is None:
+        return None
+    weak = slide["kind"] == "scale" and (slide["count"] != int(slide["count"]) or slide["count"] < 6)
+    return slide["kind"], weak
+
+
+def _route(graphic: Any) -> dict[str, Any] | None:
+    """The route a scene's graphic draws (``routemap.select``, whatever its slot), or None."""
+    return routemap.select([{"on_screen_graphic": graphic, "slot": 1e9}]).get(0)
+
+
+def graphic_in_place(plan: dict[str, Any], scene_id: str, old: Any, new: Any, narration: str, language: str) -> bool:
+    """Whether ``plan`` can take a scene's new graphic without plan_visuals (#1270): nothing it places can move. A data
+    slide keeps its kind (and a scale its weight), a route stays drawable or not; number cards, lower-thirds and STEP
+    banners are drawn from the script at the render. The scene's planned slide or route takes the new words here."""
+    if _slide_key(old, narration, language) != _slide_key(new, narration, language):
+        return False
+    route = _route(new)
+    if (_route(old) is None) != (route is None):
+        return False
+    slide = infographic.classify(new, narration, language)
+    for ref, planned in list((plan.get("graphics") or {}).items()):
+        if not isinstance(planned, dict) or planned.get("scene_id") != scene_id:
+            continue
+        if ref.startswith("info_") and slide is not None:
+            plan["graphics"][ref] = {**slide, "scene_id": scene_id, "backdrop": planned.get("backdrop")}
+        elif ref.startswith("route_") and route is not None:
+            keep = {key: planned[key] for key in ("language", "look") if key in planned}
+            plan["graphics"][ref] = {**route, "scene_id": scene_id, **keep}
+    return True
+
+
 def set_scene_graphic(run: Path, scene_id: Any, graphic: Any, *, replan: bool | None,
                       replanner: Callable[[Path], dict[str, Any]]) -> dict[str, Any]:
-    """Change or remove one scene's on_screen_graphic (#1202), checked like a saved script; the narration stays valid,
-    and the plan is marked for plan_visuals (``replan`` true: at once)."""
+    """Change or remove one scene's on_screen_graphic (#1202), checked like a saved script; the narration stays valid.
+    When the change cannot move anything the plan places, its slide or route takes the new words at once and the hand
+    cuts stay (#1270); otherwise the plan is marked for plan_visuals (``replan`` true: at once)."""
     saved = _json(script_path(run))
     if not isinstance(saved, dict) or not isinstance(saved.get("chapters"), list):
         raise DocuError("Dự án chưa có kịch bản: save_script trước")
@@ -266,6 +303,8 @@ def set_scene_graphic(run: Path, scene_id: Any, graphic: Any, *, replan: bool | 
                    if isinstance(scene, dict) and scene.get("scene_id") == scene_id), None)
     if target is None:
         raise DocuError(f"Không có cảnh {scene_id} (inspect_timeline_state liệt kê các cảnh)")
+    before = next((scene.get("on_screen_graphic") for chapter in saved["chapters"] for scene in chapter.get("scenes", [])
+                   if isinstance(scene, dict) and scene.get("scene_id") == scene_id), None)
     target["on_screen_graphic"] = graphic
     spec = load_spec(spec_path(run))
     checked = docu_script.check(draft, spec, docu_script.load_contexts(run, spec))
@@ -284,13 +323,21 @@ def set_scene_graphic(run: Path, scene_id: Any, graphic: Any, *, replan: bool | 
                 raise DocuError(f"Lập lại kế hoạch hình ảnh không thành công: {status.get('message')}")
             plan = _json(run / "visual_plan.json") or {}
             result.update({"replanned": True, **_unplaced(plan), "note": "Kế hoạch đã lập lại; dựng lại bản nháp (render_rough_cut)"})
+        elif graphic_in_place(plan, str(scene_id), before, scene["on_screen_graphic"], scene["narration_text"], spec.language):
+            _publish(run / "visual_plan.json", plan)
+            # Reasons an earlier change left stay until plan_visuals runs.
+            earlier = [item for item in plan.get("replan_needed") or [] if isinstance(item, str)]
+            result.update({"replanned": False, "replan_needed": earlier,
+                           "note": "Đồ họa mới không đổi chỗ nào trong kế hoạch, không cần lập lại vì nó (cắt tay giữ nguyên); "
+                                   "thẻ số, slide hay lộ trình của cảnh đổi chữ ở lần dựng sau"})
         else:
             reasons = [item for item in plan.get("replan_needed") or [] if isinstance(item, str)]
             reason = f"đồ họa cảnh {scene_id} đã đổi"
             plan["replan_needed"] = reasons + ([reason] if reason not in reasons else [])
             _publish(run / "visual_plan.json", plan)
-            result.update({"replanned": False, "note": "Lập lại kế hoạch (plan_visuals) để bản đồ, lộ trình và slide số liệu theo "
-                                                       "đồ họa mới; thẻ số, lower-third và STEP đổi ngay ở lần dựng sau"})
+            result.update({"replanned": False, "replan_needed": plan["replan_needed"],
+                           "note": "Đồ họa mới đổi chỗ trong kế hoạch (loại slide số liệu hoặc lộ trình): lập lại kế hoạch "
+                                   "(plan_visuals) để bản đồ, lộ trình và slide theo; thẻ số, lower-third và STEP đổi ngay ở lần dựng sau"})
     return result
 
 
