@@ -29,9 +29,9 @@ narration.
    - `after_scene` takes any scene. The owner places a CTA right after a scene that has just explained an
      interesting technical detail, so the editor picks that scene per film (#1227).
    - `auto` is the fallback. It looks within 40–60 % of the runtime, nearest the middle, in this order:
-     1. right after a scene with a number card or a data slide (`technical_scenes`: a callout with a value or a title,
+     1. a chapter boundary (#1258: film 06's mid CTA at 07:17.7 broke into the middle of its ENGINEERING chapter);
+     2. right after a scene with a number card or a data slide (`technical_scenes`: a callout with a value or a title,
         not a lower third or a step banner; a chart or figure a slice draws, not a map);
-     2. a chapter boundary;
      3. any scene boundary.
      Outside the window, the same order applies anywhere after the hook.
    - At each step, a cut between two camera shots comes first: an insert where one shot goes on across the scene

@@ -8,8 +8,8 @@ chapters, the edit draft, check_film) is shifted here with ``shift`` / ``film_ti
 
 * Options (``.dubflow-work/cta.json``, MCP ``set_cta``): ``{enabled, mid: {after_scene: "sc_NNN" | "auto", text},
   end: {text, label}}``. ``after_scene`` takes any scene: the editor picks the one that has just explained an
-  interesting technical detail (#1227). ``auto`` is the fallback: within 40-60 % of the runtime, nearest the middle, right
-  after a scene with a number card or a data slide, else a chapter boundary, else any scene boundary; never inside the
+  interesting technical detail (#1227). ``auto`` is the fallback: within 40-60 % of the runtime, nearest the middle, a chapter
+  boundary (#1258), else right after a scene with a number card or a data slide, else any scene boundary; never inside the
   hook (the first ``HOOK_SECONDS`` and the hook chapter).
 * Voice: each line in the narration's own voice and settings (the timeline's producer, voice and speed), cached by
   what it says (``.dubflow-work/cta/voice``), so a render never pays twice. A cloud voice reads through the open app,
@@ -681,9 +681,10 @@ def technical_scenes(run_dir: Path | None, plan: dict[str, Any], script: dict[st
 
 def auto_boundary(plan: dict[str, Any], timeline: dict[str, Any], technical: Iterable[str] = ()) -> tuple[str, int, str]:
     """``auto``: (the scene the mid CTA follows, its cut frame, the rule used), nearest the middle of the film within
-    ``AUTO_WINDOW`` (40-60 %) of the runtime. First right after a scene that has just explained a technical detail
-    (``technical``: a number card or a data slide, ``technical_scenes``), then a chapter boundary, then any scene
-    boundary; in each, a cut between two camera shots comes before one inside a shot (``splits_shot``). Outside the
+    ``AUTO_WINDOW`` (40-60 %) of the runtime. First a chapter boundary (#1258: never in the middle of a chapter when
+    one is in the window), then right after a scene that has just explained a technical detail (``technical``: a
+    number card or a data slide, ``technical_scenes``), then any scene boundary; in each, a cut between two camera
+    shots comes before one inside a shot (``splits_shot``). Outside the
     window, the same order anywhere after the hook. A boundary whose cut is inside a spoken line is never taken, nor
     one before ``HOOK_SECONDS`` or the hook chapter's end."""
     total = float(plan.get("duration") or timeline.get("duration") or 0.0)
@@ -711,9 +712,10 @@ def auto_boundary(plan: dict[str, Any], timeline: dict[str, Any], technical: Ite
         raise DocuError("Không tìm được chỗ nối cảnh nào sau phần mở đầu để chèn CTA giữa phim")
     window = f"{AUTO_WINDOW[0]:.0%}-{AUTO_WINDOW[1]:.0%}".replace("%", " %")
     inside = [item for item in candidates if low - 1e-6 <= item[1] / FPS <= high + 1e-6]
-    ranks = ((lambda item: item[2] and item[4], "ngay sau cảnh vừa giải thích một chi tiết kỹ thuật (thẻ số hoặc biểu đồ)"),
+    ranks = ((lambda item: item[3] and item[4], "ranh giới chương"),
+             (lambda item: item[3], "ranh giới chương, giữa một cú máy liền"),
+             (lambda item: item[2] and item[4], "ngay sau cảnh vừa giải thích một chi tiết kỹ thuật (thẻ số hoặc biểu đồ)"),
              (lambda item: item[2], "ngay sau cảnh vừa giải thích một chi tiết kỹ thuật, giữa một cú máy liền"),
-             (lambda item: item[3] and item[4], "ranh giới chương"),
              (lambda item: item[4], "chỗ nối hai cú máy"),
              (lambda item: True, "chỗ nối cảnh, giữa một cú máy liền"))
     for pool, where in ((inside, f"trong {window} phim"), (candidates, f"ngoài {window} phim (trong khoảng này không có chỗ nối nào)")):

@@ -47,6 +47,9 @@ MAX_SLIDES = 4
 PER_ACT = 2
 # Longer films get more slides (ADR-0070): one more for every full EXTRA_EVERY seconds past SHORT_FILM, at most MOST_SLIDES.
 SHORT_FILM, EXTRA_EVERY, MOST_SLIDES = 300.0, 75.0, 10
+# A film dense with figures may have one slide for every SPEC_PER_SLIDE spec sentences (#1258, ``spec``: two or more
+# numbers), up to SPEC_MOST, when that is more than its length gives.
+SPEC_PER_SLIDE, SPEC_MOST = 2, 20
 SCORES = {"compare": 4.0, "share": 3.0, "scale": 3.0, "figure": 1.5}
 ACT_BONUS = {"PROBLEM": 1.5, "CRITICAL_EVALUATION": 1.5}
 BACKGROUND = "#0B101B"
@@ -148,10 +151,11 @@ def icon_for(unit: str) -> str:
     return "block"
 
 
-def max_slides(seconds: float) -> int:
+def max_slides(seconds: float, spec: int = 0) -> int:
     """How many slides a film of ``seconds`` narration may show: 4 up to 5 minutes, one more for every full 75 s
-    after that, at most 10."""
-    return min(MOST_SLIDES, MAX_SLIDES + int(max(0.0, seconds - SHORT_FILM) // EXTRA_EVERY))
+    after that, at most 10; or one for every 2 of its ``spec`` sentences (#1258), at most 20, when that is more."""
+    by_length = min(MOST_SLIDES, MAX_SLIDES + int(max(0.0, seconds - SHORT_FILM) // EXTRA_EVERY))
+    return max(by_length, min(SPEC_MOST, max(0, int(spec)) // SPEC_PER_SLIDE))
 
 
 def per_act(most: int) -> int:
@@ -165,12 +169,14 @@ def select(scenes: Sequence[dict[str, Any]], avoid: Sequence[int] = (), language
     one act. The script's own charts come first, in narration order, in any scene but those in ``avoid``. Slides
     from number cards fill the rest, best first, never next to another slide or to ``avoid``.
 
-    ``scenes`` are in narration order with ``chapter_type``, ``on_screen_graphic``, ``narration_text`` and ``slot``.
-    The project's plan options (#1202) may set ``most`` instead of the length's, and turn the card slides off
+    ``scenes`` are in narration order with ``chapter_type``, ``on_screen_graphic``, ``narration_text``, ``slot`` and
+    ``spec`` (how many of its sentences carry two or more numbers, #1258): card slides go to scenes with 2 or more
+    first. The project's plan options (#1202) may set ``most`` instead of the film's, and turn the card slides off
     (``cards``).
     """
     if most is None:
-        most = max_slides(sum(float(scene.get("slot") or 0.0) for scene in scenes))
+        most = max_slides(sum(float(scene.get("slot") or 0.0) for scene in scenes),
+                          sum(int(scene.get("spec") or 0) for scene in scenes))
     act_most = per_act(most)
     chosen: dict[int, dict[str, Any]] = {}
     acts: dict[str, int] = {}
@@ -194,8 +200,9 @@ def select(scenes: Sequence[dict[str, Any]], avoid: Sequence[int] = (), language
         if slide["kind"] == "scale" and (slide["count"] != int(slide["count"]) or slide["count"] < 6):
             # "1.7 elephants" is a weak picture: a few icons say less than a bar chart or a big number.
             score -= 1.0
-        ranked.append((-score, index, slide))
-    for _, index, slide in sorted(ranked, key=lambda item: (item[0], item[1])):
+        dense = int(scene.get("spec") or 0) >= SPEC_PER_SLIDE
+        ranked.append((not dense, -score, index, slide))
+    for _, _, index, slide in sorted(ranked, key=lambda item: (item[0], item[1], item[2])):
         act = str(scenes[index].get("chapter_type"))
         if len(chosen) >= most or acts.get(act, 0) >= act_most or {index - 1, index, index + 1} & blocked:
             continue

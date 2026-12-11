@@ -174,6 +174,24 @@ class SlideSelectionTests(unittest.TestCase):
         scenes = rows(*[(act, CARD, 20.0) for act in ("PROBLEM",) * 6 + ("CRITICAL_EVALUATION",) * 6])
         self.assertEqual(len(infographic.select(scenes)), 4)
 
+    def test_films_dense_with_figures_get_more(self):
+        # #1258: one slide per 2 spec sentences (two or more numbers) when that is more than the length gives, at most 20.
+        self.assertEqual([infographic.max_slides(300, spec) for spec in (0, 8, 9, 10, 22, 40, 60)], [4, 4, 4, 5, 11, 20, 20])
+        self.assertEqual(infographic.max_slides(750, 12), 10)
+        self.assertEqual(infographic.max_slides(0, -3), 4)
+
+    def test_card_slides_go_first_to_scenes_dense_with_figures(self):
+        acts = ("PROBLEM",) * 6 + ("CRITICAL_EVALUATION",) * 6
+        scenes = rows(*[(act, CARD, 20.0) for act in acts])
+        self.assertEqual(sorted(infographic.select(scenes)), [0, 2, 6, 8])
+        scenes[4]["spec"] = scenes[10]["spec"] = 2
+        chosen = infographic.select(scenes)
+        self.assertEqual(len(chosen), 4)
+        self.assertTrue({4, 10} <= set(chosen))
+        # Many spec sentences raise the film's number of slides (12 sentences: 6 slides, 3 a chapter).
+        scenes[4]["spec"] = scenes[10]["spec"] = 6
+        self.assertEqual(len(infographic.select(scenes)), 6)
+
     def test_long_films_get_more(self):
         acts = ("HOOK",) * 4 + ("PROBLEM",) * 8 + ("ENGINEERING_SOLUTION",) * 8 + ("CRITICAL_EVALUATION",) * 8
         scenes = rows(*[(act, CARD, 22.0) for act in acts])  # 616 s: 8 slides, 4 an act, never side by side

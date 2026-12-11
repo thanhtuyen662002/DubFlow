@@ -33,10 +33,13 @@ DEFAULTS: dict[str, Any] = {"fly_in": True, "max_slides": None, "card_slides": T
 ABOUT: dict[str, dict[str, Any]] = {
     "fly_in": {"type": "boolean",
                "about": "The satellite fly-in to the film's place (the script's target_Coordinates_3D)"},
-    "max_slides": {"type": ["integer", "null"], "minimum": 0, "maximum": infographic.MOST_SLIDES,
+    "max_slides": {"type": ["integer", "null"], "minimum": 0, "maximum": infographic.SPEC_MOST,
                    "about": f"Most data slides in the film; null: by its length ({infographic.MAX_SLIDES} up to "
                             f"{infographic.SHORT_FILM / 60:g} min, one more every {infographic.EXTRA_EVERY:g} s, at most "
-                            f"{infographic.MOST_SLIDES}). At most half of them in one chapter. 0: none"},
+                            f"{infographic.MOST_SLIDES}) or one per {infographic.SPEC_PER_SLIDE} sentences with two or "
+                            f"more numbers (at most {infographic.SPEC_MOST}), whichever is more; card slides go first to "
+                            f"scenes with {infographic.SPEC_PER_SLIDE} or more such sentences. At most half of them in "
+                            f"one chapter. 0: none"},
     "card_slides": {"type": "boolean",
                     "about": "Number cards may become data slides; false: only the script's CHART graphics do"},
     "max_routes": {"type": "integer", "minimum": 0, "maximum": MAX_ROUTES_LIMIT,

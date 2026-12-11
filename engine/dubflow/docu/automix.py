@@ -53,6 +53,8 @@ CONFLICT_WORDS = ("weakness", "flaw", "collapse", "risk", "catastroph", "deadly"
 # A scene that turns: "But …", "Yet …", "However, …" (a whole word, so not "Butter").
 TWIST = re.compile(r"(But|Yet|However)\b")
 MAX_TWISTS = 4
+# Transition hits scale with the film (#1258): about one every TRANSITION_EVERY s, so a long film allows more twists.
+TRANSITION_EVERY = 65.0
 POWER_WORDS = ("blackout", "outage", "power fail", "lost power", "power cut", "grid fail", "crash", "plunge", "bankrupt",
                "losses", "lost money", "at a loss")
 WARNING_WORDS = ("risk", "danger", "warning", "threat", "deadly", "catastroph", "fail")
@@ -319,6 +321,12 @@ class Cue:
     reason: str = ""
 
 
+def twist_budget(total: float, fixed: int) -> int:
+    """How many twist hits a film of ``total`` s may have next to its ``fixed`` other transition hits: ``MAX_TWISTS``,
+    or more in a long film, so the hits come about every ``TRANSITION_EVERY`` s (#1258)."""
+    return max(MAX_TWISTS, round(max(0.0, total) / TRANSITION_EVERY) - fixed)
+
+
 @dataclass
 class Planner:
     """Plans the auto mix of one render. ``measure`` and ``r_vocal_of`` read files (FFmpeg); tests pass stand-ins."""
@@ -402,7 +410,7 @@ class Planner:
                 add("reverse_cymbal_swell", at, "transitions", "act 3 to 4")
             else:
                 add("act_sub_drop", pause, "transitions", f"act {index} to {index + 1}")
-        found += self._twists()
+        found += self._twists(twist_budget(self.total, sum(1 for cue in found if cue.bus == "transitions")))
         for scene in plan.get("scenes", []):
             for piece in scene.get("slices", []):
                 at = float(piece.get("at") or 0.0)
@@ -426,8 +434,9 @@ class Planner:
         kept = [cue for cue in found if 0.0 <= cue.at < self.total - 0.1 and (cue.file is not None or cue.fallback is not None)]
         return sorted(kept, key=lambda cue: (cue.at, cue.name))
 
-    def _twists(self) -> list[Cue]:
-        """A twist sound on a scene that turns ("But…", "Yet…", "However…") in act 3's dark part or the verdict, at most 4."""
+    def _twists(self, most: int = MAX_TWISTS) -> list[Cue]:
+        """A twist sound on a scene that turns ("But…", "Yet…", "However…") in act 3's dark part or the verdict, at most
+        ``most`` (``twist_budget``)."""
         act3 = _scenes_of(self.script, self.timeline, "ENGINEERING_SOLUTION")
         from_index = min(len(act3), math.ceil(len(act3) * (1.0 - DARK_SHARE))) if act3 else 0
         split = dark_split(self.script, self.timeline, minimum=1)
@@ -446,7 +455,7 @@ class Planner:
             cue = self._cue(name, at, "transitions", f"twist: {text[:40]}")
             if cue.file is not None:
                 found.append(cue)
-            if len(found) >= MAX_TWISTS:
+            if len(found) >= most:
                 break
         return found
 

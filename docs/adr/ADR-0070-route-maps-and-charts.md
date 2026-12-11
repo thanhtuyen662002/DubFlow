@@ -68,6 +68,10 @@ stops had nowhere to go. The desktop page and the editor dropped anything else.
 5. **More slides, the script's charts first** (`infographic.select`, `placement`).
    - A film shows 4 slides up to 5 minutes of narration (its scenes' slots added up), then one more for every full
      75 s, at most 10. At most half of them, and at least 2, are in one act.
+   - A film dense with figures may show more (#1258): one slide for every 2 spec sentences (2 or more numbers,
+     `spec.py`), at most 20, when that is more than its length gives. Card slides go first to scenes with 2 or more
+     spec sentences. Film 06 had 38 spec sentences and 0.34 cards per spec sentence, against 0.54–1.18 in 01–05;
+     27 of its spec sentences ran over 6 s with nothing but aerials. The `max_slides` plan option goes up to 20.
    - The script's charts come first, in narration order. One is drawn in any scene with a slot of at least 5 s except
      the fly-in's, side by side with another chart if the script puts them there. It lasts 5–7.5 s (6.5 s when the
      slot allows).
