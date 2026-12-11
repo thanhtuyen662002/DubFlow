@@ -975,6 +975,14 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
                 and not footage.faults(source, a, b, crop)):
             return {"tier": "lead_in", "source_id": source, "start": round(a, 3), "end": round(b, 3), "crop": crop,
                     "zoom": [1.0, 1.0], "note": f"mở sớm cú máy đầu của {nxt['scene_id']}"}
+    # Below, never the shot of the slice either side either: cutting back into it would be a jump cut.
+    beside: dict[str, list[tuple[float, float]]] = {}
+    for piece in (prev, nxt):
+        if piece and not piece.get("kind") and piece.get("source_id"):
+            beside.setdefault(str(piece["source_id"]), []).append(_shot(footage.cuts(str(piece["source_id"])), float(piece["start"])))
+
+    def avoid(source: str, crop: list[float] | None) -> list[tuple[float, float]]:
+        return [*footage.avoid(source, crop), *beside.get(source, [])]
     # 3./4. A clean window no slice shows: a source of this chapter first, then any source of the film. Within each,
     # the sources whose faces were scanned come first; a window's stretches that break a rule are skipped.
     near = [piece for piece in pieces if not piece.get("kind") and piece.get("source_id")]
@@ -997,7 +1005,7 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
             for window in footage.windows(source):
                 wa, wb = float(window[0]), float(window[1])
                 crop = _crop_ok(window[3:6])
-                start = _free_start(used.get(source, []), wa, wb, seconds, footage.avoid(source, crop))
+                start = _free_start(used.get(source, []), wa, wb, seconds, avoid(source, crop))
                 if start is None or footage.faults(source, start, start + seconds, crop):
                     continue
                 zoom = float(window[2]) if len(window) > 2 else 1.0
@@ -1010,7 +1018,7 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
             return {"tier": tier, "source_id": source, "start": round(start, 3), "end": round(start + seconds, 3), "crop": crop,
                     "zoom": [1.0, 1.0 + PUSH], "note": "cửa sổ sạch chưa dùng của " + ("chương này" if tier == "chapter" else "phim")}
     # 5. Last resort: the footage shown farthest from here, framed tighter with a slow pull-out (never a freeze), from
-    # its slice's start or the first moment after it that keeps the rules.
+    # its slice's start or the first moment within the slice that keeps the rules (what the plan showed, checked).
     far = sorted((piece for piece in near if str(piece["source_id"]) not in footage.unusable),
                  key=lambda item: -abs(float(item.get("at") or 0.0) - insert.at))
     for piece in far:
@@ -1019,27 +1027,33 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
         crop = _crop_ok(piece.get("crop"))
         _shot_start, shot_end = _shot(footage.cuts(source), a)
         start = _free_start((), a, min(shot_end - SHOT_MARGIN, footage.durations.get(source, math.inf)), seconds,
-                            footage.avoid(source, crop))
-        if start is not None and not footage.faults(source, start, start + seconds, crop):
+                            avoid(source, crop))
+        if start is not None and start <= float(piece["end"]) + 1e-6 and not footage.faults(source, start, start + seconds, crop):
             return {"tier": "repeat", "source_id": source, "start": round(start, 3), "end": round(start + seconds, 3),
                     "crop": crop, "zoom": list(REPEAT_PULL),
                     "note": f"không còn cảnh sạch chưa dùng: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s, khung chặt hơn"}
-    # 6. Nothing keeps every rule: the farthest footage that shows no person and is not NonCommercial, its faults said.
-    for piece in far:
-        source = str(piece["source_id"])
-        a = float(piece["start"])
-        crop = _crop_ok(piece.get("crop"))
-        _shot_start, shot_end = _shot(footage.cuts(source), a)
-        if a + seconds > min(shot_end, footage.durations.get(source, math.inf)):
-            continue
-        reasons = footage.faults(source, a, a + seconds, crop)
-        if any(reason.split(":")[0] in RESCUE_NEVER for reason in reasons):
-            continue
-        insert.warnings.append(f"{KIND_VI[insert.kind]}: không còn cảnh nào giữ đủ luật khung sạch; dùng lại {source} "
-                               f"{a:.1f}-{a + seconds:.1f} s ({', '.join(reasons)}): thêm nguồn hoặc đổi after_scene")
-        return {"tier": "rescue", "source_id": source, "start": round(a, 3), "end": round(a + seconds, 3), "crop": crop,
-                "zoom": list(REPEAT_PULL), "risks": reasons,
-                "note": f"không còn cảnh nào giữ đủ luật: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s ({', '.join(reasons)})"}
+    # 6. Then the same from the slice's start, the shot either side allowed (a jump cut, as before #1243); and when
+    # nothing keeps every rule, the farthest footage that shows no person and is not NonCommercial, its faults said.
+    for relaxed in (False, True):
+        for piece in far:
+            source = str(piece["source_id"])
+            a = float(piece["start"])
+            crop = _crop_ok(piece.get("crop"))
+            _shot_start, shot_end = _shot(footage.cuts(source), a)
+            if a + seconds > min(shot_end, footage.durations.get(source, math.inf)):
+                continue
+            reasons = footage.faults(source, a, a + seconds, crop)
+            if (any(reason.split(":")[0] in RESCUE_NEVER for reason in reasons) if relaxed else reasons):
+                continue
+            if not reasons:
+                return {"tier": "repeat", "source_id": source, "start": round(a, 3), "end": round(a + seconds, 3), "crop": crop,
+                        "zoom": list(REPEAT_PULL),
+                        "note": f"không còn cảnh sạch chưa dùng: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s, khung chặt hơn"}
+            insert.warnings.append(f"{KIND_VI[insert.kind]}: không còn cảnh nào giữ đủ luật khung sạch; dùng lại {source} "
+                                   f"{a:.1f}-{a + seconds:.1f} s ({', '.join(reasons)}): thêm nguồn hoặc đổi after_scene")
+            return {"tier": "rescue", "source_id": source, "start": round(a, 3), "end": round(a + seconds, 3), "crop": crop,
+                    "zoom": list(REPEAT_PULL), "risks": reasons,
+                    "note": f"không còn cảnh nào giữ đủ luật: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s ({', '.join(reasons)})"}
     if far:
         raise DocuError(f"Không có cảnh quay nào không có người (mặt, người dẫn, phỏng vấn) đủ dài cho {KIND_VI[insert.kind]}: "
                         "thêm nguồn cảnh quay (add_sources) hoặc tắt CTA này bằng set_cta")

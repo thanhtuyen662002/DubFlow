@@ -81,9 +81,12 @@ narration.
      - Faces are judged through the picture's own crop from the source's face scan, one sample a second across the
        span (`ingest.faces_in_view`). Presenters and interviewees are the hand marks, else the plan's and the face
        scan's. Banned stretches, marks and the licence come from the plan's ingest entry.
-     - `chapter`, `film` and `repeat` search past every stretch a rule forbids (faces in view, presenters, banned
-       stretches, blocks, 0.12 s around each shot cut) to the first span that keeps them all, then check it again.
-       Sources whose faces were scanned or marked come first.
+     - `chapter`, `film` and `repeat` search past every stretch a rule forbids to the first span that keeps them
+       all, then check it again. The forbidden stretches are faces in view, presenters, banned stretches, blocks,
+       0.12 s around each shot cut, and the shot of the slice either side (cutting back into it is a jump cut).
+       Sources whose faces were scanned or marked come first. A `repeat` starts within its slice, at the latest at
+       its end: that footage was checked.
+     - After those comes a plain `repeat` from a slice's start, where the shot either side is allowed again.
      - `continue` and `lead_in` are checked the same way and fall through when they fail.
      - `continue` (and `lead_in`) now also go on from a repeat (`reused`) when it is drawn through a crop: every
        slice of the clean framing is, and then a repeat looks like any slice. The continued footage only has to lie
