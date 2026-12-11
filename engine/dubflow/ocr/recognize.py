@@ -85,16 +85,14 @@ def decode(probs: Any, characters: Sequence[str]) -> list[tuple[str, float]]:
 
 
 class Recognizer:
-    """PP-OCRv4 recognition over ONNX Runtime (CPU)."""
+    """PP-OCRv4 recognition over ONNX Runtime (CPU), or on ``session``: a ``runtime.Pool`` (ADR-0077) is safe to call
+    from several threads at once."""
 
     def __init__(self, model_path: Path, *, threads: int = 4, session: Any = None) -> None:
         if session is None:
-            import onnxruntime
+            from .runtime import cpu_session
 
-            options = onnxruntime.SessionOptions()
-            options.intra_op_num_threads = threads
-            options.inter_op_num_threads = 1
-            session = onnxruntime.InferenceSession(str(model_path), options, providers=["CPUExecutionProvider"])
+            session = cpu_session(model_path, threads)
         self.session = session
         self.input_name = session.get_inputs()[0].name
         listed = session.get_modelmeta().custom_metadata_map.get("character", "").splitlines()

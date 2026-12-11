@@ -1,7 +1,7 @@
 DUBFLOW_PR_V1
 Issue: #1236
 Lease-Owner: Claude/issue-1236-docu-scan-speed
-Lease-Heartbeat: 2026-12-11T06:43:09Z
+Lease-Heartbeat: 2026-12-11T06:52:17Z
 Tested-Base-SHA: dc8d3e4859b5388631a883bc2a503faa1c1dabf0
 Conflict-Domains: docu-ocr, docu-faces, docu-filmqa, docu-textcheck, model-manifests
 Expected-Paths:

@@ -68,15 +68,14 @@ def _iou(a: Sequence[float], b: Sequence[float]) -> float:
 class Detector:
     """YuNet on onnxruntime; ``detect`` takes an RGB frame at most 640 px on its long side."""
 
-    def __init__(self, model_path: Path, *, threads: int = 2, session: Any = None) -> None:
+    def __init__(self, model_path: Path, *, threads: int = 2, session: Any = None, workers: int = 1) -> None:
         if session is None:
-            import onnxruntime as ort
+            from engine.dubflow.ocr.runtime import cpu_session
 
-            options = ort.SessionOptions()
-            options.intra_op_num_threads = max(1, threads)
-            session = ort.InferenceSession(str(model_path), options, providers=["CPUExecutionProvider"])
+            session = cpu_session(model_path, threads)
         self.session = session
         self.names = [output.name for output in session.get_outputs()]
+        self.workers = max(1, int(workers))  # frames at once: ``session`` is a ``runtime.Pool`` of that many (ADR-0077)
 
     def detect(self, rgb: Any) -> list[tuple[float, float, float, float, float]]:
         import numpy as np
@@ -163,17 +162,26 @@ def scan(video: Path, *, ffmpeg: Path, cache: Path, identity: dict[str, Any], de
     saved = load(cache, identity)
     if saved is not None:
         return saved
+    from engine.dubflow.ocr.runtime import ordered_map
+
     model = detector()
     samples: list[list[float]] = []
     size: list[int] | None = None
     count = 0
-    for index, rgb in enumerate(frame_source(ffmpeg, video, FACE_FPS)):
-        if cancelled():
-            raise Cancelled()
+
+    def frames_left() -> Iterator[Any]:
+        for rgb in frame_source(ffmpeg, video, FACE_FPS):
+            if cancelled():
+                raise Cancelled()
+            yield rgb
+
+    def detected(rgb: Any) -> tuple[Any, list[tuple[float, float, float, float, float]]]:
+        return rgb.shape, model.detect(rgb)
+
+    for index, (shape, found) in enumerate(ordered_map(detected, frames_left(), getattr(model, "workers", 1))):
         count = index + 1
-        height, width = int(rgb.shape[0]), int(rgb.shape[1])
+        height, width = int(shape[0]), int(shape[1])
         size = size or [width, height]
-        found = model.detect(rgb)
         if not found:
             continue
         x, _y, w, h, score = max(found, key=lambda box: box[3])

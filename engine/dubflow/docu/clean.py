@@ -514,6 +514,8 @@ def detect(scanner: Any, rgb: Any) -> list[list[float]]:
     """Text boxes [x, y, w, h] (frame fractions) in one RGB frame, padded to the detector's multiple of 32."""
     import numpy as np
 
+    if hasattr(scanner, "boxes"):
+        return scanner.boxes(rgb)  # ocr.textdet.TextDetector: the same boxes with less work per frame (ADR-0077)
     height, width = rgb.shape[:2]
     pad_h, pad_w = (height + 31) // 32 * 32, (width + 31) // 32 * 32
     if (pad_h, pad_w) != (height, width):
@@ -547,6 +549,8 @@ def scan(video: Path, *, ffmpeg: Path, scanner: Callable[[], Any], cache: Path, 
             return saved
     except (OSError, ValueError):
         pass
+    from engine.dubflow.ocr.runtime import ordered_map
+
     detector = scanner()
     first = next(frames(ffmpeg, video, "null", length=0.2), None)
     source = [int(first.shape[1]), int(first.shape[0])] if first is not None else None
@@ -554,13 +558,21 @@ def scan(video: Path, *, ffmpeg: Path, scanner: Callable[[], Any], cache: Path, 
     pictures: list[list[Any]] = []
     frame: list[int] | None = None
     expected = max(1.0, (duration or 0) * SCAN_FPS)
-    for index, rgb in enumerate(frames(ffmpeg, video, f"fps={SCAN_FPS:g},scale={SCAN_WIDTH}:-2")):
-        if cancelled():
-            raise Cancelled()
+
+    def sampled() -> Iterator[Any]:
+        for rgb in frames(ffmpeg, video, f"fps={SCAN_FPS:g},scale={SCAN_WIDTH}:-2"):
+            if cancelled():
+                raise Cancelled()
+            yield rgb
+
+    def looked(rgb: Any) -> tuple[list[int], list[list[float]], list[float] | None]:
+        return [int(rgb.shape[1]), int(rgb.shape[0])], detect(detector, rgb), picture_box(rgb.mean(axis=2))
+
+    for index, (size, boxes, picture) in enumerate(ordered_map(looked, sampled(), getattr(detector, "workers", 1))):
         t = round(index / SCAN_FPS, 3)
-        frame = frame or [int(rgb.shape[1]), int(rgb.shape[0])]
-        samples.append([t, detect(detector, rgb)])
-        pictures.append([t, picture_box(rgb.mean(axis=2))])
+        frame = frame or size
+        samples.append([t, boxes])
+        pictures.append([t, picture])
         if progress and index % 20 == 0:
             progress(min(1.0, (index + 1) / expected))
     value = {"identity": identity, "source": source or frame or [16, 9], "frame": frame or [16, 9], "samples": samples,

@@ -18,7 +18,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 from . import clean
 from .project import DocuError, load_spec, spec_path, work_dir, write_json
@@ -52,6 +52,11 @@ class Readers:
         if "rec" not in self._made:
             self._made["rec"] = self._recognizer()
         return self._made["rec"]
+
+    @property
+    def workers(self) -> int:
+        """Frames read at once: the detector's sessions (ADR-0077). Each read runs in its own thread."""
+        return max(1, int(getattr(self.detector, "workers", 1)))
 
     def read(self, rgb: Any, min_score: float = MIN_SCORE) -> list[list[Any]]:
         """[text, score, [x0, y0, x1, y1] px] of every real reading in one frame."""
@@ -90,14 +95,18 @@ def read_window(video: Path, size: Sequence[int], start: float, end: float, crop
                 cancelled: Callable[[], bool] = lambda: False) -> list[list[Any]]:
     """[source time, readings] for each frame of [start, end] the window shows: ``fps`` a second, or every frame (None,
     their times spread evenly over the stretch)."""
+    from engine.dubflow.ocr.runtime import ordered_map
     from engine.dubflow.product.job import Cancelled
 
-    found = []
     vf = window_filter(int(size[0]), int(size[1]), crop, fps)
-    for rgb in clean.frames(ffmpeg, video, vf, start=max(0.0, start), length=max(0.05, end - start), passthrough=fps is None):
-        if cancelled():
-            raise Cancelled()
-        found.append(readers.read(rgb, min_score))
+
+    def shown() -> Iterator[Any]:
+        for rgb in clean.frames(ffmpeg, video, vf, start=max(0.0, start), length=max(0.05, end - start), passthrough=fps is None):
+            if cancelled():
+                raise Cancelled()
+            yield rgb
+
+    found = list(ordered_map(lambda rgb: readers.read(rgb, min_score), shown(), readers.workers))
     step = (end - start) / len(found) if fps is None and found else 1 / (fps or EVERY_MAX)
     return [[round(start + index * step, 3), readings] for index, readings in enumerate(found)]
 
