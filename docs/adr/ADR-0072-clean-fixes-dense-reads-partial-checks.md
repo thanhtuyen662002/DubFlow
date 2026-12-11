@@ -114,6 +114,8 @@ The Mega Project season-2 films (2026-12-09) went through `plan_visuals` → `ve
      - a chosen frame check is missing from the earlier report;
      - the re-checked spans would cover more than `PARTIAL_MOST` = 60% of the film.
    - The full check stays the default.
+   - ADR-0075 (#1233) adds a check against another, already-checked render (`baseline`): a German version against
+     its English film, a final render against its `qa` render, with findings mapped across CTA inserts.
 
 ## Consequences
 

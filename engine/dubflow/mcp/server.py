@@ -57,7 +57,7 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "shows at source resolution, verify_clean_plan reads every slice and replaces the ones with text by unused clean footage, "
                 "plan_visuals {replace: [{scene_id, index}]} does the same for slices you choose (never footage another slice "
                 "shows; prefer it to a hand pick with replace_timeline_clip), add_sources grows the "
-                "pool (up to 80; point slices at a new source, no new plan needed; NonCommercial licences are flagged), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it; after a few slices change, check_film {only_changed: true} re-reads only around them. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
+                "pool (up to 80; point slices at a new source, no new plan needed; NonCommercial licences are flagged), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it; after a few slices change, check_film {only_changed: true} re-reads only around them; check_film {baseline: {project, render}} checks a German version or a final render only where it differs from an already-checked one. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
                 "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
                 "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
                 "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link). "
@@ -564,6 +564,22 @@ TOOLS = [
           "partial (partial.checked lists the spans read) or full, with full_because when only_changed could not be "
           "honoured (no saved check yet, the render options, on-screen words, script or film length changed, a chosen "
           "check missing from the last report, or most of the film changed). Continuity always covers the whole plan. "
+          "baseline: {project, render} checks only what differs from a render already checked: the English film for its "
+          "German version (project: the English run folder, render: its checked render; call list_projects {root} for "
+          "the other DubFlow Output first), or the checked qa render for the final one ({render: \"qa\"}, same project). "
+          "Slices are paired in film order and their frames mapped across both films' CTA inserts. It re-reads the slices "
+          "whose picture differs (source, in/out, crop, speed, framing), every map, data slide and CTA insert, joints the "
+          "two films join differently, and with the text checks only every card, lower third and label of either film. "
+          "Everything else carries the baseline's findings over at this film's times (inherited: true on readings, bars, "
+          "blur; baseline.inherited lists the spans). mode baseline; baseline.checked/seconds/of/slices say what was "
+          "read. It falls back to the whole film with full_because when the baseline has no receipt or check.json, its "
+          "check missed a chosen check or saw another plan, its render was saved again after it, the slice count or "
+          "framing differs, or most of the film would be read. "
+          "Readings inside words the film drew itself (a card, lower third, label, caption, the CTA button), while they "
+          "are on screen, are intended (own: what drew them), never overlay/unsure. On a German film (language, or a "
+          "German project or narration) each map and data slide is read once and english_text lists the engine's "
+          "English words the film still shows (DATA // OVERVIEW, SATELLITE RECON, TARGET LOCK, SUBSCRIBE, the end card's "
+          "Footage); the film is then not clean. "
           "summary.nc_sources lists the slices (scene_id:index) showing a source whose licence forbids commercial use, and "
           "the film is then not clean: a monetized channel must replace them.",
           {"project": _PROJECT, "render": {"type": "string", "description": "A name from list_renders; default documentary.mp4"},
@@ -576,7 +592,15 @@ TOOLS = [
            "slices": {"type": "array", "maxItems": 400, "description": "Also re-check these slices ({scene_id, index} as "
                       "inspect_timeline_state lists them), with the changed ones; implies only_changed",
                       "items": {"type": "object", "additionalProperties": False, "required": ["scene_id", "index"],
-                                "properties": {"scene_id": {"type": "string"}, "index": {"type": "integer", "minimum": 0}}}}},
+                                "properties": {"scene_id": {"type": "string"}, "index": {"type": "integer", "minimum": 0}}}},
+           "baseline": {"type": "object", "additionalProperties": False,
+                        "description": "An already-checked render to check against: only what differs is read again",
+                        "properties": {"project": {"type": "string", "description": "Its run folder (default this project), "
+                                                                                     "e.g. the English film of a German one"},
+                                       "render": {"type": "string", "description": "Its render name from list_renders "
+                                                                                    "(default documentary.mp4), e.g. qa"}}},
+           "language": {"type": "string", "enum": ["en", "de"], "description": "The film's language when the project's "
+                        "engine language is not it (default: the project's, or de when the narration is German)"}},
           # Not read-only: it writes check.json and contact sheets under qa.
           ["project"]),
     _tool("export_upload_package", "Build the YouTube upload folder (youtube_upload next to the run): 00_video.mp4, titles (A/B), "
@@ -654,6 +678,10 @@ def _summary(tool: str, content: list[dict[str, Any]]) -> str:
         if isinstance(done, dict):
             return (f"Kiểm tra lại {float(done.get('seconds') or 0):.0f}/{float(done.get('of') or 0):.0f} s quanh "
                     f"{done.get('changed_slices')} lát đã đổi: {verdict}")
+        against = value.get("baseline") if value.get("mode") == "baseline" else None
+        if isinstance(against, dict):
+            return (f"Kiểm tra {float(against.get('seconds') or 0):.0f}/{float(against.get('of') or 0):.0f} s khác "
+                    f"bản nền {against.get('render') or 'documentary.mp4'}: {verdict}")
         return f"Kiểm tra toàn phim: {verdict}"
     return str(value.get("message") or value.get("note") or "Đã xong")
 
@@ -1113,7 +1141,9 @@ class Server:
         if name == "check_film":
             return _text(clean_tools.check_film(run, render=args.get("render"), checks=args.get("checks"), every=args.get("every"),
                                                 only_changed=args.get("only_changed") is True, slices=args.get("slices"),
-                                                ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, readers=self._readers()))
+                                                baseline=args.get("baseline"), language=args.get("language"),
+                                                ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, readers=self._readers(),
+                                                resolve=lambda value: mcp_tools.project(value, self.allowed_roots())))
         if name == "export_upload_package":
             return _text(clean_tools.upload_package(run, args))
         if name == "sync_to_capcut_draft":

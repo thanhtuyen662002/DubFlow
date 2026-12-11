@@ -106,3 +106,6 @@ ADR-0072 (#1215) changes how `verify_clean_plan` fixes a plan:
 
 ADR-0072 (#1216) also lets `check_film` re-check only the slices changed since the last saved check
 (`only_changed`, `slices`), merging its findings into that check's report.
+
+ADR-0075 (#1233) lets `check_film` check a render against another, already-checked render (`baseline`), classes
+readings inside the film's own drawn words as its own, and reports the engine's English words on a German film.

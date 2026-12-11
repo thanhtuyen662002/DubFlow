@@ -24,7 +24,8 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
-from . import archives, clean, cta, filmqa, ingest, look, overlays, roughcut, sheets, shots, textcheck, visual
+from . import (archives, clean, cta, filmqa, ingest, look, overlays, owntext, roughcut, sheets, shots, textcheck,
+               visual)
 from .project import DocuError, captions_name, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
 RENDERS = "renders"
@@ -197,13 +198,25 @@ def _intended(run: Path, film: Path | None = None) -> list[str]:
     return [word for word in words if word.strip()]
 
 
+def _receipt(film: Path) -> dict[str, Any] | None:
+    """A kept render's receipt (``renders/<name>.json``)."""
+    saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
+    return saved if isinstance(saved, dict) else None
+
+
+def render_parts(run: Path, film: Path) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+    """(the plan ``film`` was rendered from, without the CTA inserts: a kept render's own copy, else the project's
+    plan; the inserts it placed; its CTA record)."""
+    plan = (_receipt(film) or {}).get("plan")
+    plan = plan if isinstance(plan, dict) else _json(run / visual.PLAN) or {}
+    return plan, cta.placed(run, film), cta.record_of(run, film)
+
+
 def _render_plan(run: Path, film: Path) -> dict[str, Any]:
     """The plan ``film`` was rendered from, at the film's times: a kept render's own copy, else the project's plan,
     with the CTA inserts the render placed (#1223) as slices of kind ``cta`` and everything after them moved on."""
-    saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
-    plan = (saved or {}).get("plan") if isinstance(saved, dict) else None
-    plan = plan if isinstance(plan, dict) else _json(run / visual.PLAN) or {}
-    return cta.film_plan(plan, cta.placed(run, film)) if plan else plan
+    plan, inserts, _record = render_parts(run, film)
+    return cta.film_plan(plan, inserts) if plan else plan
 
 
 def _cuts(run: Path, plan: dict[str, Any]) -> dict[str, list[float]]:
@@ -247,8 +260,7 @@ def _length(piece: dict[str, Any]) -> float:
 
 
 def _render_options(run: Path, film: Path) -> dict[str, Any]:
-    saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
-    options = saved.get("options") if isinstance(saved, dict) else None
+    options = (_receipt(film) or {}).get("options")
     return options if isinstance(options, dict) else overlays.load_options(run)
 
 
@@ -331,42 +343,250 @@ def plan_partial(run: Path, plan: dict[str, Any], basis: dict[str, Any], checks:
             "report": {"since": str(path), "since_checked_at": report.get("checked_at"), "changed": changed[:400]}}, None
 
 
+# --------------------------------------------------------------------------------------------------------- baseline
+BASELINE_BECAUSE = {
+    "receipt": "bản dựng nền {render} không có biên nhận kế hoạch (renders/<tên>.json) hoặc kế hoạch của nó",
+    "check": "bản dựng nền {render} chưa được kiểm tra (không có {path})",
+    "checks": "lần kiểm tra bản dựng nền không chạy {checks}",
+    "stale": "bản dựng nền {render} đã được lưu lại sau lần kiểm tra của nó",
+    "seen": "lần kiểm tra bản dựng nền đã xem một kế hoạch khác với biên nhận hiện có của nó",
+    "count": "số lát cắt khác bản dựng nền ({mine} so với {theirs})",
+    "setup": "khung hình chung khác bản dựng nền ({what})",
+}
+# A slice shows the same picture in two films when these entries of the plan are the same (with its source's framing,
+# its video's name and size, and its frame count): what the render reads, crops and moves. Its time in the narration
+# (at) is one of them: the render seeks its source on the film's frame grid from it.
+PICTURE = ("kind", "ref", "source_id", "start", "end", "at", "crop", "speed", "motion", "cover", "reused")
+
+
+def _video_of(spec: Any) -> dict[str, tuple[str, int | None]]:
+    """Each source's video (a still's picture): its file name and size (None when the file is gone)."""
+    found = {}
+    for source in spec.sources:
+        path = source.image if source.kind == "still" and source.image is not None else source.video
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = None
+        found[source.id] = (path.name.casefold(), size)
+    return found
+
+
+def picture_key(item: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    """What a slice's picture is made from (``PICTURE``, its source's framing, a generated slide's graphic)."""
+    piece = item["piece"]
+    key = {name: piece.get(name) for name in PICTURE}
+    key["frames"] = item["frames"]
+    key["framing"] = next((source.get("framing") for source in plan.get("sources", []) if isinstance(source, dict)
+                           and source.get("id") == piece.get("source_id")), None)
+    if piece.get("kind") in roughcut.GENERATED:
+        key["graphic"] = (plan.get("graphics") or {}).get(str(piece.get("ref")))
+    return key
+
+
+def _same_video(a: tuple[str, int | None] | None, b: tuple[str, int | None] | None) -> bool:
+    if a is None or b is None:
+        return a == b
+    return a[0] == b[0] and (a[1] is None or b[1] is None or a[1] == b[1])
+
+
+def _setup(run: Path, spec: Any, plan: dict[str, Any]) -> dict[str, Any]:
+    """What every slice's picture shares: the framing preset, the Ken Burns strength and the letterbox."""
+    return {"preset": plan.get("cinematic_framing_preset") or spec.cinematic_framing_preset,
+            "ken_burns": visual.load_pacing(run)["ken_burns"], "letterbox": owntext.letterbox(plan)}
+
+
+def _when(value: Any) -> datetime | None:
+    try:
+        found = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return found if found.tzinfo else found.replace(tzinfo=timezone.utc)
+
+
+def baseline_ref(run: Path, film: Path, value: Any, resolve: Callable[[Any], Path]) -> tuple[Path, str | None, Path]:
+    """(the baseline's project, its render name or None for documentary.mp4, its film) from ``{project?, render?}``."""
+    if not isinstance(value, dict) or set(value) - {"project", "render"}:
+        raise DocuError("baseline: {project?, render?}: project là thư mục run của dự án đã kiểm tra (mặc định dự án này), "
+                        "render là tên bản dựng đã kiểm tra (mặc định documentary.mp4)")
+    other = run if value.get("project") in (None, "") else resolve(value["project"])
+    name = None if value.get("render") in (None, "") else checked_name(value["render"])
+    other_film = other / RENDERS / f"{name}.mp4" if name else other / roughcut.VIDEO
+    if other.resolve() == run.resolve() and other_film == film:
+        raise DocuError("baseline là chính bản dựng đang kiểm tra: dùng only_changed: true để chỉ đọc lại phần đã đổi")
+    return other, name, other_film
+
+
+def plan_baseline(run: Path, film: Path, *, plan: dict[str, Any], inserts: Sequence[dict[str, Any]],
+                  slices: Sequence[dict[str, Any]], own: Sequence[dict[str, Any]], other: Path, name: str | None,
+                  checks: Sequence[str], duration: float, named: Sequence[tuple[str, int]] = (),
+                  reads: bool = True) -> tuple[dict[str, Any] | None, str | None]:
+    """The partial check ``check_film {baseline}`` runs (#1233): ``film`` against an already-checked render ``name`` of
+    project ``other`` (see ADR-0075); or (None, why the whole film is checked).
+
+    ``plan``/``inserts``/``slices``/``own``: this render's plan without the CTA inserts, the inserts, its slices
+    (``owntext.film_slices``) and its own words (``owntext.items``)."""
+    known = {(item["scene_id"], item["index"]) for item in slices}
+    missing = [f"{scene_id}#{index}" for scene_id, index in named if (scene_id, index) not in known]
+    if missing:
+        raise DocuError(f"Không có lát cắt {', '.join(missing[:5])} trong kế hoạch của bản dựng này (inspect_timeline_state)")
+    label = name or roughcut.VIDEO
+    other_film = other / RENDERS / f"{name}.mp4" if name else other / roughcut.VIDEO
+    receipt = _receipt(other_film) if name else None
+    if name and (receipt is None or not isinstance(receipt.get("plan"), dict)):
+        return None, BASELINE_BECAUSE["receipt"].format(render=label)
+    their_plan, their_inserts, their_record = render_parts(other, other_film)
+    if not their_plan:
+        return None, BASELINE_BECAUSE["receipt"].format(render=label)
+    path = other / QA / (name or "documentary") / "check.json"
+    report = _json(path)
+    if not isinstance(report, dict):
+        return None, BASELINE_BECAUSE["check"].format(render=label, path=path)
+    needed = [item for item in checks if item in filmqa.REPORT_KEYS and (reads or item not in ("text", "read"))]
+    absent = [item for item in needed if filmqa.REPORT_KEYS[item] not in report]
+    if absent:
+        return None, BASELINE_BECAUSE["checks"].format(checks=", ".join(absent))
+    saved, checked = _when((receipt or {}).get("saved_at")), _when(report.get("checked_at"))
+    if saved is not None and checked is not None and saved > checked:
+        return None, BASELINE_BECAUSE["stale"].format(render=label)
+    their_film_plan = cta.film_plan(their_plan, their_inserts)
+    seen = (report.get("basis") or {}).get("slices") if isinstance(report.get("basis"), dict) else None
+    if isinstance(seen, list) and sorted(seen) != sorted(_mark(piece) for scene in their_film_plan.get("scenes", [])
+                                                         for piece in scene.get("slices", []) if isinstance(piece, dict)):
+        return None, BASELINE_BECAUSE["seen"]
+    theirs = owntext.film_slices(their_plan, their_inserts)
+    if not slices or not theirs:
+        return None, FULL_BECAUSE["plan"]
+    if len(theirs) != len(slices):
+        return None, BASELINE_BECAUSE["count"].format(mine=len(slices), theirs=len(theirs))
+    spec, their_spec = load_spec(spec_path(run)), load_spec(spec_path(other))
+    mine_setup, their_setup = _setup(run, spec, plan), _setup(other, their_spec, their_plan)
+    if mine_setup != their_setup:
+        return None, BASELINE_BECAUSE["setup"].format(what=", ".join(key for key in mine_setup if mine_setup[key] != their_setup[key]))
+    videos, their_videos = _video_of(spec), _video_of(their_spec)
+    wanted = set(named)
+    changed, segments, points = [], [], []
+    previous_by: float | None = None
+    for mine, their in zip(slices, theirs):
+        piece = mine["piece"]
+        same = (picture_key(mine, plan) == picture_key(their, their_plan)
+                and _same_video(videos.get(str(piece.get("source_id"))), their_videos.get(str(their["piece"].get("source_id")))))
+        generated = piece.get("kind") in roughcut.GENERATED
+        if not same or generated or (mine["scene_id"], mine["index"]) in wanted:
+            why = "named" if (mine["scene_id"], mine["index"]) in wanted else "slide" if generated else "picture"
+            changed.append({"scene_id": mine["scene_id"], "index": mine["index"], "at": round(mine["film_start"], 3),
+                            "until": round(mine["film_end"], 3), "why": why})
+            previous_by = None
+            continue
+        by = round(mine["film_start"] - their["film_start"], 6)
+        if previous_by is not None and abs(by - previous_by) > 1e-6:
+            # The two films join these slices differently (a CTA insert between them in one): read the joint again.
+            points.append([mine["film_start"], mine["film_start"]])
+        if segments and abs(segments[-1][2] - by) < 1e-6 and abs(segments[-1][1] - their["film_start"]) < 1e-6:
+            segments[-1][1] = their["film_end"]
+        else:
+            segments.append([their["film_start"], their["film_end"], by])
+        previous_by = by
+    inserted = [[round(start, 3), round(end, 3)] for _kind, start, end in cta.film_spans(inserts)]
+    spans = [[item["at"], item["until"]] for item in changed] + inserted + points
+    # Words drawn over a picture that is the same, in either film: the text checks read them again.
+    their_own = owntext.items(other, their_plan, their_inserts, their_record, _render_options(other, other_film),
+                              their_spec.language, theirs)
+    words = [[item["start"], item["end"]] for item in own if item["kind"] in owntext.TEXT_KINDS]
+    words += [list(part[:2]) for part in filmqa.carried([[item["start"], item["end"]] for item in their_own
+                                                         if item["kind"] in owntext.TEXT_KINDS], segments, mark=False)]
+    answered, _read = filmqa.regions(filmqa.joined([*spans, *words]), duration)
+    share = sum(b - a for a, b in answered) / duration if duration > 0 else 1.0
+    if share > PARTIAL_MOST:
+        return None, FULL_BECAUSE["most"].format(share=share)
+    mapped = [[round(lo + by, 3), round(hi + by, 3)] for lo, hi, by in segments]
+    inherited = [[round(a, 3), round(b, 3)] for lo, hi in mapped for a, b in filmqa._parts(lo, hi, answered, False) if b - a > 1e-3]
+    return {"spans": spans, "text_spans": words, "previous": {**filmqa.carried_report(report, segments)},
+            "report": {"since": str(path), "since_checked_at": report.get("checked_at"),
+                       "baseline": {"project": str(other), "render": name}, "changed": changed[:400],
+                       "inherited": {"seconds": round(sum(b - a for a, b in inherited), 3), "spans": inherited[:400]}}}, None
+
+
+def own_text(run: Path, film: Path, *, plan: dict[str, Any], inserts: Sequence[dict[str, Any]], record: dict[str, Any],
+             slices: Sequence[dict[str, Any]], duration: float, language: Any = None) -> dict[str, Any]:
+    """What ``filmqa.check`` needs to know of the film's own words (#1233): where it drew them, its language and, on a
+    German film, what to read and look for (the engine's English words)."""
+    spec = load_spec(spec_path(run))
+    film_language, source = owntext.film_language(run, language)
+    found = owntext.items(run, plan, inserts, record, _render_options(run, film), spec.language, slices)
+    own: dict[str, Any] = {"items": found, "language": film_language, "language_from": source}
+    if film_language == "de":
+        narration = float(cta.film_plan(plan, inserts).get("duration") or 0.0) if plan else 0.0
+        own.update(foreign=owntext.english_words,
+                   slides=[{"start": item["start"], "end": item["end"], "where": item["where"]} for item in found
+                           if item["kind"] in ("map", "slide")],
+                   fixed=owntext.fixed_findings(run, record, film_language, cta.film_spans(inserts), duration, narration))
+    return own
+
+
 def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any = None, only_changed: Any = False,
-               slices: Any = None, ffmpeg: Path, ffprobe: Path, readers: textcheck.Readers | None,
-               cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
+               slices: Any = None, baseline: Any = None, language: Any = None, ffmpeg: Path, ffprobe: Path,
+               readers: textcheck.Readers | None, cancelled: Callable[[], bool] = lambda: False,
+               resolve: Callable[[Any], Path] | None = None) -> dict[str, Any]:
+    """Check a render (``filmqa``): the whole film, the slices changed since the last check (``only_changed``,
+    ``slices``, #1216), or what differs from an already-checked render (``baseline``, #1233). ``language``: the film's
+    language when the project's is not it (default: the project's, or German narration). ``resolve``: a baseline
+    project's folder from its argument (the MCP server's checked project paths)."""
     film = _film(run, render)
     chosen = tuple(checks) if checks else filmqa.CHECKS
     if any(item not in filmqa.CHECKS for item in chosen):
         raise DocuError(f"checks chỉ gồm {', '.join(filmqa.CHECKS)}")
+    if language not in (None, "", "en", "de"):
+        raise DocuError("language: en hoặc de (mặc định theo dự án, hoặc de khi lời đọc là tiếng Đức)")
     named = _slice_refs(slices)
+    reference = (baseline_ref(run, film, baseline, resolve or (lambda value: Path(str(value))))
+                 if baseline not in (None, False) else None)
     duration = probe_duration_ms(ffprobe, film) / 1000
     out = run / QA / (film.stem if film.parent.name == RENDERS else "documentary")
-    plan = _render_plan(run, film)
+    raw, inserts, record = render_parts(run, film)
+    plan = cta.film_plan(raw, inserts) if raw else raw
+    slices_in_film = owntext.film_slices(raw, inserts)
+    own = own_text(run, film, plan=raw, inserts=inserts, record=record, slices=slices_in_film, duration=duration,
+                   language=language or None)
     intended = _intended(run, film)
     basis = check_basis(run, film, plan, duration, intended)
     partial, full_because = None, None
-    if only_changed is True or named:
+    if reference is not None:
+        other, name, _other_film = reference
+        partial, full_because = plan_baseline(run, film, plan=raw, inserts=inserts, slices=slices_in_film, own=own["items"],
+                                              other=other, name=name, checks=chosen, duration=duration, named=named,
+                                              reads=readers is not None)
+    elif only_changed is True or named:
         partial, full_because = plan_partial(run, plan, basis, chosen, duration, named, reads=readers is not None)
     result = filmqa.check(film, ffmpeg=ffmpeg, duration=duration, readers=readers, out=out, skip=_skip(run, film, duration),
                           checks=chosen, every=float(every or filmqa.READ_EVERY), intended=intended, cancelled=cancelled,
-                          plan=plan or None, cuts=_cuts(run, plan), partial=partial, basis=basis)
+                          plan=plan or None, cuts=_cuts(run, plan), partial=partial, basis=basis, own=own)
     flow = result.get("continuity") or {}
     summary = dict(result["summary"])
     # Footage whose licence forbids commercial use (#1229): the film is not clean while any slice shows it.
     licensed = visual.nc_sources(load_spec(spec_path(run)), plan or {})
     if licensed:
         summary.update(nc_sources=licensed, clean=False)
-    flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")]}
+    flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")],
+                **({"inherited": True} if item.get("inherited") else {})}
                for item in result.get("reads", [])]
     flagged = [item for item in flagged if item["reads"]]
     scope: dict[str, Any] = {"mode": "full"}
     if full_because is not None:
         scope["full_because"] = full_because
-    if partial is not None:
+    if partial is not None and reference is not None:
+        done = result["partial"]
+        scope = {"mode": "baseline", "baseline": {
+            **done["baseline"], "check": done["since"], "checked": done["spans"][:60], "seconds": done["seconds"],
+            "picture_seconds": done.get("picture_seconds", done["seconds"]), "of": round(duration, 3),
+            "changed_slices": len(done["changed"]), "slices": done["changed"][:60],
+            "inherited": {"seconds": done["inherited"]["seconds"], "spans": done["inherited"]["spans"][:60]}}}
+    elif partial is not None:
         done = result["partial"]
         scope = {"mode": "partial", "partial": {
             "since": done["since"], "checked": done["spans"][:60], "seconds": done["seconds"], "of": round(duration, 3),
             "changed_slices": len(done["changed"]), "slices": done["changed"][:60]}}
+    english = result.get("english_text")
     return {"film": str(film), "summary": summary, "flashes": result.get("flashes", [])[:60],
             "steps": result.get("steps", [])[:60],
             "text_reads": flagged[:60], "bars": result.get("bars", [])[:60],
@@ -374,9 +594,15 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
             "blur": (result.get("blur") or {}).get("intervals", [])[:60],
             "soft_slices": (result.get("blur") or {}).get("slices", [])[:60],
             "continuity": {key: flow.get(key, [])[:60] for key in ("splits", "jump_cuts", "short", "repeats")} if flow else {},
+            "language": result.get("language"), **({"english_text": english[:60]} if english is not None else {}),
             "report": str(out / "check.json"), "sheets": result["sheets"], **scope,
-            "note": ("partial: chỉ đọc lại quanh các lát đã đổi (checked), phần còn lại giữ kết quả của lần kiểm tra "
+            "note": ("baseline: chỉ đọc lại phần khác bản dựng nền (checked: lát có hình khác, bản đồ, slide số liệu, CTA, "
+                     "chỗ nối lệch; chữ của phim như thẻ số, lower third chỉ đọc chữ), phần còn lại mang kết quả của lần "
+                     "kiểm tra bản nền sang, đã dời theo CTA (inherited). " if partial is not None and reference is not None
+                     else "partial: chỉ đọc lại quanh các lát đã đổi (checked), phần còn lại giữ kết quả của lần kiểm tra "
                      "trước (since); báo cáo đã gộp nên lần only_changed sau so với bản này. " if partial is not None else "")
+            + ("english_text: chữ tiếng Anh của chính phim (tiêu đề slide số liệu, HUD bản đồ, nút CTA, thẻ kết) trên "
+               "phim tiếng Đức: phải sửa rồi dựng lại. " if english else "")
             + ("overlay: chữ in đè (phụ đề, credit, watermark) phải bỏ; unsure: xem ảnh; physical: chữ trên vật thật "
                      "(biển hiệu, tên tàu) thường giữ được. flashes: khung chớp ở chỗ nối, phải sửa; steps: chuỗi cảnh nhảy đều nhịp "
                      "(timelapse, hyperlapse của nguồn), không tính là lỗi, chỉ xem ảnh nếu nguồn không phải timelapse. "
