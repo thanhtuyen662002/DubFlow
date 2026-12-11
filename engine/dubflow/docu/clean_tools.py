@@ -567,6 +567,12 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
     licensed = visual.nc_sources(load_spec(spec_path(run)), plan or {})
     if licensed:
         summary.update(nc_sources=licensed, clean=False)
+    # What each CTA insert shows (#1243), judged by the rules every slice is judged by: a face, a presenter or an
+    # interview, a banned stretch, a mark, text a check read there. Read from the plan, so always the whole film's.
+    pictures = cta.picture_checks(run, raw, inserts) if raw else []
+    faulty = [item for item in pictures if item["reasons"]]
+    if faulty:
+        summary.update(cta_pictures=len(faulty), clean=False)
     flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")],
                 **({"inherited": True} if item.get("inherited") else {})}
                for item in result.get("reads", [])]
@@ -595,6 +601,7 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
             "soft_slices": (result.get("blur") or {}).get("slices", [])[:60],
             "continuity": {key: flow.get(key, [])[:60] for key in ("splits", "jump_cuts", "short", "repeats")} if flow else {},
             "language": result.get("language"), **({"english_text": english[:60]} if english is not None else {}),
+            **({"cta_pictures": pictures} if pictures else {}),
             "report": str(out / "check.json"), "sheets": result["sheets"], **scope,
             "note": ("baseline: chỉ đọc lại phần khác bản dựng nền (checked: lát có hình khác, bản đồ, slide số liệu, CTA, "
                      "chỗ nối lệch; chữ của phim như thẻ số, lower third chỉ đọc chữ), phần còn lại mang kết quả của lần "
@@ -611,7 +618,10 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
                      "(lát quá ngắn), repeats (cú máy chiếu lại) — lập lại kế hoạch hoặc thêm nguồn. "
                      "Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại"
                      + (". summary.nc_sources: lát dùng nguồn có giấy phép cấm dùng thương mại (NonCommercial); kênh có "
-                        "kiếm tiền thì phải thay hết (plan_visuals {replace}, replace_timeline_clip)" if licensed else ""))}
+                        "kiếm tiền thì phải thay hết (plan_visuals {replace}, replace_timeline_clip)" if licensed else "")
+                     + (". cta_pictures: hình dưới CTA phạm luật như một lát cắt (reasons: face/presenter là người, phỏng "
+                        "vấn; banned, mark, blocked, crossed, nc, no_crop): dựng lại để CTA chọn cảnh khác, hoặc đổi lát "
+                        "ngay trước CTA (replace_timeline_clip) để CTA nối tiếp cú máy đó" if faulty else ""))}
 
 
 # ------------------------------------------------------------------------------------------------------------ renders

@@ -581,7 +581,10 @@ TOOLS = [
           "English words the film still shows (DATA // OVERVIEW, SATELLITE RECON, TARGET LOCK, SUBSCRIBE, the end card's "
           "Footage); the film is then not clean. "
           "summary.nc_sources lists the slices (scene_id:index) showing a source whose licence forbids commercial use, and "
-          "the film is then not clean: a monetized channel must replace them.",
+          "the film is then not clean: a monetized channel must replace them. cta_pictures judges what each CTA insert "
+          "shows by the rules every slice keeps (reasons: face, presenter for a talking head or interview, banned, mark, "
+          "blocked, crossed, nc, no_crop); a picture with reasons is counted in summary.cta_pictures and the film is not "
+          "clean.",
           {"project": _PROJECT, "render": {"type": "string", "description": "A name from list_renders; default documentary.mp4"},
            "checks": {"type": "array", "items": {"type": "string",
                                                  "enum": ["flashes", "text", "read", "bars", "blur", "continuity"]},
