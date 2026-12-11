@@ -94,7 +94,7 @@ def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[
     rows.sort(key=lambda row: (row["soft"], row["start"]))
     soft_seconds = round(sum(row["seconds"] for row in rows if row["soft"]), 1)
     result: dict[str, Any] = {"source_id": source.id, "duration": round(duration, 2), "size": size,
-                              "zmax": clean.zmax_for(*(size or (None, None))), "seconds": clean.tiers(windows),
+                              "zmax": clean.zmax_for(*(size or (None, None)), visual.zoom_cap(run)), "seconds": clean.tiers(windows),
                               "soft_seconds": soft_seconds, "windows": rows, "blocked": blocked}
     if banned:
         result["banned"] = {"seconds": round(sum(b - a for a, b in ingest.union(banned)), 1),
@@ -117,7 +117,7 @@ def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[
                  for row in rows[:48]]
         result["sheets"] = sheets.build(ffmpeg, source.video, items, folder, "windows")
     if not windows:
-        result["note"] = visual.no_clean_warning(source.id)
+        result["note"] = visual.no_clean_warning(source.id, visual.zoom_cap(run), clean.zmax_for(*(size or (None, None))))
     elif soft_seconds:
         result["note"] = (f"{soft_seconds:.0f} s cửa sổ sạch của {source.id} sẽ mờ/phóng to/nén khối trên phim 1080p (soft): "
                           "kế hoạch chỉ dùng chúng sau mọi cảnh nét, xếp cuối danh sách")
