@@ -844,7 +844,7 @@ def _known(_source: str) -> bool:
 class Footage:
     """What ``pick_picture`` may know of the sources: clean windows, shot cuts and lengths, the ones it may not use, and
     what the clean film's rules say of a picture (#1243): ``faults(source, start, end, crop)``, the reasons it breaks
-    one (``picture_faults``); ``avoid(source, crop)``, the stretches no picture of that source framed by that crop may
+    one (``picture_rules``); ``avoid(source, crop)``, the stretches no picture of that source framed by that crop may
     show; ``known(source)``, whether its faces were scanned or marked by hand (a source never scanned may show anyone,
     so it comes last)."""
     windows: Callable[[str], list[list[float]]]
@@ -1034,6 +1034,7 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
                     "note": f"không còn cảnh sạch chưa dùng: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s, khung chặt hơn"}
     # 6. Then the same from the slice's start, the shot either side allowed (a jump cut, as before #1243); and when
     # nothing keeps every rule, the farthest footage that shows no person and is not NonCommercial, its faults said.
+    people = False
     for relaxed in (False, True):
         for piece in far:
             source = str(piece["source_id"])
@@ -1043,7 +1044,9 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
             if a + seconds > min(shot_end, footage.durations.get(source, math.inf)):
                 continue
             reasons = footage.faults(source, a, a + seconds, crop)
-            if (any(reason.split(":")[0] in RESCUE_NEVER for reason in reasons) if relaxed else reasons):
+            never = any(reason.split(":")[0] in RESCUE_NEVER for reason in reasons)
+            people = people or never
+            if never or (reasons and not relaxed):
                 continue
             if not reasons:
                 return {"tier": "repeat", "source_id": source, "start": round(a, 3), "end": round(a + seconds, 3), "crop": crop,
@@ -1054,8 +1057,9 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
             return {"tier": "rescue", "source_id": source, "start": round(a, 3), "end": round(a + seconds, 3), "crop": crop,
                     "zoom": list(REPEAT_PULL), "risks": reasons,
                     "note": f"không còn cảnh nào giữ đủ luật: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s ({', '.join(reasons)})"}
-    if far:
-        raise DocuError(f"Không có cảnh quay nào không có người (mặt, người dẫn, phỏng vấn) đủ dài cho {KIND_VI[insert.kind]}: "
+    if people:
+        raise DocuError(f"Không có cảnh quay nào đủ dài cho {KIND_VI[insert.kind]} mà không có người (mặt, người dẫn, phỏng vấn) "
+                        "và được dùng thương mại: "
                         "thêm nguồn cảnh quay (add_sources) hoặc tắt CTA này bằng set_cta")
     raise DocuError("Không có cảnh quay nào đủ dài cho phần chèn CTA (phim chỉ có ảnh tĩnh, bản đồ hoặc đồ họa)")
 
