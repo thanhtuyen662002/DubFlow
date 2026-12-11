@@ -148,7 +148,7 @@ class Core:
                                                         array, ctypes.byref(compiled)), f"compiling for {device}")
         finally:
             lib.c.ov_model_free(model)
-        return CompiledModel(lib, compiled, inputs, outputs, self)
+        return CompiledModel(lib, compiled, inputs, outputs, self, device)
 
 
 def _port_names(lib: Library, model: ctypes.c_void_p) -> tuple[list[str], list[str]]:
@@ -172,8 +172,9 @@ def _port_names(lib: Library, model: ctypes.c_void_p) -> tuple[list[str], list[s
 
 
 class CompiledModel:
-    def __init__(self, lib: Library, handle: ctypes.c_void_p, inputs: list[str], outputs: list[str], core: Core) -> None:
-        self.lib, self.handle, self.inputs, self.outputs = lib, handle, inputs, outputs
+    def __init__(self, lib: Library, handle: ctypes.c_void_p, inputs: list[str], outputs: list[str], core: Core,
+                 device: str = "") -> None:
+        self.lib, self.handle, self.inputs, self.outputs, self.device = lib, handle, inputs, outputs, device
         self._core = core  # the core outlives its compiled models
 
     def property(self, key: str) -> str:
@@ -199,6 +200,7 @@ class Request:
 
     def __init__(self, model: CompiledModel, handle: ctypes.c_void_p) -> None:
         self.model, self.handle, self.lib = model, handle, model.lib
+        self.device = model.device  # what runtime.Pool takes out after a failure
 
     def get_inputs(self) -> list[Any]:
         return [SimpleNamespace(name=name) for name in self.model.inputs]

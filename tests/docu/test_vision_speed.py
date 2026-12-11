@@ -119,6 +119,29 @@ class RuntimeTests(unittest.TestCase):
         second = pool._take()  # the failed one does not count against the size
         self.assertIsNot(first, second)
 
+    def test_a_failing_gpu_leaves_the_pool_and_its_work_goes_to_the_cpu(self):
+        class Broken(FakeSession):
+            device = "GPU"
+
+            def run(self, _names, _feeds):
+                raise RuntimeError("device lost")
+
+        cpu = FakeSession()
+        cpu.device = "CPU"
+        pool = runtime.Pool.ready([cpu, Broken(), Broken()])  # the last one in is taken first
+        frame = np.zeros((1, 3, 32, 32), np.float32)
+        with mock.patch("sys.stderr"):
+            for _ in range(4):
+                self.assertEqual(pool.run(None, {"x": frame})[0].shape, (1, 1, 32, 32))
+        self.assertIn("device lost", pool.failed["GPU"])
+        alone = runtime.Pool.ready([Broken()])
+        with self.assertRaises(RuntimeError):
+            alone.run(None, {"x": frame})
+        cpu_only = runtime.Pool.ready([type("Bad", (FakeSession,), {"device": "CPU", "run": Broken.run})()])
+        with self.assertRaises(RuntimeError):  # a CPU failure is the scan's failure
+            cpu_only.run(None, {"x": frame})
+        self.assertEqual(cpu_only.failed, {})
+
     def test_ordered_map_keeps_the_order_and_closes_its_source(self):
         closed = []
 

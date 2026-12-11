@@ -11,10 +11,11 @@ on the machine needs), and the frame decoding, the pre- and post-processing wait
 * a model is held as a :class:`Pool` of sessions, each with a share of the thread budget and thread pools that do not
   spin, safe to call from several threads at once;
 * the callers feed frames through :func:`ordered_map`, ``workers`` frames in flight, results in frame order, while
-  FFmpeg decodes the next frames in its own process.
-
-Where the models run (``DUBFLOW_VISION_DEVICE``, see :func:`placement`): the CPU through ONNX Runtime, the default and
-the fallback of every other device, or OpenVINO on an Intel GPU or CPU from its pinned pack (``openvino.py``).
+  FFmpeg decodes the next frames in its own process;
+* where the install allows it, the sessions are OpenVINO infer requests (``openvino_c.py``) from the verified pack
+  (``accelerator/openvino.py``): on the CPU, and on an Intel GPU too, in float32, so the boxes, readings and faces are
+  ONNX Runtime's to float rounding. ``DUBFLOW_VISION_DEVICE`` chooses (:func:`pool`); ONNX Runtime's CPU build is the
+  fallback of every failure.
 """
 from __future__ import annotations
 
@@ -59,9 +60,16 @@ def split(budget: int) -> tuple[int, int]:
     return workers, max(1, budget // workers)
 
 
+def _gpu(device: Any) -> bool:
+    return isinstance(device, str) and device.upper().startswith("GPU")
+
+
 class Pool:
     """Up to ``size`` sessions made by ``make`` on demand, used like one ONNX Runtime session from any number of
-    threads: each ``run`` takes a free session (or makes one while fewer than ``size`` exist, else waits for one)."""
+    threads: each ``run`` takes a free session (or makes one while fewer than ``size`` exist, else waits for one).
+
+    A session of a GPU (its ``device``) that fails a run takes that GPU out of the pool for good: the run is repeated
+    on the pool's other sessions, which serve the rest of the work. A failure with no other device left is raised."""
 
     def __init__(self, make: Callable[[], Any], size: int, *, first: Any = None) -> None:
         self._make = make
@@ -71,6 +79,8 @@ class Pool:
         self.first = first if first is not None else make()
         self._made = 1
         self._free.put(self.first)
+        self._live: dict[Any, int] = {getattr(self.first, "device", None): 1}
+        self.failed: dict[str, str] = {}
 
     @classmethod
     def ready(cls, sessions: Iterable[Any]) -> "Pool":
@@ -81,6 +91,8 @@ class Pool:
         made = cls(lambda: items[0], len(items), first=items[0])
         for item in items[1:]:
             made._free.put(item)
+            device = getattr(item, "device", None)
+            made._live[device] = made._live.get(device, 0) + 1
         made._made = len(items)
         return made
 
@@ -103,11 +115,26 @@ class Pool:
         return self._free.get()
 
     def run(self, output_names: Any, feeds: dict[str, Any], *args: Any) -> Any:
-        session = self._take()
-        try:
-            return session.run(output_names, feeds, *args)
-        finally:
+        while True:
+            session = self._take()
+            device = getattr(session, "device", None)
+            if device in self.failed:
+                continue  # a session of a failed GPU: dropped
+            try:
+                result = session.run(output_names, feeds, *args)
+            except Exception as error:
+                with self._lock:
+                    others = any(count for other, count in self._live.items() if other != device and other not in self.failed)
+                    retire = _gpu(device) and others
+                    if retire:
+                        self.failed.setdefault(device, f"{type(error).__name__}: {error}"[:300])
+                if not retire:
+                    self._free.put(session)
+                    raise
+                _say(f"{device} failed ({self.failed[device]}); the other devices carry on")
+                continue
             self._free.put(session)
+            return result
 
     def get_inputs(self) -> Any:
         return self.first.get_inputs()
