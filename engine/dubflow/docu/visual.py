@@ -541,10 +541,15 @@ def set_shot_sizes(run_dir: Path, source_id: Any, sizes: Any = None, *, clear: b
 
 
 def with_sizes(run_dir: Path, sources: list[matcher.Source]) -> list[matcher.Source]:
-    """``sources`` with the shot sizes tagged for them (#1254)."""
+    """``sources`` with the shot sizes tagged for them (#1254) and the colour layouts their look scans cached (#1255)."""
     tagged = load_shot_sizes(run_dir)
-    return [replace(source, sizes=tuple((float(a), float(b), str(size)) for a, b, size in tagged[source.id]))
-            if source.id in tagged else source for source in sources]
+    result = []
+    for source in sources:
+        if source.id in tagged:
+            source = replace(source, sizes=tuple((float(a), float(b), str(size)) for a, b, size in tagged[source.id]))
+        layout = look.layout_of(look.load_layout(context_path(run_dir, source.id).with_name(look.LAYOUT_SCAN)))
+        result.append(replace(source, layout=layout) if layout is not None else source)
+    return result
 
 
 # A shot sheet page (``get_source_sheet``): this many shots, each shown by its middle frame.

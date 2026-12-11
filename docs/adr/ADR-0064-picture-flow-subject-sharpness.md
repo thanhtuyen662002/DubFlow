@@ -178,3 +178,20 @@ These rules never fail a plan. The plan records:
 - each footage slice's `size`;
 - the tags in `sources[].sizes`;
 - a `variety` summary: tagged, aerial and water share, longest aerial run, spec sentences.
+
+## Amendment (#1255): look-alike repeats
+
+A shot is a stretch between two scdet cuts. Two different shots can still show the same picture: a long hover cut into several shots, or one take used twice minutes apart in its source. Until now `REVISIT_GAP` and `MAX_SHOWINGS` treated them as strangers. The feedback analysis of films 01–06 counted them as repeats when their 16 × 9 colour layouts correlate 0.9 or more.
+
+- **Layout scan.** The looker now also caches `layout_scan.json` next to each source's look scan: a 16 × 9 RGB thumbnail once a second (`look.LAYOUT_*`), keyed by the video's identity.
+  - On a 114 s Bilibili source the scan takes 5 s.
+  - A failed or empty FFmpeg run is never cached, and the plan goes on without a layout.
+- **Layout.** `look.Layout` standardises each thumbnail over its 432 values. Two source moments are alike at a correlation of `ALIKE` (0.9) or more.
+  - On that source, seconds 68 and 77 (the same tokamak interior under different captions) are alike.
+- **Planning.** `matcher.Source.layout` holds the layout, which `visual.with_sizes` reads from the cache. `_Flow.kin` finds the earlier shots of the source whose slices show the picture of a candidate's middle. Each such shot counts as the candidate's own shot:
+  - it may come back only `REVISIT_GAP` later in a round allowing revisits, never within `SPLIT_WINDOW`, and at most `MAX_SHOWINGS` times;
+  - showing it adds a showing to that shot.
+- **Repair.** `_Around` applies the same rule to the slices after the one being replaced.
+- **Takes.** The take a run of slices carries on is not a repeat of itself: a slice starting `TAKE_GAP` (−0.6 to 1.2 s of source) after the one before it, in the same source, continues the take, across a cut too.
+- **Risk report.** `risks` reads the layouts and names a slice `look_alike` when it shows the picture of another shot of its source less than `REVISIT_GAP` after that shot left the screen. `verify_clean_plan` then replaces it like any other reason.
+- A source without a layout plans as before.

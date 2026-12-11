@@ -14,6 +14,10 @@ source ``LOOK_FPS`` times a second at its own resolution (at most ``LOOK_WIDTH``
 * ``dx, dy``: the global motion since the previous sample (phase correlation of small grey thumbnails), as frame
   fractions per second (a pan to the right moves the picture left: ``dx`` < 0).
 
+The looker also keeps each source's colour layout (#1255, ``layout_scan.json``): a 16 × 9 RGB thumbnail once a second.
+Two moments whose layouts correlate ``ALIKE`` or more show the same picture (``Layout``): a long hover cut into several
+shots, or one take used twice minutes apart in its source, which the matcher then counts as one shot.
+
 ``window_quality`` turns the samples of a stretch and the crop the film shows of it into what the film will look like:
 how many source pixels span the 1920-pixel output (``upscale``), the edge width at the output's scale, the blocks,
 and whether the stretch is ``soft`` against an absolute limit and against its own source's baseline.
@@ -35,6 +39,14 @@ STEP = 8             # every 8th row and column is measured for edges (4th for t
 MIN_EDGES = 400      # fewer strong edges than this: a flat frame (sky, fog), its edge width is not judged
 FLAT_TEX = 1.5
 THUMB = (64, 36)
+# The colour layout (#1255): a LAYOUT_W x LAYOUT_H RGB thumbnail LAYOUT_FPS times a second, cached as LAYOUT_SCAN.
+LAYOUT_SCAN = "layout_scan.json"
+LAYOUT_RECIPE = "layout-v1"
+LAYOUT_W, LAYOUT_H = 16, 9
+LAYOUT_FPS = 1.0
+# Two layouts whose correlation (each standardised over its 432 values) is this or more show the same picture: the
+# measure of the feedback analysis on films 01-06 (epic #1253).
+ALIKE = 0.9
 # A stretch is soft when its edge width at the film's scale passes SOFT_EDGE, when it is SOFT_REL times its source's
 # usual width, or when fewer than 1920 / MAX_UPSCALE source pixels span the output.
 SOFT_EDGE = 4.0
@@ -231,10 +243,135 @@ def scan(video: Path, *, ffmpeg: Path, cache: Path, identity: dict[str, Any], fr
 
 
 def looker(ffmpeg: Path) -> Callable[[Path, float, Path, Callable[[], bool]], dict[str, Any]]:
-    """The plan's look scanner (``visual.Looker``) over the bundled FFmpeg."""
+    """The plan's look scanner (``visual.Looker``) over the bundled FFmpeg; it also caches the source's colour layout
+    next to its look scan (``LAYOUT_SCAN``), which a failure leaves out."""
+    import subprocess
+
     def run(video: Path, duration: float, cache: Path, cancelled: Callable[[], bool]) -> dict[str, Any]:
-        return scan(video, ffmpeg=ffmpeg, cache=cache, identity=identity_of(video), cancelled=cancelled, duration=duration)
+        value = scan(video, ffmpeg=ffmpeg, cache=cache, identity=identity_of(video), cancelled=cancelled, duration=duration)
+        try:
+            layout_scan(video, ffmpeg=ffmpeg, cache=cache.with_name(LAYOUT_SCAN), identity=layout_identity(video),
+                        cancelled=cancelled)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return value
     return run
+
+
+# ----------------------------------------------------------------------------------------------------- the layout
+class Layout:
+    """A source's colour layout once a second (#1255): whether two of its moments show the same picture."""
+
+    def __init__(self, frames: bytes) -> None:
+        import numpy as np
+
+        size = LAYOUT_W * LAYOUT_H * 3
+        self.count = len(frames) // size
+        data = np.frombuffer(frames[:self.count * size], np.uint8).reshape(self.count, size).astype(np.float32)
+        data -= data.mean(axis=1, keepdims=True)
+        data /= data.std(axis=1, keepdims=True) + 1e-6
+        self._data = data
+        self._rows: dict[int, Any] = {}
+
+    def index(self, t: float) -> int:
+        return min(self.count - 1, max(0, int(round(t * LAYOUT_FPS))))
+
+    def _row(self, index: int) -> Any:
+        row = self._rows.get(index)
+        if row is None:
+            row = self._rows[index] = (self._data @ self._data[index]) / self._data.shape[1]
+        return row
+
+    def correlation(self, a: float, b: float) -> float:
+        """How alike the pictures at source times ``a`` and ``b`` are, -1 to 1."""
+        return float(self._row(self.index(a))[self.index(b)]) if self.count else 0.0
+
+    def alike(self, a: float, b: float) -> bool:
+        """Whether the source shows the same picture at ``a`` and at ``b`` (correlation ``ALIKE`` or more)."""
+        return self.count > 0 and self.correlation(a, b) >= ALIKE - 1e-9
+
+
+def layout_identity(video: Path) -> dict[str, Any]:
+    stat = video.stat()
+    return {"recipe": LAYOUT_RECIPE, "video": str(video), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
+            "fps": LAYOUT_FPS, "layout": [LAYOUT_W, LAYOUT_H]}
+
+
+def load_layout(cache: Path, identity: dict[str, Any] | None = None) -> bytes | None:
+    """The cached layout frames (``LAYOUT_W`` x ``LAYOUT_H`` x 3 bytes each), or None (none, unreadable, stale)."""
+    import base64
+    import binascii
+
+    try:
+        saved = json.loads(cache.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(saved, dict) or not isinstance(saved.get("frames"), str):
+        return None
+    if saved.get("size") != [LAYOUT_W, LAYOUT_H] or (identity is not None and saved.get("identity") != identity):
+        return None
+    try:
+        return base64.b64decode(saved["frames"], validate=True)
+    except (binascii.Error, ValueError):
+        return None
+
+
+def layout_of(frames: bytes | None) -> Layout | None:
+    """The ``Layout`` of cached frames; None without frames or without numpy."""
+    if not frames:
+        return None
+    try:
+        return Layout(frames)
+    except ImportError:
+        return None
+
+
+def layout_frames(ffmpeg: Path, video: Path, cancelled: Callable[[], bool]) -> bytes:
+    """``video``'s RGB layout thumbnails, ``LAYOUT_FPS`` a second, concatenated; ValueError when FFmpeg fails or
+    decodes nothing (never cached)."""
+    import subprocess
+    import sys
+    from engine.dubflow.product.job import Cancelled
+
+    command = [str(ffmpeg), "-nostdin", "-v", "error", "-i", str(video), "-an", "-sn", "-dn", "-vf",
+               f"fps={LAYOUT_FPS:g},scale={LAYOUT_W}:{LAYOUT_H}:flags=area,format=rgb24", "-f", "rawvideo", "pipe:1"]
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
+    chunks: list[bytes] = []
+    try:
+        while True:
+            if cancelled():
+                raise Cancelled()
+            chunk = process.stdout.read(LAYOUT_W * LAYOUT_H * 3 * 64)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        code = process.wait()
+    finally:
+        process.stdout.close()
+        if process.poll() is None:
+            process.kill()
+        process.wait()
+    data = b"".join(chunks)
+    if code or len(data) < LAYOUT_W * LAYOUT_H * 3:
+        raise ValueError(f"FFmpeg gave no colour layout for {video.name} (exit {code})")
+    return data
+
+
+def layout_scan(video: Path, *, ffmpeg: Path, cache: Path, identity: dict[str, Any],
+                cancelled: Callable[[], bool] = lambda: False,
+                frame_reader: Callable[[Path, Path, Callable[[], bool]], bytes] = layout_frames) -> bytes:
+    """The source's layout frames, cached by the video's identity."""
+    import base64
+    from .project import write_json
+
+    saved = load_layout(cache, identity)
+    if saved is not None:
+        return saved
+    frames = frame_reader(ffmpeg, video, cancelled)
+    write_json(cache, {"schema_version": 1, "identity": identity, "fps": LAYOUT_FPS, "size": [LAYOUT_W, LAYOUT_H],
+                       "frames": base64.b64encode(frames).decode("ascii")})
+    return frames
 
 
 # ------------------------------------------------------------------------------------------------------- judgement

@@ -385,7 +385,8 @@ TOOLS = [
           "every project source with its creator and licence (noncommercial true when the licence forbids commercial use; "
           "in_plan false for one added after the plan); nc_sources lists those the plan shows, with the slices "
           "(scene_id:index) that show them. risks: how many slices break a hard rule of the clean film and why (nc, banned "
-          "with its kind, face, presenter, no_crop, mark, crossed, split, jump_cut, repeat, off_subject), each slice at risk "
+          "with its kind, face, presenter, no_crop, mark, crossed, split, jump_cut, repeat, look_alike: the same picture as "
+          "another shot of its source less than 60 s before, off_subject), each slice at risk "
           "with its reasons (also on the slice). unplaced_graphics: "
           "planned maps and data slides no slice draws (e.g. a cut edit took them out); they are not in the film, and a "
           "data slide's scene shows its number card instead. narration_pace: the narration's words per minute.",
