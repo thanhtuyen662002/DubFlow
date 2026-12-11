@@ -11,7 +11,8 @@ off).
   sliding in) and LOWER_THIRD bars (bottom left) while their scene is
   narrated. The hook's first number and any number compared with a US landmark
   ("≈ 150 American football fields") get the big "hero" callout instead: a
-  large value at the left, after an accent bar, at most one per act;
+  large value at the left, after an accent bar, at most one per act. Their words are never cut (#1269): a title or a
+  note too long for its room goes onto a second line and is set smaller (``textfit``);
 * captions: the film's captions (``captions_en.srt``, ``captions_de.srt``) burned at the bottom, above a letterbox bar;
 * music: a quiet synthesized bed per chapter mood (no third-party audio, so no
   licence to clear), or the user's own track, ducked under the narration;
@@ -24,11 +25,12 @@ slice whose picture and overlay did not change.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 from typing import Any, Sequence
 
+from . import textfit
 from .context import parse_srt
 from .project import DocuError, captions_name, work_dir, write_json
 from .units import BENCHMARKS, BENCHMARKS_DE
@@ -127,12 +129,34 @@ class Event:
     pos: tuple[int, int] | None = None
     # Slides in from this many pixels to the side (negative: from the left) where the event really starts.
     slide: int = 0
+    # Set at this size (px) instead of the style's, when its words needed a smaller size to fit (#1269).
+    size: int | None = None
 
 
 SLIDE_MS = 350
 CARD_SLIDE = 70
 HERO_SLIDE = -90
 ACCENT_WIDTH = 8
+# The room (px) a card's words may take (#1269): the hero from its left edge to well short of the frame's right edge,
+# a number card from the right margin to near the frame's middle, a lower-third across most of the frame.
+HERO_ROOM, CARD_ROOM, THIRD_ROOM = 1500, 820, 1400
+# Per style: the size in px (the style's), bold, at most this many lines, the smallest share of the size it may take,
+# and how far the next row starts below a one-line row at full size.
+FITS: dict[str, tuple[int, bool, int, float, int]] = {
+    "HeroTitle": (40, True, 2, 0.8, 56), "HeroValue": (132, True, 1, 0.6, 150), "HeroSub": (40, False, 2, 0.8, 54),
+    "CardTitle": (34, True, 2, 0.8, 54), "CardValue": (84, True, 1, 0.6, 104), "CardSub": (32, False, 2, 0.8, 50),
+    "ThirdTitle": (44, True, 1, 0.7, 52), "ThirdValue": (34, False, 1, 0.7, 52),
+}
+LINE_SPACING = 1.2
+
+
+def fitted(style: str, words: str, room: float) -> tuple[str, int | None, int]:
+    """``words`` in ``style`` fitted to ``room`` px (#1269): the text with its line breaks, the smaller size when it
+    needed one (else None), and how far the next row starts below it."""
+    size, bold, lines, smallest, row = FITS[style]
+    found = textfit.fit(words, size, room, lines=lines, smallest=smallest, bold=bold)
+    height = row * found.size / size + (len(found.lines) - 1) * found.size * LINE_SPACING
+    return found.text, (found.size if found.size != size else None), int(round(height))
 # Landmark names (any alias) that make a callout a hero: the US ones and, for a German film, the DACH ones (#1184).
 _LANDMARKS = tuple(alias.casefold() for benchmark in BENCHMARKS + BENCHMARKS_DE for alias in benchmark.aliases)
 
@@ -206,9 +230,11 @@ def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, s
                 start, end = begin + 0.4, min(stop, begin + 0.4 + LOWER_THIRD_SECONDS)
                 y = HEIGHT - bar - 120
                 if title:
-                    events.append(Event(start, end, "ThirdTitle", title, (110, y - (52 if value else 0))))
+                    text, size, _ = fitted("ThirdTitle", title, THIRD_ROOM)
+                    events.append(Event(start, end, "ThirdTitle", text, (110, y - (52 if value else 0)), size=size))
                 if value:
-                    events.append(Event(start, end, "ThirdValue", value, (110, y)))
+                    text, size, _ = fitted("ThirdValue", value, THIRD_ROOM)
+                    events.append(Event(start, end, "ThirdValue", text, (110, y), size=size))
             elif value or title:
                 start, end = begin + 0.6, min(stop, begin + 0.6 + CALLOUT_SECONDS)
                 hero = not hero_done and is_hero(graphic, kind, cards == 0)
@@ -216,22 +242,26 @@ def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, s
                 if hero:
                     hero_done = 1
                     # Large, at the left, under the frame's middle: title, value, comparison, after a tall accent bar.
-                    x, y = 170, max(bar + 70, 520 - (60 if subtext else 0))
-                    rows = [(style, words) for style, words in (("HeroTitle", title.upper()), ("HeroValue", value), ("HeroSub", subtext)) if words]
-                    height = sum({"HeroTitle": 56, "HeroValue": 150, "HeroSub": 54}[style] for style, _ in rows)
+                    rows = [(style, *fitted(style, words, HERO_ROOM)) for style, words in
+                            (("HeroTitle", title.upper()), ("HeroValue", value), ("HeroSub", subtext)) if words]
+                    height = sum(row for *_, row in rows)
+                    # A second line moves the block up by its height, so it stays under the frame's middle.
+                    extra = height - sum(FITS[style][4] for style, *_ in rows)
+                    x, y = 170, max(bar + 70, 520 - (60 if subtext else 0) - extra)
                     events.append(Event(start, end, "Accent", _bar(height - 14), (x - 34, y + 6), HERO_SLIDE))
-                    for style, words in rows:
-                        events.append(Event(start, end, style, words, (x, y), HERO_SLIDE))
-                        y += {"HeroTitle": 56, "HeroValue": 150, "HeroSub": 54}[style]
+                    for style, text, size, row in rows:
+                        events.append(Event(start, end, style, text, (x, y), HERO_SLIDE, size))
+                        y += row
                     continue
                 x, y = WIDTH - 110, bar + 70
-                rows = [(style, words) for style, words in (("CardTitle", title.upper()), ("CardValue", value), ("CardSub", subtext)) if words]
-                height = sum({"CardTitle": 54, "CardValue": 104, "CardSub": 50}[style] for style, _ in rows)
+                rows = [(style, *fitted(style, words, CARD_ROOM)) for style, words in
+                        (("CardTitle", title.upper()), ("CardValue", value), ("CardSub", subtext)) if words]
+                height = sum(row for *_, row in rows)
                 # The accent bar just right of the cards' boxes, as tall as all of them.
                 events.append(Event(start, end, "Accent", _bar(height + 10), (x + 18, y - 16), CARD_SLIDE))
-                for style, words in rows:
-                    events.append(Event(start, end, style, words, (x, y), CARD_SLIDE))
-                    y += {"CardTitle": 54, "CardValue": 104, "CardSub": 50}[style]
+                for style, text, size, row in rows:
+                    events.append(Event(start, end, style, text, (x, y), CARD_SLIDE, size))
+                    y += row
     # A scene too short to read a card in gets none.
     return [event for event in events if event.end - event.start >= 1.0]
 
@@ -260,7 +290,7 @@ def clear_spans(events: Sequence[Event], spans: Sequence[tuple[float, float]]) -
                     else:
                         start = b
         if end - start >= 1.0:
-            kept.append(Event(start, end, event.style, event.text, event.pos, event.slide))
+            kept.append(replace(event, start=start, end=end))
     return kept
 
 
@@ -309,6 +339,8 @@ def dialogue(event: Event, *, fade_in: bool, fade_out: bool) -> str:
         tags += (f"\\move({x + event.slide},{y},{x},{y},0,{SLIDE_MS})" if event.slide and fade_in else f"\\pos({x},{y})")
     if fade_in or fade_out:
         tags += f"\\fad({FADE_MS if fade_in else 0},{FADE_MS if fade_out else 0})"
+    if event.size:
+        tags += f"\\fs{event.size}"
     # A drawing (the accent bar) is ASS markup already; everything else is plain text.
     text = event.text if event.style == "Accent" else _ass_text(event.text)
     text = ("{" + tags + "}" if tags else "") + text
@@ -321,7 +353,7 @@ def overlay_rows(events: Sequence[Event], at: float, seconds: float) -> list[str
     for event in events:
         if event.start >= at + seconds - 1e-3 or event.end <= at + 1e-3:
             continue
-        local = Event(max(event.start, at) - at, min(event.end, at + seconds) - at, event.style, event.text, event.pos, event.slide)
+        local = replace(event, start=max(event.start, at) - at, end=min(event.end, at + seconds) - at)
         rows.append(dialogue(local, fade_in=event.start >= at - 1e-3, fade_out=event.end <= at + seconds + 1e-3))
     return rows
 

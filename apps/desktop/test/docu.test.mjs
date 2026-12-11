@@ -446,9 +446,15 @@ assert.equal(parseMcpActivity({ updated: "x", current: null, recent: [] }).curre
 // #1194 (ADR-0070): CHART and ROUTE graphics on the page, in the editor, from the page's AI and in the plan.
 {
   const {
-    CHART_LIMITS, GRAPHIC_NAMES, GRAPHIC_TYPES, chartText, drawnName, drawnScenes, normalizeChart, normalizeGraphic, normalizeRoute,
+    CHART_LIMITS, GRAPHIC_NAMES, GRAPHIC_TYPES, chartText, cutWords, drawnName, drawnScenes, normalizeChart, normalizeGraphic, normalizeRoute,
     parseChartText, parseRouteText, routeText,
   } = await import("../src/features/docu/model.ts");
+  // #1269: words over a limit are shortened at a word with "…", as the engine's textfit.cut_words, never cut mid-word.
+  assert.equal(cutWords("Dec 2017", 40), "Dec 2017");
+  assert.equal(cutWords("Core stage arrives at the Vehicle Assembly Building: Dec 2017", 40), "Core stage arrives at the Vehicle…");
+  assert.equal(cutWords("x".repeat(50), 40), "x".repeat(39) + "…");
+  assert.equal(normalizeGraphic({ type: "METRIC_CALLOUT", title: "t", value: "1", subtext: "word ".repeat(40) }).subtext,
+    "word ".repeat(23).trim() + "…");
   const { CHART_RULES, chapterRequest } = await import("../src/features/docu/ai.ts");
   assert.deepEqual(GRAPHIC_TYPES.slice(3, 5), ["CHART", "ROUTE"]);
   assert.equal(GRAPHIC_NAMES.CHART, "Biểu đồ");

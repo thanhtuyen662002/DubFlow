@@ -25,6 +25,8 @@ from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError
 
+from . import textfit
+
 WIDTH, HEIGHT, FPS = 1920, 1080, 30
 # The film is HD, which players and YouTube read as BT.709. FFmpeg turns untagged RGB into YUV with the BT.601 matrix,
 # so the drawn pictures came out shifted (RGB (200, 60, 40) read back as (212, 72, 36), #1089): they are converted
@@ -59,6 +61,14 @@ def event(start: float, end: float, text: str, style: str = "Draw", layer: int =
 
 def escape(text: str) -> str:
     return str(text).replace("\\", "\\\\").replace("{", "(").replace("}", ")").replace("\n", " ")
+
+
+def fit_text(text: str, size: int, room: float, *, lines: int = 2, smallest: float = 0.75, bold: bool = False,
+             mono: bool = False) -> tuple[str, int]:
+    """``text`` escaped for ASS on at most ``lines`` lines no wider than ``room`` px, and the size (px) it is set at
+    (``textfit``, #1269): never cut, set smaller and onto more lines instead."""
+    found = textfit.fit(text, size, room, lines=lines, smallest=smallest, bold=bold, mono=mono)
+    return "\\N".join(escape(line) for line in found.lines), found.size
 
 
 def colour(hex_rgb: str, alpha: int = 0) -> str:

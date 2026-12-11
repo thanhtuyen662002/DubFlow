@@ -10,6 +10,9 @@ A ``ROUTE`` holds a journey: its mode and 2–8 named stops with coordinates, in
 
 ``script.check`` keeps what is usable and notes what it dropped; the picture planner draws charts as data slides
 (``chartslides``) and routes as route maps. Nothing here draws or reads files, so the script check stays light.
+
+A label, a cell or a stop's name longer than its limit is shortened at a word with "…" and noted, never cut mid-word
+(#1269); ``label_room`` is where a slide draws a point's label, so the check warns about a label too long for it.
 """
 from __future__ import annotations
 
@@ -18,6 +21,8 @@ import re
 from typing import Any, Sequence
 import unicodedata
 
+from . import textfit
+
 CHART_STYLES = ("line", "bar", "table")
 ROUTE_MODES = ("road", "rail", "ship", "flight", "walk")
 MIN_POINTS = 2
@@ -25,7 +30,11 @@ MAX_POINTS = {"line": 12, "bar": 8}
 MIN_COLUMNS, MAX_COLUMNS = 2, 4
 MIN_ROWS, MAX_ROWS = 2, 6
 MIN_STOPS, MAX_STOPS = 2, 8
-LABEL_CHARS, UNIT_CHARS, CELL_CHARS, STOP_CHARS = 24, 24, 32, 40
+LABEL_CHARS, UNIT_CHARS, CELL_CHARS, STOP_CHARS = 40, 24, 40, 40
+# Where chartslides draws a point's label (#1269): a line chart's points span LINE_SPAN px, standing bars BAR_SPAN px,
+# a lying bar's label has ROW_ROOM px at the left; labels this short or shorter let the bars stand.
+FRAME_W = 1920
+LINE_SPAN, BAR_SPAN, ROW_ROOM, SHORT_LABEL = FRAME_W - 550, FRAME_W - 440, 510, 8
 # A route is drawn on one Web Mercator view: at a zoom from 2 to 15, every stop within this many pixels across and
 # down (the 1920×1080 frame less the header above and room for the stop names around the line).
 MIN_ZOOM, MAX_ZOOM = 2, 15
@@ -42,7 +51,22 @@ def _text(value: Any, limit: int) -> str:
     if type(value) is not str:
         return ""
     value = "".join(" " if unicodedata.category(c) == "Cc" else c for c in value)
-    return re.sub(r"\s+", " ", value).strip()[:limit]
+    return textfit.cut_words(re.sub(r"\s+", " ", value).strip(), limit)[0]
+
+
+def _long(value: Any, limit: int) -> bool:
+    """Whether a label, a cell or a name is longer than ``limit`` (``_text`` shortens it)."""
+    return len(_text(value, 10 ** 6)) > limit
+
+
+def label_room(style: str, labels: Sequence[str]) -> tuple[int, float, int]:
+    """(size px, room px, at most lines) of a ``line`` or ``bar`` chart's point label as chartslides draws it."""
+    count = max(1, len(labels))
+    if style == "line":
+        return 28, LINE_SPAN / max(1, count - 1) * (1 if count <= SHORT_LABEL else 2) * 0.92, 2
+    if all(len(label) <= SHORT_LABEL for label in labels):
+        return (32 if count <= 6 else 28), BAR_SPAN / count * 0.92, 2
+    return (34 if count <= 6 else 30), float(ROW_ROOM), 2
 
 
 def _number(value: Any) -> float | None:
@@ -61,6 +85,7 @@ def chart(value: Any) -> tuple[dict[str, Any] | None, list[str]]:
     if style == "table":
         raw_columns = value.get("columns") if type(value.get("columns")) is list else []
         columns = [_text(column, LABEL_CHARS) for column in raw_columns]
+        long = sum(_long(column, LABEL_CHARS) for column in raw_columns[:MAX_COLUMNS])
         if len(columns) > MAX_COLUMNS:
             notes.append(f"Bảng có tối đa {MAX_COLUMNS} cột; đã bỏ các cột sau")
             columns = columns[:MAX_COLUMNS]
@@ -69,6 +94,7 @@ def chart(value: Any) -> tuple[dict[str, Any] | None, list[str]]:
         rows, dropped = [], 0
         for raw in value.get("rows") if type(value.get("rows")) is list else []:
             cells = [_text(cell, CELL_CHARS) for cell in raw] if type(raw) is list else []
+            long += sum(_long(cell, CELL_CHARS) for cell in raw) if type(raw) is list else 0
             # A row longer than the header lost its extra cells to the column cut above.
             cells = cells[:len(columns)] if len(raw_columns) > MAX_COLUMNS and type(raw) is list else cells
             if len(cells) != len(columns) or not any(cells):
@@ -82,10 +108,13 @@ def chart(value: Any) -> tuple[dict[str, Any] | None, list[str]]:
             rows = rows[:MAX_ROWS]
         if len(rows) < MIN_ROWS:
             return None, notes + [f"Bảng cần ít nhất {MIN_ROWS} hàng"]
+        if long:
+            notes.append(f"{long} tên cột hoặc ô của bảng dài quá {LABEL_CHARS} ký tự; đã rút gọn ở ranh giới từ (…): hãy viết ngắn hơn")
         return {"style": "table", "columns": columns, "rows": rows}, notes
-    points, dropped, negative = [], 0, 0
+    points, dropped, negative, long = [], 0, 0, 0
     for raw in value.get("points") if type(value.get("points")) is list else []:
         label = _text(raw.get("label"), LABEL_CHARS) if type(raw) is dict else ""
+        long += type(raw) is dict and _long(raw.get("label"), LABEL_CHARS)
         number = _number(raw.get("value")) if type(raw) is dict else None
         if not label or number is None:
             dropped += 1
@@ -103,6 +132,15 @@ def chart(value: Any) -> tuple[dict[str, Any] | None, list[str]]:
         points = points[:most]
     if len(points) < MIN_POINTS:
         return None, notes + [f"Biểu đồ cần ít nhất {MIN_POINTS} điểm dữ liệu"]
+    if long:
+        notes.append(f"{long} nhãn của biểu đồ dài quá {LABEL_CHARS} ký tự; đã rút gọn ở ranh giới từ (…): hãy viết ngắn hơn")
+    labels = [point["label"] for point in points]
+    size, room, lines = label_room(style, labels)
+    crowded = [label for label in labels if textfit.lines_needed(label, size, room, smallest=0.75) > lines]
+    if crowded:
+        # The slide still draws them whole, on more lines and smaller (#1269); shorter labels read better.
+        notes.append(f"Nhãn biểu đồ quá dài cho chỗ của nó trên slide ({', '.join(crowded[:3])}): sẽ xuống thêm dòng và nhỏ lại; "
+                     "hãy viết ngắn hơn hoặc bớt điểm")
     result: dict[str, Any] = {"style": style, "points": points}
     unit = _text(value.get("unit"), UNIT_CHARS)
     if unit:
@@ -235,5 +273,5 @@ def figures(graphic: dict[str, Any], language: str = "en") -> list[str]:
     return [figure(float(point["value"]), str(data.get("unit") or ""), german) for point in data.get("points", [])]
 
 
-__all__ = ["CHART_STYLES", "ROUTE_MODES", "chart", "compact", "caption", "figure", "figures", "route", "route_zoom",
+__all__ = ["CHART_STYLES", "ROUTE_MODES", "chart", "label_room", "compact", "caption", "figure", "figures", "route", "route_zoom",
            "straight_km"]

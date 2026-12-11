@@ -10,7 +10,8 @@
 
 Only ASS events: the backdrop, the grid and the header are the data slides' own (``infographic``). The chart's
 value, when the script gives one with a title, sits in amber at the top right; its subtext (a source, a note) at the
-bottom left; the unit's words over the axis.
+bottom left; the unit's words over the axis. No word is cut (#1269): a label, a cell or a note too long for its room
+goes onto a second line and is set smaller (``graphics.fit_text``).
 """
 from __future__ import annotations
 
@@ -19,10 +20,12 @@ import re
 from typing import Any, Sequence
 
 from . import charts, graphics
-from .graphics import WIDTH, colour, drawing, escape, event, rect
+from .graphics import WIDTH, colour, drawing, escape, event, fit_text, rect
 
 TEAL, AMBER, WHITE, GREY, BACKGROUND = "#5FE3D8", "#FAC822", "#FFFFFF", "#8A94A6", "#0B101B"
-SHORT_LABEL = 8
+SHORT_LABEL = charts.SHORT_LABEL
+# The value at the top right may take this much of the header's width; the note at the bottom the frame's less margins.
+VALUE_ROOM, NOTE_ROOM = 720, WIDTH - 240
 # A cell that starts with a figure ("55 km", "≈ 1.200", "$2.8 billion", "−3 %"): its column is aligned right.
 _FIGURE = re.compile(r"^[\s≈~<>+\-−–]*[$€£¥]?\s?\d")
 
@@ -60,11 +63,14 @@ def _extras(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> lis
     """The script's value at the top right (the header shows it instead when there is no title) and the subtext."""
     rows = []
     if slide.get("title") and slide.get("value"):
-        rows.append(event(0.5, seconds, f"{{\\an9\\pos({WIDTH - 120},{top + 30})\\fs64\\1c{colour(AMBER)}\\fad(250,150)}}"
-                                        f"{escape(slide['value'])}", "Head", 4))
+        text, size = fit_text(slide["value"], 64, VALUE_ROOM, lines=1, smallest=0.6, bold=True)
+        rows.append(event(0.5, seconds, f"{{\\an9\\pos({WIDTH - 120},{top + 30})\\fs{size}\\1c{colour(AMBER)}\\fad(250,150)}}"
+                                        f"{text}", "Head", 4))
     if slide.get("subtext"):
-        rows.append(event(0.8, seconds, f"{{\\an1\\pos(120,{bottom - 4})\\fs26\\1c{colour(GREY)}\\fad(250,150)}}"
-                                        f"{escape(slide['subtext'])}", "Body", 4))
+        # Anchored at its bottom: a second line goes up.
+        text, size = fit_text(slide["subtext"], 26, NOTE_ROOM, smallest=0.85)
+        rows.append(event(0.8, seconds, f"{{\\an1\\pos(120,{bottom - 4})\\fs{size}\\1c{colour(GREY)}\\fad(250,150)}}"
+                                        f"{text}", "Body", 4))
     return rows
 
 
@@ -106,7 +112,10 @@ def line(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list[s
         dot = f"\\an7\\pos(0,0)\\1c{colour(AMBER if last else WHITE)}\\3c{colour(BACKGROUND)}\\bord3\\fad(120,0)"
         rows.append(event(at, seconds, drawing(graphics.circle(11 if last else 8, x, y), dot), layer=4))
         if count <= SHORT_LABEL or (count - 1 - index) % 2 == 0:
-            rows.append(event(at, seconds, f"{{\\an8\\pos({x:.0f},{lower + 18})\\fs28\\fad(200,150)}}{escape(points[index]['label'])}", "Body", 4))
+            # As wide as the gap to the next label shown (every other one past SHORT_LABEL points).
+            size, room, most = charts.label_room("line", [point["label"] for point in points])
+            text, size = fit_text(points[index]["label"], size, room, lines=most)
+            rows.append(event(at, seconds, f"{{\\an8\\pos({x:.0f},{lower + 18})\\fs{size}\\fad(200,150)}}{text}", "Body", 4))
         if count <= 6 or index in (0, highest, count - 1):
             text = escape(charts.compact(values[index], unit, german, places))
             look = f"\\fs46\\1c{colour(AMBER)}" if last else "\\fs30"
@@ -142,8 +151,10 @@ def _columns(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> li
         tags = f"\\fs{48 if count <= 5 else 38}\\1c{colour(AMBER if top_bar else WHITE)}"
         rows += graphics.count_up(begin + 0.35, seconds, charts.compact(value, unit, german, places), int(centre),
                                   int(base - height - 14), "Head", tags, seconds=0.8, german=german, align=2)
-        rows.append(event(begin, seconds, f"{{\\an8\\pos({centre:.0f},{base + 16})\\fs{32 if count <= 6 else 28}\\fad(200,150)}}"
-                                          f"{escape(point['label'])}", "Body", 4))
+        size, room, most = charts.label_room("bar", [item["label"] for item in points])
+        text, size = fit_text(point["label"], size, room, lines=most)
+        rows.append(event(begin, seconds, f"{{\\an8\\pos({centre:.0f},{base + 16})\\fs{size}\\fad(200,150)}}"
+                                          f"{text}", "Body", 4))
     return rows
 
 
@@ -164,8 +175,11 @@ def _rows(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list[
         begin = 0.5 + index * min(0.22, 1.6 / count)
         top_bar = value == max(values)
         fill = colour(AMBER) if top_bar else colour(TEAL) + "\\1a&H30&"
-        rows.append(event(begin, seconds, f"{{\\an6\\pos({label_right},{y + thick / 2:.0f})\\fs{34 if count <= 6 else 30}\\fad(200,150)}}"
-                                          f"{escape(point['label'])}", "Body", 4))
+        # Right of the frame's margin up to the bars; a second line when the row has room for it.
+        size, room, most = charts.label_room("bar", [item["label"] for item in points])
+        text, size = fit_text(point["label"], size, room, lines=most if pitch >= 80 else 1, smallest=0.7)
+        rows.append(event(begin, seconds, f"{{\\an6\\pos({label_right},{y + thick / 2:.0f})\\fs{size}\\fad(200,150)}}"
+                                          f"{text}", "Body", 4))
         if length:
             rows.append(event(0, seconds, drawing(rect(0, 0, length, thick),
                                                   f"\\an7\\pos({start_x},{y:.0f})\\1c{fill}\\fscx0"
@@ -196,8 +210,10 @@ def table(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list[
     rows = _extras(slide, seconds, top, bottom)
     for j, name in enumerate(columns):
         x = starts[j] + widths[j] - 20 if numeric[j] else starts[j] + 20
-        rows.append(event(0.3, seconds, f"{{\\an{3 if numeric[j] else 1}\\pos({x:.0f},{header_y + 40})\\fs26\\1c{colour(TEAL)}"
-                                        f"\\fad(250,150)}}{escape(name.upper())}", "Mono", 4))
+        # Anchored at its bottom: a second line goes up.
+        text, size = fit_text(name.upper(), 26, widths[j] - 40, smallest=0.8, mono=True)
+        rows.append(event(0.3, seconds, f"{{\\an{3 if numeric[j] else 1}\\pos({x:.0f},{header_y + 40})\\fs{size}\\1c{colour(TEAL)}"
+                                        f"\\fad(250,150)}}{text}", "Mono", 4))
     rows.append(event(0, seconds, drawing(rect(0, 0, total, 3), f"\\an7\\pos({left},{first - 10})\\1c{colour(TEAL)}\\fscx0"
                                                                  "\\t(350,900,\\fscx100)"), layer=3))
     gap = min(0.45, max(0.15, (seconds - 3.2) / len(body)))
@@ -209,12 +225,12 @@ def table(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list[
         for j, cell in enumerate(cells):
             if not cell:
                 continue
-            fs = max(22, min(size, int((widths[j] - 40) / (0.52 * len(cell)))))
+            text, fs = fit_text(cell, size, widths[j] - 40, lines=2 if pitch >= 2 * size else 1, smallest=22 / size, bold=j == 0)
             x = starts[j] + widths[j] - 20 if numeric[j] else starts[j] + 20
             middle = y + (pitch - 6) / 2
             bold = "\\b1" if j == 0 else ""
             rows.append(event(begin, seconds, f"{{\\an{6 if numeric[j] else 4}\\move({x + 30:.0f},{middle:.0f},{x:.0f},{middle:.0f},0,300)"
-                                              f"\\fs{fs}{bold}\\fad(200,150)}}{escape(cell)}", "Body", 4))
+                                              f"\\fs{fs}{bold}\\fad(200,150)}}{text}", "Body", 4))
     return rows
 
 

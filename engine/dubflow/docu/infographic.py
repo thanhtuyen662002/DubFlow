@@ -34,7 +34,7 @@ try:  # in the shipped runtime; the CI lanes that only plan have no numpy, and n
 except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
 
-from . import charts, chartslides, graphics
+from . import charts, chartslides, graphics, textfit
 from .graphics import FPS, HEIGHT, WIDTH, colour, drawing, escape, event, rect
 
 KINDS = ("compare", "share", "scale", "figure")
@@ -106,7 +106,8 @@ def classify(graphic: Any, narration: str = "", language: str = "en") -> dict[st
         return None
     title, value, subtext = (str(graphic.get(key) or "").strip() for key in ("title", "value", "subtext"))
     german = language == "de"
-    base = {"title": title[:60], "value": value[:40], "subtext": subtext[:80], **({"language": "de"} if german else {})}
+    # As the script keeps them (title and value 60 characters, subtext 120): the slide wraps and sets them smaller (#1269).
+    base = {"title": title, "value": value, "subtext": subtext, **({"language": "de"} if german else {})}
     data = graphic.get("chart")
     if graphic.get("type") == "CHART" and isinstance(data, dict) and data.get("style") in CHART_KINDS:
         # The script's own chart (ADR-0070): drawn as it is, the figures checked with the script.
@@ -261,10 +262,14 @@ def _german(slide: dict[str, Any]) -> bool:
 def _header(slide: dict[str, Any], seconds: float, top: int) -> list[str]:
     data, kinds = HEADER["de" if _german(slide) else "en"]
     title = slide["title"].upper() or slide["value"]
-    # A chart's value sits at the top right (ADR-0070): a long title beside it is set smaller.
-    size = 44 if slide["kind"] in CHART_KINDS and slide["title"] and slide["value"] and len(title) > 30 else 56
+    # A chart's value sits at the top right (ADR-0070): a long title beside it is set smaller, and kept short of it.
+    beside = slide["kind"] in CHART_KINDS and slide["title"] and slide["value"]
+    size = 44 if beside and len(title) > 30 else 56
+    value = textfit.width(slide["value"], 64, bold=True) if beside else 0.0
+    text, size = graphics.fit_text(title, size, WIDTH - 240 - (min(value, chartslides.VALUE_ROOM) + 60 if beside else 0), lines=1,
+                                   smallest=0.6, bold=True)
     rows = [event(0.05, seconds, f"{{\\an7\\pos(120,{top})\\fs24\\1c{colour(TEAL)}\\fad(200,150)}}{data}  //  {escape(kinds[slide['kind']])}", "Mono", 4),
-            event(0.12, seconds, f"{{\\an7\\pos(120,{top + 36})\\fs{size}\\fad(250,150)\\move(120,{top + 52},120,{top + 36},0,350)}}{escape(title)}", "Head", 4)]
+            event(0.12, seconds, f"{{\\an7\\pos(120,{top + 36})\\fs{size}\\fad(250,150)\\move(120,{top + 52},120,{top + 36},0,350)}}{text}", "Head", 4)]
     rows.append(event(0.15, seconds, drawing(rect(0, 0, 90, 5), f"\\an7\\pos(120,{top + 112})\\1c{colour(AMBER)}\\fscx0\\t(150,600,\\fscx100)"), layer=4))
     return rows
 
@@ -290,17 +295,20 @@ def _compare(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> li
         rows.append(_bar(centre - width // 2, base, width, height, fill, start, seconds))
         rows += graphics.count_up(start + 0.4, seconds, item["text"], centre - width // 2, base - height - 92, "Big", "\\fs76\\fad(150,150)",
                                   german=_german(slide))
-        rows.append(event(start, seconds, f"{{\\an8\\pos({centre},{base + 14})\\fs34\\fad(200,150)}}{escape(item['label'].upper())}", "Body", 4))
+        label, size = graphics.fit_text(item["label"].upper(), 34, 380)
+        rows.append(event(start, seconds, f"{{\\an8\\pos({centre},{base + 14})\\fs{size}\\fad(200,150)}}{label}", "Body", 4))
     # The gap, called out beside the taller bar.
     gap_x = centres[1] + width // 2 + 60
     high, low = base - max(heights), base - min(heights)
     rows.append(event(1.35, seconds, drawing(rect(0, 0, 4, low - high) + " " + rect(-18, 0, 22, 4) + " " + rect(-18, low - high - 4, 22, 4),
                                              f"\\an7\\pos({gap_x},{high})\\1c{colour(RED)}\\fad(250,150)"), layer=4))
-    rows.append(event(1.45, seconds, f"{{\\an4\\pos({gap_x + 28},{(high + low) // 2})\\fs64\\1c{colour(RED)}\\fad(250,150)}}{escape(slide['value'])}", "Head", 4))
+    room = WIDTH - 60 - (gap_x + 28)
+    value, size = graphics.fit_text(slide["value"], 64, room, lines=1, smallest=0.6, bold=True)
+    rows.append(event(1.45, seconds, f"{{\\an4\\pos({gap_x + 28},{(high + low) // 2})\\fs{size}\\1c{colour(RED)}\\fad(250,150)}}{value}", "Head", 4))
     if slide.get("title"):
         # German nouns keep their capitals ("Verlust pro Schwein").
-        title = slide["title"] if _german(slide) else slide["title"].lower()
-        rows.append(event(1.6, seconds, f"{{\\an7\\pos({gap_x + 28},{(high + low) // 2 + 40})\\fs30\\fad(250,150)}}{escape(title)}", "Body", 4))
+        title, size = graphics.fit_text(slide["title"] if _german(slide) else slide["title"].lower(), 30, room, lines=3)
+        rows.append(event(1.6, seconds, f"{{\\an7\\pos({gap_x + 28},{(high + low) // 2 + 40})\\fs{size}\\fad(250,150)}}{title}", "Body", 4))
     return rows
 
 
@@ -321,7 +329,8 @@ def _share(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list
     rows += graphics.count_up(0.45, seconds, slide["value"], text_x, upper + 10, "Big", "\\fs190\\fad(150,150)", seconds=1.3,
                               german=_german(slide))
     if slide.get("subtext"):
-        rows.append(event(1.2, seconds, f"{{\\an7\\pos({text_x},{upper + 240})\\fs44\\fad(250,150)}}{escape(slide['subtext'])}", "Body", 4))
+        text, size = graphics.fit_text(slide["subtext"], 44, WIDTH - 120 - text_x)
+        rows.append(event(1.2, seconds, f"{{\\an7\\pos({text_x},{upper + 240})\\fs{size}\\fad(250,150)}}{text}", "Body", 4))
     return rows
 
 
@@ -364,7 +373,8 @@ def _scale(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list
     plain = slide["subtext"]
     for word in (_ABOUT_DE if _german(slide) else ("about ", "About ")):
         plain = plain.removeprefix(word)
-    rows.append(event(1.0, seconds, f"{{\\an7\\pos(120,{top + 330})\\fs40\\1c{colour(fill)}\\fad(250,150)}}≈ {escape(plain)}", "Body", 4))
+    text, size = graphics.fit_text(f"≈ {plain}", 40, area_left - 180, lines=3)
+    rows.append(event(1.0, seconds, f"{{\\an7\\pos(120,{top + 330})\\fs{size}\\1c{colour(fill)}\\fad(250,150)}}{text}", "Body", 4))
     return rows
 
 
@@ -374,7 +384,8 @@ def _figure(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> lis
                              german=_german(slide))
     rows.append(event(0.3, seconds, drawing(rect(0, 0, WIDTH - 240, 8), f"\\an7\\pos(120,{middle + 120})\\1c{colour(AMBER)}\\fscx0\\t(300,1500,0.5,\\fscx100)"), layer=3))
     if slide.get("subtext"):
-        rows.append(event(1.1, seconds, f"{{\\an7\\pos(120,{middle + 150})\\fs44\\fad(250,150)}}{escape(slide['subtext'])}", "Body", 4))
+        text, size = graphics.fit_text(slide["subtext"], 44, WIDTH - 240)
+        rows.append(event(1.1, seconds, f"{{\\an7\\pos(120,{middle + 150})\\fs{size}\\fad(250,150)}}{text}", "Body", 4))
     return rows
 
 
