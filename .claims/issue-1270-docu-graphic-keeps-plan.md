@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1270
 Lease-Owner: Claude/issue-1270-docu-graphic-keeps-plan
-Lease-Heartbeat: 2026-12-11T21:45:14Z
-Tested-Base-SHA: 141b66541656503a341a9553d8008304c4b15a0b
+Lease-Heartbeat: 2026-12-11T21:50:24Z
+Tested-Base-SHA: b382d9f89e2a2d62eccb8acba6936a4efd27b99e
 Conflict-Domains: docu-mcp-tools, mcp-docu-tools
 Expected-Paths:
 - .claims/issue-1270-docu-graphic-keeps-plan.md
