@@ -120,6 +120,9 @@ def events(run: Path, plan: dict[str, Any], inserts: Sequence[dict[str, Any]], o
         return None
     if plan.get("timeline_sha256") and plan["timeline_sha256"] != hashlib.sha256(timeline_path.read_bytes()).hexdigest():
         return None
+    # A receipt's options as the render read them (an older receipt may lack a key).
+    options = {"graphics": bool(options.get("graphics")), "captions": bool(options.get("captions")),
+               "caption_size": options.get("caption_size") or "normal"}
     drawn = overlays.clear_spans(overlays.all_events(run, script, timeline, options, letterbox(plan), roughcut.slide_scenes(plan),
                                                      language), roughcut.generated_spans(plan))
     return cta.film_events(drawn, inserts)
