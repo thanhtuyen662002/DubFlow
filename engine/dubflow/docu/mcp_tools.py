@@ -203,6 +203,7 @@ def inspect(run: Path) -> dict[str, Any]:
     flagged = visual.nc_sources(spec, plan)
     return {"project": str(run), "title": script.get("project_title") or spec.title, "framing": spec.cinematic_framing_preset,
             "narration_seconds": timeline.get("duration"),
+            **({"narration_pace": timeline["pace"]} if isinstance(timeline.get("pace"), dict) else {}),
             "sources": [{"source_id": item["id"], "duration": item["duration"], "framing": item.get("framing"),
                          **({"kind": item["kind"]} if item.get("kind") else {}),
                          **({"picture_size": item["still"]["size"]} if isinstance(item.get("still"), dict) else {}),

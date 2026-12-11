@@ -171,6 +171,62 @@ class JoinTests(unittest.TestCase):
             with wave.open(str(work / "out.wav"), "rb") as handle:
                 self.assertEqual(handle.getnframes(), position)
 
+    def test_padded_clips_time_like_tight_ones(self):
+        """#1256: a voice padding its clips with silence (or near silence) times the same as one that does not."""
+        with TemporaryDirectory() as temp:
+            work = Path(temp)
+            pieces = narration.plan(script())
+            voice = FakeVoice()
+            timings = []
+            for pad, level in ((0.0, 0.0), (0.6, 0.0), (0.45, 0.003)):
+                paths = []
+                for index, piece in enumerate(pieces):
+                    path = work / f"{pad}-{level}-{index}.wav"
+                    noise = [level * (1 if i % 2 else -1) for i in range(round(pad * RATE))]
+                    with wave.open(str(path), "wb") as handle:
+                        handle.setnchannels(1); handle.setsampwidth(2); handle.setframerate(RATE)
+                        handle.writeframes(narration._pcm(noise + voice.speak(piece.text) + noise[:len(noise) // 2]))
+                    paths.append(path)
+                scenes, _chapters, position = narration._join(pieces, paths, work / f"out-{pad}-{level}.wav")
+                timings.append(([(s["start"], s["end"]) for scene in scenes for s in scene["sentences"]], position))
+            for timing in timings[1:]:
+                self.assertEqual(len(timing[0]), len(timings[0][0]))
+                for (start, end), (start0, end0) in zip(timing[0], timings[0][0]):
+                    # The kept edge (2 x 30 ms at most) is all that is left of the padding.
+                    self.assertLessEqual(abs((end - start) - (end0 - start0)), 2 * narration.EDGE_KEEP + 0.002)
+                self.assertLessEqual(timing[1] - timings[0][1], len(pieces) * 2 * narration.EDGE_KEEP * RATE + len(pieces))
+
+
+class EdgeTests(unittest.TestCase):
+    @staticmethod
+    def pcm(values):
+        return narration._pcm(values)
+
+    def test_silent_edges_are_cut_to_30_ms(self):
+        speech = [0.3 * math.sin(i / 5) + 0.05 for i in range(RATE)]
+        quiet = [0.0] * RATE  # 1 s of digital silence
+        hiss = [0.004 * (1 if i % 2 else -1) for i in range(RATE // 2)]  # about −48 dBFS
+        trimmed = narration.trim_edges(self.pcm(quiet + hiss + speech + hiss + quiet), RATE)
+        self.assertEqual(len(trimmed) // 2, RATE + 2 * round(narration.EDGE_KEEP * RATE))
+        # A clip already tight keeps every sample.
+        tight = self.pcm(speech)
+        self.assertEqual(narration.trim_edges(tight, RATE), tight)
+        # Sound above −45 dBFS is not silence, and a clip that is all silence is kept whole.
+        breath = [0.01 * (1 if i % 2 else -1) for i in range(RATE // 4)]  # about −40 dBFS
+        self.assertEqual(len(narration.trim_edges(self.pcm(breath + speech), RATE)) // 2, RATE // 4 + RATE)
+        self.assertEqual(narration.trim_edges(self.pcm(quiet), RATE), self.pcm(quiet))
+        self.assertEqual(narration.trim_edges(b"", RATE), b"")
+
+    def test_pace_counts_words_over_the_speech(self):
+        scenes = [{"sentences": [{"text": "The dam is 289 m high.", "start": 0.0, "end": 2.0},
+                                 {"text": "It holds a lake.", "start": 2.4, "end": 4.0}]},
+                  {"sentences": [{"text": "Then the river changed.", "start": 5.0, "end": 6.4}]}]
+        found = narration.pace(scenes, 8.0)
+        self.assertEqual(found, {"words": 14, "speech_seconds": 5.0, "words_per_minute": 168.0,
+                                 "overall_words_per_minute": 105.0, "target_words_per_minute": 150})
+        self.assertEqual(narration.pace(scenes, 8.0, "de")["target_words_per_minute"], 122)
+        self.assertIsNone(narration.pace([], 0.0)["words_per_minute"])
+
 
 @unittest.skipUnless(FFMPEG, "ffmpeg not available")
 class RunTests(unittest.TestCase):
@@ -189,6 +245,9 @@ class RunTests(unittest.TestCase):
             self.assertTrue(voices[0].closed)
             timeline = json.loads((run_dir / "master_audio_timeline.json").read_text(encoding="utf-8"))
             self.assertEqual(timeline["script_sha256"], docu_script.script_sha256(script()))
+            self.assertEqual(result["pace"], timeline["pace"])
+            self.assertGreater(timeline["pace"]["words"], 0)
+            self.assertEqual(timeline["pauses"]["edge_keep_ms"], 30)
             self.assertEqual([s["scene_id"] for s in timeline["scenes"]], ["sc_001", "sc_003", "sc_004"])
             with wave.open(str(run_dir / "narration.wav"), "rb") as handle:
                 self.assertEqual(handle.getframerate(), narration.OUTPUT_RATE)

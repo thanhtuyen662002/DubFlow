@@ -281,7 +281,9 @@ TOOLS = [
           "(narrate with voice_service, e.g. a German voice and language_code de in the profile).", {}, [], read_only=True),
     _tool("narrate", "Speak the saved script into narration.wav (-16 LUFS), the captions (captions_en.srt, captions_de.srt for a "
           "German film) and the timeline. The first Kokoro run downloads the voice (about 370 MB); a German film needs a cloud "
-          "voice, and its numbers are spoken as German words. Unchanged lines are not spoken again.",
+          "voice, and its numbers are spoken as German words. Unchanged lines are not spoken again. Each clip's silent "
+          "head and tail (below -45 dBFS) is cut to 30 ms, so every voice times the same; pace in the result and the "
+          "timeline gives the words, the speech seconds and words per minute against the script's target (150 en, 122 de).",
           {"project": _PROJECT, "voice": {"type": "string", "description": "voice_id from list_voices, e.g. am_michael"},
            "speed": {"type": "number", "minimum": 0.8, "maximum": 1.2},
            # Issue #1147: the profile's cloud voice (documentary switch, or a service named here) is read by the open app
@@ -386,7 +388,7 @@ TOOLS = [
           "with its kind, face, presenter, no_crop, mark, crossed, split, jump_cut, repeat, off_subject), each slice at risk "
           "with its reasons (also on the slice). unplaced_graphics: "
           "planned maps and data slides no slice draws (e.g. a cut edit took them out); they are not in the film, and a "
-          "data slide's scene shows its number card instead.",
+          "data slide's scene shows its number card instead. narration_pace: the narration's words per minute.",
           {"project": _PROJECT}, ["project"], read_only=True),
     _tool("replace_timeline_clip", "Point one B-roll slice of a scene at other footage (another source or time). The slice keeps its "
           "length, set by the narration. The choice survives a new plan (pacing, framing). A source added after the plan "

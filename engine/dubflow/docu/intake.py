@@ -20,7 +20,7 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import archives, context, script, stills, transcribe, units
+from . import archives, context, narration, script, stills, transcribe, units
 from .project import (FRAMING_PRESETS, IMAGE_SUFFIXES, LANGUAGES, MAX_POOL, MAX_SOURCES, MIN_SOURCES, DocuError, load_spec,
                       script_path, spec_path, work_dir, write_json)
 from .script import CHAPTERS
@@ -90,7 +90,7 @@ GRAPHIC_FORMAT = ("null or {type, title, value, subtext}; type CHART adds chart 
                   "travel order)}; type STEP is a tutorial step (title: the instruction, value: the step number)")
 # A German film (#1183, ADR-0069), from the Mega Project DE channel's rules: a DACH audience, metric units and euros,
 # German landmarks, a neutral register. The instructions stay English (the model reads them); the narration is German.
-WORDS_PER_MINUTE = {"en": 150, "de": 122}
+WORDS_PER_MINUTE = narration.WORDS_PER_MINUTE
 PURPOSE_DE = {
     "HOOK": "2-3 scenes in four beats. (1) Visual payoff: show and name the most striking thing at once. (2) Scale anchor: compare its size with a DACH landmark from quantity_facts (for example \"etwa 4-mal so hoch wie der Kölner Dom\", \"rund 3.200 Fußballfelder\"). "
             "(3) The fatal paradox: scene 2 must turn on a hard \"Doch\" or \"Aber\" that pulls forward the single biggest physical, biological or financial risk in the sources, even one the later acts cover. "
@@ -589,7 +589,6 @@ def download(url: str, *, version_root: Path, data_root: Path, folder: Path, ada
 def narrate(run: Path, *, app_root: Path, model_root: Path, ffmpeg: Path, voice: str, speed: float = 1.0) -> dict[str, Any]:
     """English narration of the saved script (Kokoro, on this computer), as the page's "Tạo lời đọc"."""
     from engine.dubflow.tts import kokoro
-    from . import narration
 
     if load_spec(spec_path(run)).language != "en":
         raise DocuError("Phim tiếng Đức cần giọng đọc đám mây đọc được tiếng Đức: gọi narrate với voice_service (ElevenLabs "
