@@ -477,12 +477,13 @@ def read_ppm_header(stream: Any) -> tuple[int, int] | None:
 
 
 def frames(ffmpeg: Path, video: Path, vf: str, *, start: float | None = None, length: float | None = None,
-           passthrough: bool = False) -> Iterator[Any]:
+           passthrough: bool = False, inputs: Sequence[str] = ()) -> Iterator[Any]:
     """RGB frames (numpy arrays) of ``video`` through the filter ``vf``, as FFmpeg decodes them. ``passthrough``: each
-    frame the filter keeps once, never repeated to fill a constant rate (``vf`` drops frames with ``select``)."""
+    frame the filter keeps once, never repeated to fill a constant rate (``vf`` drops frames with ``select``).
+    ``inputs``: FFmpeg input options (before ``-i``)."""
     import numpy as np
 
-    command = [str(ffmpeg), "-nostdin", "-v", "error"]
+    command = [str(ffmpeg), "-nostdin", "-v", "error", *inputs]
     if start is not None:
         command += ["-ss", f"{start:.3f}"]
     command += ["-i", str(video)]

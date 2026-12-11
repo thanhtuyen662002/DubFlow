@@ -813,8 +813,9 @@ class Server:
 
         def scanner():
             ensure_model_profile(profile, self.install.model_root)
-            from engine.dubflow import resources
-            return caption_scan.CaptionScanner(self.install.model_root / manifest["model_path"], self.install.ffmpeg, threads=resources.cpu_threads(4))
+            from engine.dubflow.ocr import runtime
+            return runtime.text_detector(self.install.model_root / manifest["model_path"], self.install.ffmpeg,
+                                         app_root=self.install.app_root, model_root=self.install.model_root)
         return scanner, identity
 
     def _readers(self) -> Any:
@@ -830,9 +831,10 @@ class Server:
 
         def recognizer():
             ensure_model_profile(profile, self.install.model_root)
-            from engine.dubflow import resources
+            from engine.dubflow.ocr import runtime
             manifest = json.loads(profile.read_text(encoding="utf-8"))
-            return recognize.Recognizer(self.install.model_root / manifest["model_path"], threads=resources.cpu_threads(4))
+            return runtime.recognizer(self.install.model_root / manifest["model_path"], app_root=self.install.app_root,
+                                      model_root=self.install.model_root)
         return Readers(scanner, recognizer)
 
     def _probe(self, video: Path) -> tuple[int, int]:
@@ -909,9 +911,10 @@ class Server:
 
         def detector() -> Any:
             ensure_model_profile(profile, self.install.model_root)
-            from engine.dubflow import resources
+            from engine.dubflow.ocr import runtime
             manifest = json.loads(profile.read_text(encoding="utf-8"))
-            return faces.Detector(self.install.model_root / manifest["model_path"], threads=resources.cpu_threads(2))
+            return runtime.face_detector(self.install.model_root / manifest["model_path"], app_root=self.install.app_root,
+                                         model_root=self.install.model_root)
         return faces.facer(self.install.ffmpeg, detector)
 
     def call(self, name: str, args: dict[str, Any]) -> list[dict[str, Any]]:

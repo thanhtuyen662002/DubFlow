@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "profile_id": "dubflow-openvino-v1",
+  "description": "Optional OpenVINO 2026.5.1 (C API, ONNX reader, CPU and Intel GPU plugins, oneTBB) for the documentary tools' frame models: text detection, text recognition and face detection (ADR-0077).",
+  "distribution": "download-on-first-use-on-64-bit-windows",
+  "license": "OpenVINO and oneTBB: Apache-2.0, downloaded unmodified from Intel's PyPI wheel on the user's machine; see docs/licenses/openvino.md",
+  "pack_dir": "accelerators/openvino-v1",
+  "requires": {
+    "platform": "windows-x64",
+    "openvino": "2026.5.1"
+  },
+  "artifacts": [
+    {
+      "id": "openvino-wheel",
+      "path": "accelerators/openvino-v1/wheels/openvino-2026.5.1-23908-cp312-cp312-win_amd64.whl",
+      "url": "https://files.pythonhosted.org/packages/ae/4f/8f8da7581d2e96dff8f372cc5fc452799a407789e7a0922abf4e702a2896/openvino-2026.5.1-23908-cp312-cp312-win_amd64.whl",
+      "sha256": "4820625a8b4e1070738ada559b0007200e6942fd73694102cef897397a1aa969",
+      "size_bytes": 87603817
+    }
+  ],
+  "preload": [
+    "tbb12.dll",
+    "tbbmalloc.dll",
+    "openvino.dll",
+    "openvino_c.dll"
+  ],
+  "libraries": [
+    {
+      "name": "tbb12.dll",
+      "artifact": "openvino-wheel",
+      "member": "openvino/libs/tbb12.dll",
+      "sha256": "9cde43cf5b69391e7fa244cafedd51025df5e6e806a8132b57d9e2defafa5e55",
+      "size_bytes": 337160
+    },
+    {
+      "name": "tbbmalloc.dll",
+      "artifact": "openvino-wheel",
+      "member": "openvino/libs/tbbmalloc.dll",
+      "sha256": "39c058a6d7d82dc768c0a76789315fe8814431d523dd2ef9bc61cbdac0f1f7e3",
+      "size_bytes": 119056
+    },
+    {
+      "name": "tbbbind_2_5.dll",
+      "artifact": "openvino-wheel",
+      "member": "openvino/libs/tbbbind_2_5.dll",
+      "sha256": "e6d5f83c50c1a9f806d27435bfd05fdff24fa7597a2aa44d621b44985dff50e1",
+      "size_bytes": 209168
+    },
+    {
+      "name": "openvino.dll",
+      "artifact": "openvino-wheel",
+      "member": "openvino/libs/openvino.dll",
+      "sha256": "0a6a7a33714eb038974b7030e8a9c0b61cc757331256ae2dc9b5856b027325e2",
+      "size_bytes": 17079568
+    },
+    {
+      "name": "openvino_c.dll",
+      "artifact": "openvino-wheel",
+      "member": "openvino/libs/openvino_c.dll",
+      "sha256": "6859798dd6cf5f43ae3c575841e91dfad2b60c01026b7d2f2ba5d0e39b2b738f",
+      "size_bytes": 234248
+    },
+    {
+      "name": "openvino_onnx_frontend.dll",
+      "artifact": "openvino-wheel",
+      "member": "openvino/libs/openvino_onnx_frontend.dll",
+      "sha256": "3a7b0e32af74ae85fac526b8a52c929c1395a4c3a8a0b0a5e68577f6413e5fde",
+      "size_bytes": 5503760
+    },
+    {
+      "name": "openvino_intel_cpu_plugin.dll",
+      "artifact": "openvino-wheel",
+      "member": "openvino/libs/openvino_intel_cpu_plugin.dll",
+      "sha256": "0b1461a25fc82bab4fab99123bf313132ba7a1c8b24036c9e56ac61852b33a90",
+      "size_bytes": 48327440
+    },
+    {
+      "name": "openvino_intel_gpu_plugin.dll",
+      "artifact": "openvino-wheel",
+      "member": "openvino/libs/openvino_intel_gpu_plugin.dll",
+      "sha256": "3437886d75d9fdb6459607477978ff36ab0c5257f0702d4b123e70e20628db8f",
+      "size_bytes": 34412816
+    }
+  ],
+  "notices": [
+    {
+      "name": "LICENSE-openvino.txt",
+      "artifact": "openvino-wheel",
+      "member": "openvino-2026.5.1.dist-info/licenses/LICENSE",
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "size_bytes": 11357
+    },
+    {
+      "name": "runtime-third-party-programs.txt",
+      "artifact": "openvino-wheel",
+      "member": "openvino-2026.5.1.dist-info/licenses/licensing/runtime-third-party-programs.txt",
+      "sha256": "caf4040a8c3043c9fdc7638ccc61078b40ce623e69e3bcd2bc544ae70a368b2f",
+      "size_bytes": 120451
+    },
+    {
+      "name": "onetbb_third-party-programs.txt",
+      "artifact": "openvino-wheel",
+      "member": "openvino-2026.5.1.dist-info/licenses/licensing/onetbb_third-party-programs.txt",
+      "sha256": "b10997cc50652ba6ab365e3bc43e13057681cd4a56533b46171529bd249749f3",
+      "size_bytes": 46979
+    },
+    {
+      "name": "onednn_third-party-programs.txt",
+      "artifact": "openvino-wheel",
+      "member": "openvino-2026.5.1.dist-info/licenses/licensing/onednn_third-party-programs.txt",
+      "sha256": "f1b16991dfe8488f3f5f07cccba575c31c91175a9f2c8d9e1569665f86e0b2f6",
+      "size_bytes": 28475
+    }
+  ]
+}

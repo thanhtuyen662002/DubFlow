@@ -55,6 +55,8 @@ import subprocess
 import sys
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from engine.dubflow.ocr.runtime import ordered_map
+
 from . import clean, continuity, sheets
 from .textcheck import Readers
 
@@ -85,6 +87,12 @@ JUDGE_TEX = 2.0
 # Flagged frames closer than this (s) make one interval; intervals shorter than BLUR_MIN are dropped.
 BLUR_JOIN = 0.2
 BLUR_MIN = 0.1
+# read: frames to read less than BLOCK_GAP s apart come from one FFmpeg (a new one costs a seek from a keyframe); at
+# most BLOCK_FRAMES frames per FFmpeg (its select expression is on the command line).
+BLOCK_GAP = 4.0
+BLOCK_FRAMES = 600
+# blur: frames measured at once (numpy; the measure is light enough that more threads mostly wait for each other).
+LOOK_WORKERS = 3
 
 
 def _flags() -> int:
@@ -303,15 +311,20 @@ def every_frame_text(ffmpeg: Path, film: Path, detector: Any, skip: Sequence[Seq
 
     hits: list[tuple[float, list[list[float]]]] = []
     count = 0
-    for first, seek, length in _spans(windows):
+
+    def shown(first: float, seek: float | None, length: float | None) -> Iterator[tuple[float, Any]]:
         for index, rgb in enumerate(clean.frames(ffmpeg, film, f"scale={TEXT_WIDTH}:-2", start=seek, length=length)):
             if cancelled():
                 raise Cancelled()
+            yield first + index / FPS, rgb
+
+    def detected(item: tuple[float, Any]) -> tuple[float, list[list[float]] | None]:
+        t, rgb = item
+        return t, None if _skipped(t, skip) else clean.detect(detector, rgb)
+
+    for first, seek, length in _spans(windows):
+        for t, boxes in ordered_map(detected, shown(first, seek, length), getattr(detector, "workers", 1)):
             count += 1
-            t = first + index / FPS
-            if _skipped(t, skip):
-                continue
-            boxes = clean.detect(detector, rgb)
             if boxes:
                 hits.append((t, boxes))
     intervals: list[list[Any]] = []
@@ -327,6 +340,50 @@ def every_frame_text(ffmpeg: Path, film: Path, detector: Any, skip: Sequence[Seq
 
 def frame_at(ffmpeg: Path, film: Path, t: float) -> Any:
     return next(clean.frames(ffmpeg, film, "null", start=max(0.0, t), length=0.05), None)
+
+
+def frame_index(t: float) -> int:
+    """The number of the film frame ``frame_at(t)`` reads: the first frame at or after its seek (``t`` to the
+    millisecond, as FFmpeg is given it) on the ``FPS`` grid."""
+    return max(0, math.ceil(float(f"{max(0.0, float(t)):.3f}") * FPS - 1e-6))
+
+
+def _blocks(indexes: Iterable[int], gap: float = BLOCK_GAP, most: int = BLOCK_FRAMES) -> list[list[int]]:
+    blocks: list[list[int]] = []
+    for n in sorted(set(indexes)):
+        if blocks and n - blocks[-1][-1] <= gap * FPS and len(blocks[-1]) < most:
+            blocks[-1].append(n)
+        else:
+            blocks.append([n])
+    return blocks
+
+
+def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Callable[[], bool] = lambda: False
+              ) -> Iterator[tuple[int, Any]]:
+    """(number, RGB frame) of each film frame in ``indexes``, in order, at full size: the frames ``frame_at`` reads,
+    from one FFmpeg per block of frames close together (``_blocks``) instead of one seek per frame (ADR-0077). Each
+    block is read from an exact seek half a frame before its first frame, its frames kept by number (``select``, one
+    filter chain over a colour-tag change so the count holds). A frame past the film's end is not yielded."""
+    from engine.dubflow.product.job import Cancelled
+
+    for block in _blocks(indexes):
+        first = block[0]
+        seek = round(max(0.0, (first - 0.5) / FPS), 3)
+        base = round(seek * FPS + 0.5)  # the number of the first frame the seek keeps
+        terms = "+".join(f"eq(n,{n - base})" for n in block)
+        # The length limits what is read (an input option): ``select`` passes too few frames for an output limit.
+        length = round((block[-1] + 1) / FPS - seek, 3)
+        frames = clean.frames(ffmpeg, film, f"select='{terms}'", start=seek, passthrough=True,
+                              inputs=("-reinit_filter", "0", "-t", f"{length:.3f}"))
+        try:
+            for got, rgb in enumerate(frames):
+                if cancelled():
+                    raise Cancelled()
+                yield block[got], rgb
+                if got + 1 >= len(block):
+                    break
+        finally:
+            frames.close()
 
 
 def _similar(a: str, b: str) -> bool:
@@ -348,12 +405,19 @@ def is_intended(text: str, intended: Sequence[str]) -> bool:
 def classify(reading: Sequence[Any], here: Any, neighbours: Sequence[tuple[Any, list[list[Any]]]],
              intended: Sequence[str] = ()) -> str:
     """intended, overlay, physical or unsure (see the module notes)."""
+    return _classify(reading, here.shape[:2], here[::8, ::8], [(frame[::8, ::8], found) for frame, found in neighbours],
+                     intended)
+
+
+def _classify(reading: Sequence[Any], size: Sequence[int], here: Any, neighbours: Sequence[tuple[Any, list[list[Any]]]],
+              intended: Sequence[str] = ()) -> str:
+    """``classify`` from the frames' every-8th-pixel thumbnails and the full frame's ``size`` (height, width)."""
     import numpy as np
 
     text, _score, (x0, y0, x1, y1) = reading
     if is_intended(text, intended):
         return "intended"
-    height, width = here.shape[:2]
+    height, width = size
     centre, tall = ((x0 + x1) / 2, (y0 + y1) / 2), max(1, y1 - y0)
     static = moved_text = False
     background = 0.0
@@ -365,8 +429,8 @@ def classify(reading: Sequence[Any], here: Any, neighbours: Sequence[tuple[Any, 
         distance = max(abs((mx0 + mx1) / 2 - centre[0]), abs((my0 + my1) / 2 - centre[1]))
         if distance <= 0.015 * width and 0.7 <= (my1 - my0) / tall <= 1.4:
             static = True
-            a = here[::8, ::8].mean(axis=2)
-            b = frame[::8, ::8].mean(axis=2)
+            a = here.mean(axis=2)
+            b = frame.mean(axis=2)
             mask = np.ones(a.shape, bool)
             mask[max(0, y0 // 8 - 1):y1 // 8 + 2, max(0, x0 // 8 - 1):x1 // 8 + 2] = False
             background = max(background, float(np.abs(a - b)[mask].mean()) if mask.any() else 0.0)
@@ -389,9 +453,16 @@ def reading(r: Sequence[Any], t: float, here: Any, neighbours: Sequence[tuple[An
             intended: Sequence[str], own: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """One reading as the report keeps it: its words, score, box (frame fractions) and kind; a reading inside words
     the film drew (``own``) is ``intended`` and says what drew it."""
-    height, width = here.shape[:2]
+    return _reading(r, t, here.shape[:2], here[::8, ::8], [(frame[::8, ::8], found) for frame, found in neighbours],
+                    intended, own)
+
+
+def _reading(r: Sequence[Any], t: float, size: Sequence[int], here: Any, neighbours: Sequence[tuple[Any, list[list[Any]]]],
+             intended: Sequence[str], own: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """``reading`` from every-8th-pixel thumbnails of the frames and the full frame's ``size`` (height, width)."""
+    height, width = size
     box = [round(r[2][0] / width, 4), round(r[2][1] / height, 4), round(r[2][2] / width, 4), round(r[2][3] / height, 4)]
-    found = {"text": r[0], "score": r[1], "box": box, "kind": classify(r, here, neighbours, intended)}
+    found = {"text": r[0], "score": r[1], "box": box, "kind": _classify(r, size, here, neighbours, intended)}
     item = own_at(t, box, own)
     if item is not None:
         found.update(kind="intended", own=item["kind"])
@@ -402,26 +473,34 @@ def read_text(ffmpeg: Path, film: Path, times: Sequence[float], readers: Readers
               cancelled: Callable[[], bool] = lambda: False, intended: Sequence[str] = (),
               own: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
     """Real readings at the given times, each classed against the frames ``NEIGHBOUR`` s either side and against the
-    film's own words (``own``: ``owntext.items``)."""
-    from engine.dubflow.product.job import Cancelled
+    film's own words (``own``: ``owntext.items``).
 
+    The frames are those ``frame_at`` reads, decoded in blocks (``frames_at``) and read ``readers.workers`` at a time:
+    first the given times, then the neighbours of the times that read something. Only every 8th pixel of a frame is
+    kept for the classing."""
+    workers = getattr(readers, "workers", 1)
+
+    def read(item: tuple[int, Any]) -> tuple[int, tuple[int, int], Any, list[list[Any]]]:
+        n, rgb = item
+        return n, rgb.shape[:2], rgb[::8, ::8].copy(), readers.read(rgb)
+
+    def read_all(indexes: Iterable[int]) -> dict[int, tuple[tuple[int, int], Any, list[list[Any]]]]:
+        return {n: (size, small, readings)
+                for n, size, small, readings in ordered_map(read, frames_at(ffmpeg, film, indexes, cancelled), workers)}
+
+    main = read_all(frame_index(t) for t in times)
+    hit = [t for t in times if main.get(frame_index(t)) and main[frame_index(t)][2]]
+    around = {t: [other for other in (t - NEIGHBOUR, t + NEIGHBOUR) if 0 <= other < duration - 0.05] for t in hit}
+    seen = read_all(frame_index(other) for others in around.values() for other in others
+                    if frame_index(other) not in main) if around else {}
+    seen.update(main)
     found = []
-    for t in times:
-        if cancelled():
-            raise Cancelled()
-        here = frame_at(ffmpeg, film, t)
-        if here is None:
-            continue
-        readings = readers.read(here)
-        if not readings:
-            continue
-        neighbours = []
-        for other in (t - NEIGHBOUR, t + NEIGHBOUR):
-            if 0 <= other < duration - 0.05:
-                frame = frame_at(ffmpeg, film, other)
-                if frame is not None:
-                    neighbours.append((frame, readers.read(frame)))
-        found.append({"time": round(t, 3), "reads": [reading(r, t, here, neighbours, intended, own) for r in readings]})
+    for t in hit:
+        size, here, readings = main[frame_index(t)]
+        neighbours = [(seen[frame_index(other)][1], seen[frame_index(other)][2]) for other in around[t]
+                      if frame_index(other) in seen]
+        found.append({"time": round(t, 3), "reads": [_reading(r, t, size, here, neighbours, intended, own)
+                                                      for r in readings]})
     return found
 
 
@@ -569,21 +648,30 @@ def black_bars(ffmpeg: Path, film: Path, skip: Sequence[Sequence[float]] = (),
 
 # ------------------------------------------------------------------------------------------------------------- blur
 def frame_look(gray: Any) -> tuple[float, float, float]:
-    """(sharpness, detail, blocks) of one grey 1080p frame from every fourth row and column (see the module notes)."""
+    """(sharpness, detail, blocks) of one grey 1080p frame from every fourth row and column (see the module notes).
+
+    Each of the two directions gives: the one-pixel steps along its lines, their mean per position across the lines
+    (the profile, whose every 8th value is the codec grid), and the two-pixel steps. The steps are taken in uint8
+    (larger minus smaller) and summed as integers, so every mean is exact and the numbers are the ones a float mean of
+    int16 differences gives, bit for bit (ADR-0077), at a third of the work."""
     import numpy as np
 
+    def steps(a: Any, b: Any) -> Any:
+        return np.maximum(a, b) - np.minimum(a, b)
+
     found = []
-    for lines in (gray[2::4], gray[:, 2::4].T):
-        values = lines.astype(np.int16)
-        one = np.abs(values[:, 1:] - values[:, :-1])
-        two = np.abs(values[:, 2:] - values[:, :-2])
-        profile = one.mean(axis=0)
+    rows, cols = gray[2::4], np.ascontiguousarray(gray[:, 2::4])
+    # Along the rows the positions are columns (summed over axis 0); down the columns they are rows (axis 1).
+    for one, two, lines in ((steps(rows[:, 1:], rows[:, :-1]), steps(rows[:, 2:], rows[:, :-2]), 0),
+                            (steps(cols[1:], cols[:-1]), steps(cols[2:], cols[:-2]), 1)):
+        sums = one.sum(axis=lines, dtype=np.int64)
+        count = one.shape[lines]
+        profile = sums / count
         grid = profile[7::8]
         rest = (profile.sum() - grid.sum()) / max(1, len(profile) - len(grid))
-        off_grid = np.ones(one.shape[1], bool)
-        off_grid[7::8] = False
-        detail = float(two.mean())
-        found.append((float(one[:, off_grid].mean()) / max(detail, 1e-3), detail, float(grid.mean()) / max(float(rest), 1e-3)))
+        off_grid = (int(sums.sum()) - int(sums[7::8].sum())) / (one.size - count * len(grid))
+        detail = float(two.sum(dtype=np.int64) / two.size)
+        found.append((float(off_grid) / max(detail, 1e-3), detail, float(grid.mean()) / max(float(rest), 1e-3)))
     return ((found[0][0] + found[1][0]) / 2, (found[0][1] + found[1][1]) / 2, max(found[0][2], found[1][2]))
 
 
@@ -668,21 +756,26 @@ def judge_blur(samples: Sequence[Sequence[float]], spans: Sequence[Sequence[floa
 
 def blur(ffmpeg: Path, film: Path, spans: Sequence[Sequence[float]] = (), skip: Sequence[Sequence[float]] = (),
          cancelled: Callable[[], bool] = lambda: False, frame_source: Callable[..., Iterator[Any]] = gray_frames,
-         windows: Sequence[Sequence[float]] | None = None, film_norm: float | None = None) -> dict[str, Any]:
+         windows: Sequence[Sequence[float]] | None = None, film_norm: float | None = None,
+         workers: int = LOOK_WORKERS) -> dict[str, Any]:
     """The blur check over every frame of ``film`` (see ``judge_blur``); with ``windows`` (a partial check), over
-    those only, judged against ``film_norm``."""
+    those only, judged against ``film_norm``. ``workers`` frames are measured at once."""
     from engine.dubflow.product.job import Cancelled
 
     samples: list[list[float]] = []
-    for first, seek, length in _spans(windows):
+
+    def shown(first: float, seek: float | None, length: float | None) -> Iterator[tuple[float, Any]]:
         frames = frame_source(ffmpeg, film) if seek is None else frame_source(ffmpeg, film, start=seek, length=length)
         for index, gray in enumerate(frames):
             if cancelled():
                 raise Cancelled()
             t = first + index / FPS
-            if _skipped(t, skip):
-                continue
-            samples.append([round(t, 3), *(round(value, 4) for value in frame_look(gray))])
+            if not _skipped(t, skip):
+                yield t, gray
+
+    for first, seek, length in _spans(windows):
+        for t, look in ordered_map(lambda item: (item[0], frame_look(item[1])), shown(first, seek, length), workers):
+            samples.append([round(t, 3), *(round(value, 4) for value in look)])
     result = judge_blur(samples, spans, skip, film_norm)
     result["frames"] = len(samples)
     return result

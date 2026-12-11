@@ -28,7 +28,9 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, TypeVar
 
 ENV_DEVICE = "DUBFLOW_VISION_DEVICE"
-DEVICES = ("auto", "cpu", "openvino-gpu", "openvino-cpu")
+DEVICES = ("auto", "cpu", "openvino", "openvino-gpu", "openvino-cpu")
+# What ``auto`` (the default) means; see ADR-0077 for the measurements behind it.
+AUTO = "openvino"
 # A session of a frame model gets this many threads; more sessions run side by side when the budget allows.
 SESSION_THREADS = 4
 MAX_WORKERS = 6
@@ -69,6 +71,18 @@ class Pool:
         self.first = first if first is not None else make()
         self._made = 1
         self._free.put(self.first)
+
+    @classmethod
+    def ready(cls, sessions: Iterable[Any]) -> "Pool":
+        """A pool of sessions made already (OpenVINO infer requests, of one device or several)."""
+        items = list(sessions)
+        if not items:
+            raise ValueError("a pool needs a session")
+        made = cls(lambda: items[0], len(items), first=items[0])
+        for item in items[1:]:
+            made._free.put(item)
+        made._made = len(items)
+        return made
 
     def _take(self) -> Any:
         try:
@@ -120,8 +134,8 @@ class Placement:
 
     @property
     def label(self) -> str:
-        return {"cpu": "CPU (ONNX Runtime)", "openvino-gpu": "Intel GPU (OpenVINO)",
-                "openvino-cpu": "CPU (OpenVINO)"}.get(self.device, self.device)
+        return {"cpu": "CPU (ONNX Runtime)", "openvino-gpu": "Intel GPU (OpenVINO)", "openvino-cpu": "CPU (OpenVINO)",
+                "openvino-gpu+cpu": "Intel GPU and CPU (OpenVINO)"}.get(self.device, self.device)
 
 
 def wanted_device() -> str:
@@ -166,3 +180,158 @@ def ordered_map(fn: Callable[[T], R], items: Iterable[T], workers: int, *, ahead
         close = getattr(items, "close", None)
         if close is not None:
             close()
+
+
+def budget(default: int) -> int:
+    """The thread budget of one vision model: the user's (``DUBFLOW_THREADS``), else ``default``."""
+    from engine.dubflow import resources
+
+    return resources.cpu_threads(default)
+
+
+# OpenVINO compiles a model once per process and device (seconds on a GPU); every pool of it shares that.
+_COMPILED: dict[tuple[str, str, int], Any] = {}
+_COMPILE_LOCK = threading.Lock()
+_TOLD: set[str] = set()
+
+
+def _say(text: str) -> None:
+    """One line on stderr, once per process: where the models run, or why not where wanted."""
+    if text not in _TOLD:
+        _TOLD.add(text)
+        import sys
+
+        print(f"[vision] {text}", file=sys.stderr, flush=True)
+
+
+def openvino_devices(wanted: str, devices: Iterable[str], *, gpu: bool = True) -> list[str]:
+    """The OpenVINO devices a model runs on together for ``wanted``: the last-listed GPU (a discrete one comes after
+    the integrated one) and the CPU; ``openvino-gpu`` the GPU alone (else the CPU), ``openvino-cpu`` the CPU alone.
+    ``gpu=False`` for a model whose input size changes with every call (the recogniser), slow on a GPU."""
+    devices = list(devices)
+    gpus = sorted(name for name in devices if name.upper().startswith("GPU"))[-1:] if gpu else []
+    cpu = ["CPU"] if "CPU" in devices else []
+    if wanted == "openvino-cpu" or not gpus:
+        return cpu
+    return gpus if wanted == "openvino-gpu" else gpus + cpu
+
+
+def openvino_properties(device: str, threads: int) -> dict[str, str]:
+    """Compile options: whole-frame throughput, and float32 everywhere (the numbers ONNX Runtime gives, to float
+    rounding: a GPU's default half precision changes text boxes and readings)."""
+    properties = {"PERFORMANCE_HINT": "THROUGHPUT", "INFERENCE_PRECISION_HINT": "f32"}
+    if device == "CPU":
+        properties["INFERENCE_NUM_THREADS"] = str(max(1, int(threads)))
+    return properties
+
+
+def openvino_requests(core: Any, model_path: Path, device: str, threads: int) -> list[Any]:
+    """Infer requests of the model compiled for ``device`` (once per process), as many as the device runs at once."""
+    key = (str(Path(model_path).resolve()), device, int(threads) if device == "CPU" else 0)
+    with _COMPILE_LOCK:
+        compiled = _COMPILED.get(key)
+        if compiled is None:
+            compiled = core.compile(Path(model_path), device, openvino_properties(device, threads))
+            _COMPILED[key] = compiled
+    count = max(1, min(MAX_WORKERS, int(compiled.property("OPTIMAL_NUMBER_OF_INFER_REQUESTS") or 1)))
+    return [compiled.request() for _ in range(count)]
+
+
+def openvino_core(app_root: Path, model_root: Path) -> Any:
+    """The OpenVINO core on the verified pack (``accelerator.openvino``), one per process."""
+    from engine.dubflow.accelerator import openvino as pack
+    from .openvino_c import Core
+
+    with _COMPILE_LOCK:
+        if "core" not in _COMPILED:
+            library = pack.library(app_root, model_root)
+            _COMPILED["core"] = Core(library, cache_dir=pack.cache_dir())
+        return _COMPILED["core"]
+
+
+def pool(model_path: Path, threads: int, *, app_root: Path | None = None, model_root: Path | None = None,
+         gpu: bool = True) -> tuple[Any, Placement]:
+    """A session pool of the model at ``model_path`` for a budget of ``threads`` CPU threads, placed by
+    ``DUBFLOW_VISION_DEVICE`` (see ``AUTO`` for the default): ``openvino`` runs it with OpenVINO on an Intel GPU and
+    the CPU at once, ``openvino-gpu``/``openvino-cpu`` on one of them, ``cpu`` on ONNX Runtime's CPU build, which is
+    also what any failure falls back to (with the reason). OpenVINO needs the install's ``app_root`` (its pinned
+    manifest) and ``model_root`` (where its pack is kept); ``gpu=False`` keeps the model off the GPU."""
+    from engine.dubflow.accelerator.nvidia import AcceleratorUnavailable
+    from .openvino_c import OpenVinoError
+
+    wanted = wanted_device()
+    wanted = AUTO if wanted == "auto" else wanted
+    reason = None
+    name = Path(model_path).name
+    if wanted != "cpu" and app_root is not None and model_root is not None:
+        try:
+            core = openvino_core(Path(app_root), Path(model_root))
+            requests: list[Any] = []
+            used = []
+            for device in openvino_devices(wanted, core.devices(), gpu=gpu):
+                try:
+                    requests += openvino_requests(core, Path(model_path), device, threads)
+                    used.append("gpu" if device.upper().startswith("GPU") else "cpu")
+                except OpenVinoError as error:
+                    reason = str(error)
+                    _say(f"{name} on OpenVINO {device} failed: {reason}")
+            if not requests and wanted == "openvino-gpu" and gpu:
+                requests, used = openvino_requests(core, Path(model_path), "CPU", threads), ["cpu"]
+            if requests:
+                placement = Placement("openvino-" + "+".join(used), len(requests), threads)
+                _say(f"{name}: {placement.label}, {placement.workers} frames at once")
+                return Pool.ready(requests), placement
+            reason = reason or "OpenVINO found no usable device"
+        except AcceleratorUnavailable as error:
+            reason = None if error.silent else error.reason
+        except (OpenVinoError, OSError) as error:
+            reason = str(error)
+        if reason:
+            _say(f"{name} on ONNX Runtime's CPU build: {reason}")
+    sessions, placement = cpu_pool(Path(model_path), threads)
+    return sessions, Placement(placement.device, placement.workers, placement.threads, reason)
+
+
+def text_detector(model_path: Path, ffmpeg: Path | None = None, *, threads: int | None = None,
+                  app_root: Path | None = None, model_root: Path | None = None) -> Any:
+    """The PP-OCRv4 detector (``textdet.TextDetector``) on a session pool."""
+    from .textdet import TextDetector
+
+    sessions, placement = pool(model_path, budget(4) if threads is None else threads, app_root=app_root,
+                               model_root=model_root)
+    return TextDetector(sessions, workers=placement.workers, ffmpeg=ffmpeg, placement=placement)
+
+
+class _Described:
+    """A pool with the ONNX model's metadata, which OpenVINO's C API does not give (the recogniser's characters)."""
+
+    def __init__(self, sessions: Any, meta: Any) -> None:
+        self._sessions, self._meta = sessions, meta
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._sessions, name)
+
+    def get_modelmeta(self) -> Any:
+        return self._meta
+
+
+def recognizer(model_path: Path, *, threads: int | None = None, app_root: Path | None = None,
+               model_root: Path | None = None) -> Any:
+    """The PP-OCRv4 recogniser on a session pool."""
+    from .recognize import Recognizer
+
+    sessions, placement = pool(model_path, budget(4) if threads is None else threads, app_root=app_root,
+                               model_root=model_root, gpu=False)
+    if placement.device != "cpu":
+        sessions = _Described(sessions, cpu_session(Path(model_path), 1).get_modelmeta())
+    return Recognizer(Path(model_path), session=sessions)
+
+
+def face_detector(model_path: Path, *, threads: int | None = None, app_root: Path | None = None,
+                  model_root: Path | None = None) -> Any:
+    """YuNet (``docu.faces.Detector``) on a session pool."""
+    from engine.dubflow.docu.faces import Detector
+
+    sessions, placement = pool(model_path, budget(2) if threads is None else threads, app_root=app_root,
+                               model_root=model_root)
+    return Detector(Path(model_path), session=sessions, workers=placement.workers)
