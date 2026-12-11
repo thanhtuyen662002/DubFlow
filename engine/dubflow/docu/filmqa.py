@@ -88,9 +88,10 @@ JUDGE_TEX = 2.0
 BLUR_JOIN = 0.2
 BLUR_MIN = 0.1
 # read: frames to read less than BLOCK_GAP s apart come from one FFmpeg (a new one costs a seek from a keyframe); at
-# most BLOCK_FRAMES frames per FFmpeg (its select expression is on the command line).
+# most BLOCK_FRAMES frames per FFmpeg: FFmpeg refuses a select expression of about 100 terms or more (fewer with
+# longer numbers), so a block stays well under that.
 BLOCK_GAP = 4.0
-BLOCK_FRAMES = 600
+BLOCK_FRAMES = 48
 # blur: frames measured at once (numpy; the measure is light enough that more threads mostly wait for each other).
 LOOK_WORKERS = 3
 
@@ -363,7 +364,8 @@ def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Calla
     """(number, RGB frame) of each film frame in ``indexes``, in order, at full size: the frames ``frame_at`` reads,
     from one FFmpeg per block of frames close together (``_blocks``) instead of one seek per frame (ADR-0077). Each
     block is read from an exact seek half a frame before its first frame, its frames kept by number (``select``, one
-    filter chain over a colour-tag change so the count holds). A frame past the film's end is not yielded."""
+    filter chain over a colour-tag change so the count holds). A frame past the film's end is not yielded; an FFmpeg
+    that fails raises ``RuntimeError`` (a lost block must not read as a block without text)."""
     from engine.dubflow.product.job import Cancelled
 
     for block in _blocks(indexes):
@@ -374,7 +376,7 @@ def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Calla
         # The length limits what is read (an input option): ``select`` passes too few frames for an output limit.
         length = round((block[-1] + 1) / FPS - seek, 3)
         frames = clean.frames(ffmpeg, film, f"select='{terms}'", start=seek, passthrough=True,
-                              inputs=("-reinit_filter", "0", "-t", f"{length:.3f}"))
+                              inputs=("-reinit_filter", "0", "-t", f"{length:.3f}"), check=True)
         try:
             for got, rgb in enumerate(frames):
                 if cancelled():

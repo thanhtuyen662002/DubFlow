@@ -414,6 +414,23 @@ class FramesAtTests(unittest.TestCase):
             self.assertEqual(self.number(got[n]), n, t)
             np.testing.assert_array_equal(got[n], here)
 
+    def test_a_long_run_of_frames_is_read_whole(self):
+        folder = Path(self.temp.name) / "long"
+        folder.mkdir()
+        film = _counter_film(folder, 5.0)
+        got = list(filmqa.frames_at(Path(FFMPEG), film, range(150)))  # more frames than one select expression takes
+        self.assertEqual([n for n, _ in got], list(range(150)))
+        self.assertEqual([self.number(rgb) for n, rgb in got if n < 90], list(range(90)))
+        self.assertTrue(all(len(block) <= filmqa.BLOCK_FRAMES for block in filmqa._blocks(range(150))))
+
+    def test_a_failed_ffmpeg_raises_instead_of_reading_as_no_frames(self):
+        missing = Path(self.temp.name) / "missing.mp4"
+        with self.assertRaisesRegex(RuntimeError, "FFmpeg failed"):
+            list(filmqa.frames_at(Path(FFMPEG), missing, [3, 4]))
+        self.assertEqual(list(clean.frames(Path(FFMPEG), missing, "null")), [])  # other callers: unchanged
+        with self.assertRaisesRegex(RuntimeError, "FFmpeg failed"):
+            list(clean.frames(Path(FFMPEG), self.film, "no_such_filter", check=True))
+
     def test_read_text_reads_neighbours_only_around_hits(self):
         read = []
 
