@@ -13,11 +13,39 @@ from unittest import mock
 import numpy as np
 
 from engine.dubflow.docu import clean_tools, filmqa, sheets, textcheck, visual
-from engine.dubflow.docu.project import DocuError, context_path, write_json
+from engine.dubflow.docu.project import DocuError, context_path, spec_path, write_json
 from engine.dubflow.ocr import recognize
 
 from test_docu import make_run
 from test_mcp_cuts import _planned
+
+BY = {"name": "CC BY 4.0", "url": "https://creativecommons.org/licenses/by/4.0/", "kind": "by"}
+BY_SA = {"name": "CC BY-SA 4.0", "url": "https://creativecommons.org/licenses/by-sa/4.0/", "kind": "by-sa"}
+PD = {"name": "Public domain", "url": "https://commons.wikimedia.org/wiki/Help:Public_domain", "kind": "pd"}
+
+
+def add_stills(run: Path, count: int, licences: tuple[dict, ...] = (BY, BY, BY_SA)) -> list[str]:
+    """``count`` Wikimedia Commons stills added to a ``_planned`` project (src_03…) and shown one after another in its
+    last scene, as the ITER film (#1244) shows its archive pictures. Two authors take turns and the licences cycle,
+    so they make a few credit groups. Returns each still's full TASL credit line, as the package writes it."""
+    spec = json.loads(spec_path(run).read_text(encoding="utf-8"))
+    plan = json.loads((run / "visual_plan.json").read_text(encoding="utf-8"))
+    first = spec["sources"][0]
+    lines = []
+    for n in range(3, 3 + count):
+        title = f"Vacuum vessel sector {n} lowered into the tokamak pit, seen from the north gallery"
+        url = f"https://commons.wikimedia.org/wiki/File:Vacuum_vessel_sector_{n:02d}_lowered_into_the_tokamak_pit.jpg"
+        author = "Christophe Roux / IRFM" if n % 2 else "Maximilien Brice, CERN"
+        licence = licences[n % len(licences)]
+        spec["sources"].append({"id": f"src_{n:02d}", "title": title, "video": first["video"], "transcript": first["transcript"],
+                                "origin_url": url, "credit": {"schema_version": 1, "creator": author, "platform": "Commons",
+                                                             "url": url, "rights": "licensed", "note": "", "licence": licence}})
+        plan["scenes"][2]["slices"].append({"source_id": f"src_{n:02d}", "start": 0.0, "end": 0.1, "at": 10.0 + n / 100, "tier": 0})
+        named = "Gemeinfrei" if licence is PD and spec.get("language") == "de" else licence["name"]
+        lines.append(f"• “{title}” – {author} (Commons), {named} ({licence['url']}): {url}")
+    write_json(spec_path(run), spec)
+    write_json(run / "visual_plan.json", plan)
+    return lines
 
 
 @dataclass
@@ -243,6 +271,111 @@ class PackageTests(unittest.TestCase):
         credits = json.loads((Path(result["folder"]) / "credits.json").read_text(encoding="utf-8"))["sources"]
         self.assertEqual([(item["source_id"], item.get("in_project", True), item["title"]) for item in credits][2:],
                          [("src_07", False, "Cầu cảng Đại Liên"), ("src_08", False, None)])
+
+    def test_a_short_package_has_no_pinned_comment(self):
+        result = clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"]})
+        folder = Path(result["folder"])
+        description = (folder / "02_description.txt").read_text(encoding="utf-8")
+        self.assertEqual(result["credits"], "full")
+        self.assertEqual(result["description_chars"], len(description))
+        self.assertNotIn("pinned_comment_chars", result)
+        self.assertFalse((folder / clean_tools.PINNED_COMMENT).exists())
+        self.assertIn("FOOTAGE\n• Kênh A (Bilibili): https://www.bilibili.com/video/BV1\n• Nguồn B\n\n", description)
+        self.assertNotIn("pinned comment", description)
+
+    def test_credits_too_long_for_the_description_go_to_a_pinned_comment(self):
+        # The ITER film on 1.2.32 (#1244): about 20 Commons stills credited in full made a 9,559-character description,
+        # and the package was refused. Now the description lists each creator once and the full credits are a comment.
+        stills = add_stills(self.run, 24)
+        args = {"titles": ["How a Dam Defies Physics"], "intro": ["The dam that should not stand."],
+                "key_numbers": ["289 m tall"], "hashtags": "#Dam #Engineering"}
+        result = clean_tools.upload_package(self.run, args)
+        folder = Path(result["folder"])
+        description = (folder / "02_description.txt").read_text(encoding="utf-8")
+        comment = (folder / clean_tools.PINNED_COMMENT).read_text(encoding="utf-8")
+        self.assertEqual(result["credits"], "compact")
+        self.assertEqual(result["description_chars"], len(description))
+        self.assertLessEqual(len(description), 5000)
+        self.assertEqual(result["pinned_comment_chars"], len(comment))
+        self.assertEqual(result["pinned_comment"], str(folder / clean_tools.PINNED_COMMENT))
+        self.assertEqual(len(result["problems"]), 1, "the comment fits: only the missing creator of src_02 is reported")
+        self.assertIn("src_02", result["problems"][0])
+        self.assertEqual(len(result["sources_used"]), 26)
+        # The description: each credit group once, in film order, then the closing line and hashtags as before.
+        footage = description.split(clean_tools.HEADINGS["en"]["footage_compact"] + "\n", 1)[1].split("\n\n", 1)
+        self.assertEqual(footage[0].splitlines(), [
+            "• Kênh A (Bilibili)", "• Nguồn B", "• Christophe Roux / IRFM (Commons, CC BY 4.0)",
+            "• Maximilien Brice, CERN (Commons, CC BY 4.0)", "• Christophe Roux / IRFM (Commons, CC BY-SA 4.0)",
+            "• Maximilien Brice, CERN (Commons, CC BY-SA 4.0)"])
+        self.assertEqual(footage[1], f"{clean_tools.CLOSING}\n\n#Dam #Engineering\n")
+        self.assertTrue(description.startswith("The dam that should not stand.\n\nCHAPTERS\n"))
+        self.assertIn("KEY NUMBERS\n• 289 m tall", description)
+        self.assertNotIn("FOOTAGE\n", description)
+        self.assertNotIn("commons.wikimedia.org", description)
+        # The pinned comment: every full line, title, author, licence with its link and the file link, in film order.
+        self.assertEqual(comment, "FOOTAGE CREDITS\n• Kênh A (Bilibili): https://www.bilibili.com/video/BV1\n• Nguồn B\n"
+                         + "\n".join(stills) + "\n")
+        self.assertGreater(len(description) - len(footage[0]) + len(comment), 5000, "the full credits would not fit")
+        self.assertTrue((folder / "00_video.mp4").is_file())
+
+    def test_a_pinned_comment_over_youtubes_limit_is_a_warning(self):
+        add_stills(self.run, 45)
+        result = clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"]})
+        self.assertEqual(result["credits"], "compact")
+        self.assertGreater(result["pinned_comment_chars"], 10000)
+        self.assertLessEqual(result["description_chars"], 5000)
+        self.assertTrue(any(f"dài {result['pinned_comment_chars']} ký tự (YouTube tối đa 10000)" in problem
+                            for problem in result["problems"]), result["problems"])
+        self.assertTrue((Path(result["folder"]) / clean_tools.PINNED_COMMENT).is_file(), "still built")
+
+    def test_a_description_too_long_even_with_compact_credits_is_refused(self):
+        add_stills(self.run, 24)
+        with self.assertRaises(DocuError) as refused:
+            clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"], "intro": ["Words. " * 700]})
+        self.assertIn("tối đa 5000", refused.exception.message)
+        self.assertIn("intro", refused.exception.message)
+        self.assertFalse((self.run.parent / "youtube_upload").exists(), "nothing is written")
+
+    def test_a_shorter_package_takes_away_the_earlier_pinned_comment(self):
+        original = (self.run / "visual_plan.json").read_text(encoding="utf-8")
+        add_stills(self.run, 24)
+        long = clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"]})
+        pinned = Path(long["folder"]) / clean_tools.PINNED_COMMENT
+        self.assertTrue(pinned.is_file())
+        (self.run / "visual_plan.json").write_text(original, encoding="utf-8")  # a re-cut that shows two sources
+        short = clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"]})
+        self.assertEqual(short["credits"], "full")
+        self.assertEqual(short["sources_used"], ["src_01", "src_02"])
+        self.assertFalse(pinned.exists(), "no comment left from the longer package")
+        self.assertIn("FOOTAGE\n• Kênh A (Bilibili)", (pinned.parent / "02_description.txt").read_text(encoding="utf-8"))
+
+    def test_the_mcp_texts_say_to_post_and_pin_the_comment(self):
+        from engine.dubflow.mcp.server import INSTRUCTIONS, TOOLS, _summary, _text
+        described = {tool["name"]: tool["description"] for tool in TOOLS}["export_upload_package"]
+        for words in ("05_pinned_comment.txt", "pin it", 'credits: "compact"', "pinned_comment_chars"):
+            self.assertIn(words, described)
+        self.assertIn("05_pinned_comment.txt", INSTRUCTIONS)
+        # The app's MCP activity list tells the user what to do with the file.
+        line = _summary("export_upload_package", _text({"credits": "compact", "pinned_comment_chars": 7478}))
+        self.assertIn("05_pinned_comment.txt", line)
+        self.assertIn("ghim", line)
+        self.assertEqual(_summary("export_upload_package", _text({"credits": "full"})), "Đã xong")
+
+    def test_compact_footage_groups_creators(self):
+        def source(title, creator=None, url=None, platform="", licence=None):
+            credit = {"creator": creator, "platform": platform, "url": url, "licence": licence} if creator or url else None
+            return SimpleNamespace(title=title, origin_url=url, credit=credit)
+
+        sources = [source("Clip 1", "CGTN", "https://youtu.be/a"), source("Clip 2", "CGTN", "https://youtu.be/b"),
+                   source("Clip 3", "CGTN", "https://www.bilibili.com/video/BV2"),
+                   source("Still", "NASA", "https://commons.wikimedia.org/wiki/File:A.jpg", "Commons", PD),
+                   source("Still 2", "nasa", "https://commons.wikimedia.org/wiki/File:B.jpg", "Commons", PD),
+                   source("在海上建一座机场有多难？", url="https://www.bilibili.com/video/BV3"),
+                   source("", url="https://example.org/clip.mp4"), source("Local clip"), source("")]
+        self.assertEqual(clean_tools.compact_footage(sources), [
+            "• CGTN (YouTube)", "• CGTN (Bilibili)", "• NASA (Commons, Public domain)", "• 在海上建一座机场有多难？ (Bilibili)",
+            "• Example", "• Local clip"])
+        self.assertEqual(clean_tools.compact_footage(sources[3:4], "de"), ["• NASA (Commons, Gemeinfrei)"])
 
     def _package_reading(self, source_id: object) -> tuple[list[Path], DocuError | None]:
         """Build the package from a plan whose last footage slice shows ``source_id``; every file _json read, and the

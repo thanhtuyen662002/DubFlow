@@ -74,6 +74,14 @@ That work also showed gaps in DubFlow itself:
      render shows that the project no longer lists is never dropped: FOOTAGE lists it by the title kept in its
      `source_context.json`, `credits.json` marks it `in_project: false`, and the result returns it in
      `sources_not_in_project` with a warning to add the source back or re-render.
+   - Nor does it refuse over the description's length (#1244). Licensed stills are credited in full (title, author,
+     licence with its link, source link), so a film with many of them can pass YouTube's 5000 characters: the ITER
+     film's FOOTAGE alone was 7,158. Then the description lists each credit group once, `• Creator (Platform, licence)`
+     (grouped by creator, platform and licence; a source without a creator by its title), under a heading that points
+     to the pinned comment. `youtube_upload/05_pinned_comment.txt` holds the full lines, for the user to post under the
+     video and pin, and the result says `credits: "compact"` with `pinned_comment_chars`. A comment over YouTube's
+     10,000 characters is a warning; only a description still over 5000 in this form is refused. A package that fits
+     removes a `05_pinned_comment.txt` left by an earlier one.
 
 ## Consequences
 

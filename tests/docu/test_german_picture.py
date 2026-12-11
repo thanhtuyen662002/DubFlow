@@ -13,6 +13,7 @@ from engine.dubflow.docu.project import load_spec, project_language, set_languag
 from engine.dubflow.mcp.server import TOOLS
 
 from test_docu import make_run
+from test_film_check import BY, BY_SA, PD, add_stills
 from test_mcp_cuts import _planned
 
 
@@ -176,6 +177,27 @@ class PackageTests(unittest.TestCase):
             self.assertNotIn(english, description)
         self.assertEqual((folder / "04_captions_de.srt").read_text(encoding="utf-8").splitlines()[2], "Die Mauer.")
         self.assertFalse((folder / "04_captions_en.srt").exists(), "one captions track: the film's")
+
+    def test_a_german_package_with_credits_in_a_pinned_comment(self):
+        # #1244: the compact description and the pinned comment of a German film are German too.
+        set_language(self.run, "de")
+        stills = add_stills(self.run, 24, (BY, PD, BY_SA))
+        result = clean_tools.upload_package(self.run, {"titles": ["Der Damm, der die Physik besiegt"]})
+        folder = Path(result["folder"])
+        description = (folder / "02_description.txt").read_text(encoding="utf-8")
+        comment = (folder / clean_tools.PINNED_COMMENT).read_text(encoding="utf-8")
+        self.assertEqual(result["credits"], "compact")
+        self.assertLessEqual(result["description_chars"], 5000)
+        heading = clean_tools.HEADINGS["de"]["footage_compact"]
+        self.assertEqual(heading, "BILDMATERIAL (vollständige Angaben mit Titeln, Lizenzen und Links im angepinnten Kommentar)")
+        self.assertIn(f"{heading}\n• Kênh A (Bilibili)\n• Nguồn B\n• Christophe Roux / IRFM (Commons, CC BY 4.0)\n"
+                      "• Maximilien Brice, CERN (Commons, Gemeinfrei)\n• Christophe Roux / IRFM (Commons, CC BY-SA 4.0)\n", description)
+        self.assertEqual(comment, "BILDMATERIAL\n• Kênh A (Bilibili): https://www.bilibili.com/video/BV1\n• Nguồn B\n"
+                         + "\n".join(stills) + "\n")
+        self.assertIn("Gemeinfrei (https://commons.wikimedia.org/wiki/Help:Public_domain)", comment)
+        for english in ("FOOTAGE", "pinned comment", "Public domain", clean_tools.CLOSING):
+            self.assertNotIn(english, description + comment)
+        self.assertTrue(description.rstrip().endswith(clean_tools.HEADINGS["de"]["closing"]))
 
     def test_an_english_package_is_unchanged(self):
         (self.run / "captions_en.srt").write_text("1\n00:00:01,000 --> 00:00:03,000\nThe wall.\n", encoding="utf-8")

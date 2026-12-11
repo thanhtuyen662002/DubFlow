@@ -9,7 +9,8 @@
   around the slices that changed since the project's last saved check, whose findings stand everywhere else;
 * ``save_render``: keep a render under its own name (``renders/<name>.mp4``), as the next render replaces documentary.mp4;
 * ``upload_package``: the YouTube folder of a render; a source without a recorded creator is credited by its title,
-  platform and link and reported as a warning, never a refusal.
+  platform and link and reported as a warning, never a refusal. Credits too long for the description go to a pinned
+  comment (#1244).
 """
 from __future__ import annotations
 
@@ -657,10 +658,19 @@ def list_renders(run: Path) -> list[dict[str, Any]]:
 # ------------------------------------------------------------------------------------------------------ upload package
 FORBIDDEN = re.compile(r"suno|elevenlabs|eleven labs|ai voice|ai-generated|text-to-speech|synthetic voice|kokoro", re.I)
 CLOSING = "Figures are converted to US units and checked against the sources."
-# A German film's package (#1184): its headings and closing line.
-HEADINGS = {"en": {"chapters": "CHAPTERS", "numbers": "KEY NUMBERS", "footage": "FOOTAGE", "closing": CLOSING},
+# A German film's package (#1184): its headings and closing line. When the full credits make the description too long
+# for YouTube (#1244), the description lists each creator once under ``footage_compact`` and the pinned comment holds
+# the full credits under ``footage_full``.
+HEADINGS = {"en": {"chapters": "CHAPTERS", "numbers": "KEY NUMBERS", "footage": "FOOTAGE", "closing": CLOSING,
+                   "footage_compact": "FOOTAGE (full credits with titles, licences and links in the pinned comment)",
+                   "footage_full": "FOOTAGE CREDITS"},
             "de": {"chapters": "KAPITEL", "numbers": "DIE WICHTIGSTEN ZAHLEN", "footage": "BILDMATERIAL",
-                   "closing": "Alle Zahlen sind in metrische Einheiten und Euro umgerechnet und mit den Quellen abgeglichen."}}
+                   "closing": "Alle Zahlen sind in metrische Einheiten und Euro umgerechnet und mit den Quellen abgeglichen.",
+                   "footage_compact": "BILDMATERIAL (vollständige Angaben mit Titeln, Lizenzen und Links im angepinnten Kommentar)",
+                   "footage_full": "BILDMATERIAL"}}
+DESCRIPTION_MAX = 5000  # YouTube's description limit
+COMMENT_MAX = 10000  # YouTube's comment limit
+PINNED_COMMENT = "05_pinned_comment.txt"
 
 
 def _stamp(seconds: float) -> str:
@@ -717,6 +727,32 @@ def footage_line(source: Any, language: str = "en") -> str:
     return "• " + ": ".join(part for part in (head, url) if part)
 
 
+def compact_footage(sources: Sequence[Any], language: str = "en") -> list[str]:
+    """The description's FOOTAGE when the full credits do not fit (#1244): each credit group once, in film order,
+    ``• Creator (Platform[, licence name])``, grouped by creator, platform and licence. A source without a creator is
+    named by its title (or its site), as ``footage_line`` names it; one with nothing to name it by is left out."""
+    lines: list[str] = []
+    seen: set[tuple[str, str, str]] = set()
+    for source in sources:
+        credit = source.credit if isinstance(source.credit, dict) else {}
+        creator = str(credit.get("creator") or "").strip()
+        url = str(credit.get("url") or source.origin_url or "").strip()
+        site = str(credit.get("platform") or "").strip() or (_platform(url) if url else "")
+        licence = archives.licence_line(credit.get("licence"), language=language)
+        if creator:
+            name, site = creator, site or "Web"
+        else:
+            title = " ".join(str(source.title or "").split())[:120]
+            name, site = (title, site) if title else (site, "")
+        key = (name.casefold(), site.casefold(), licence.casefold())
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        inside = ", ".join(part for part in (site, licence) if part)
+        lines.append(f"• {name} ({inside})" if inside else f"• {name}")
+    return lines
+
+
 def _former_source(run: Path, source_id: str) -> Any:
     """A source the plan shows that the project no longer lists: its title from the source_context.json kept in the
     project (no creator or link is recorded there). Only a file really inside this project's sources folder is read:
@@ -739,7 +775,9 @@ def _former_source(run: Path, source_id: str) -> Any:
 def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     """``<project folder>/youtube_upload``: the film, titles, description (chapters, footage credits), tags, captions.
     Always built: a source without a recorded creator is credited by its title, platform and link, and reported in
-    ``credit_missing`` (a warning; set_source_credit adds the name for the next package)."""
+    ``credit_missing`` (a warning; set_source_credit adds the name for the next package). When the full credits make
+    the description longer than YouTube's 5000 characters (#1244), the description lists each creator once and
+    ``05_pinned_comment.txt`` holds the full credits, to post and pin under the video (``credits: "compact"``)."""
     film = _film(run, args.get("render"))
     saved = _json(film.with_suffix(".json")) if film.parent.name == RENDERS else None
     plan = (saved or {}).get("plan") if isinstance(saved, dict) and isinstance(saved.get("plan"), dict) else _json(run / visual.PLAN)
@@ -804,14 +842,29 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
         parts.append(f"{heading['numbers']}\n" + "\n".join(f"• {item}" for item in numbers))
     if str(args.get("question") or "").strip():
         parts.append(str(args["question"]).strip())
-    parts += [f"{heading['footage']}\n" + "\n".join(footage), heading["closing"]]
+    ending = [heading["closing"]]
     if str(args.get("hashtags") or "").strip():
-        parts.append(str(args["hashtags"]).strip())
-    description = "\n\n".join(parts) + "\n"
+        ending.append(str(args["hashtags"]).strip())
+
+    def described(title: str, credits: list[str]) -> str:
+        return "\n\n".join([*parts, f"{title}\n" + "\n".join(credits), *ending]) + "\n"
+
+    description = described(heading["footage"], footage)
     if FORBIDDEN.search(description) or any(FORBIDDEN.search(title) for title in titles):
         raise DocuError("Mô tả/tiêu đề nhắc tới công cụ tạo giọng hay nhạc (Suno, ElevenLabs, Kokoro, AI voice…): bỏ đi rồi tạo lại")
-    if len(description) > 5000:
-        raise DocuError(f"Mô tả dài {len(description)} ký tự (YouTube tối đa 5000)")
+    # Full credits too long for YouTube's description (#1244): the description lists each creator once and the full
+    # credits (title, author, licence with its link, source link) go to a comment to post and pin.
+    comment = None
+    if len(description) > DESCRIPTION_MAX:
+        full = len(description)
+        description = described(heading["footage_compact"], compact_footage([by_id[source_id] for source_id in used], spec.language))
+        if len(description) > DESCRIPTION_MAX:
+            raise DocuError(f"Mô tả dài {len(description)} ký tự (YouTube tối đa {DESCRIPTION_MAX}) dù phần FOOTAGE đã rút gọn "
+                            f"(đủ thì {full}): bớt intro, key_numbers hoặc question rồi tạo lại")
+        comment = f"{heading['footage_full']}\n" + "\n".join(footage) + "\n"
+        if len(comment) > COMMENT_MAX:
+            problems.append(f"Bình luận ghim {PINNED_COMMENT} dài {len(comment)} ký tự (YouTube tối đa {COMMENT_MAX}): đăng "
+                            "phần vượt quá thành bình luận trả lời ngay dưới bình luận ghim")
     tags = ", ".join(str(item).strip() for item in args.get("tags") or [] if str(item).strip())
     if len(tags) > 500:
         raise DocuError(f"Tags dài {len(tags)} ký tự (YouTube tối đa 500)")
@@ -819,6 +872,11 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
     out.mkdir(exist_ok=True)
     (out / "01_title.txt").write_text("\n\n".join(f"TITLE {'AB'[i]}\n{title}" for i, title in enumerate(titles)) + "\n", encoding="utf-8")
     (out / "02_description.txt").write_text(description, encoding="utf-8")
+    # The full credits to post and pin; a pinned comment left by an earlier, longer package is taken away.
+    if comment is None:
+        (out / PINNED_COMMENT).unlink(missing_ok=True)
+    else:
+        (out / PINNED_COMMENT).write_text(comment, encoding="utf-8")
     (out / "03_tags.txt").write_text(tags + "\n", encoding="utf-8")
     # The film's own captions: 04_captions_de.srt for a German film (#1184). A captions file of the other language
     # left from an earlier package is taken away, so the folder holds one track.
@@ -843,7 +901,9 @@ def upload_package(run: Path, args: dict[str, Any]) -> dict[str, Any]:
                                                    **({"in_project": False} if source_id in gone else {})}
                                                   for source_id in used]})
     result = {"folder": str(out), "video": str(video), "sources_used": used, "description_chars": len(description),
-              "tags_chars": len(tags), "problems": problems}
+              "credits": "full" if comment is None else "compact", "tags_chars": len(tags), "problems": problems}
+    if comment is not None:
+        result.update(pinned_comment=str(out / PINNED_COMMENT), pinned_comment_chars=len(comment))
     if missing:
         result["credit_missing"] = missing
     if gone:
