@@ -36,8 +36,10 @@ i7-12700H (6P+8E cores, Iris Xe) under the job queue (`DUBFLOW_THREADS=all`) fou
    - The boxes are the ones `clean.detect` gave, bit for bit.
    - `CaptionScanner` itself is untouched: the dubbing caption-scan cache is keyed by its file.
 3. **Reading frames in blocks** (`filmqa.frames_at`).
-   - The frames `frame_at` read are read from one FFmpeg per block of times less than 4 s apart, at most 600 frames
-     per block.
+   - The frames `frame_at` read are read from one FFmpeg per block of times less than 4 s apart, at most 48 frames
+     per block. FFmpeg refuses a `select` expression of about 100 terms or more (fewer with longer frame numbers).
+   - An FFmpeg that fails raises an error. A lost block must not read as a block without text: an early cap of 600
+     frames made every read come back empty, and it was caught by comparing results with base.
    - Each block uses an exact seek half a frame before its first frame, and selects frames by number.
    - `read_text` reads the given times first, then only the neighbours of the times that read something.
    - It keeps every-8th-pixel thumbnails for the classing, which only ever used those.
@@ -90,11 +92,56 @@ i7-12700H (6P+8E cores, Iris Xe) under the job queue (`DUBFLOW_THREADS=all`) fou
   a process imports, and the MCP server has already imported the CPU build. That is a follow-up.
 - **DirectML** clashes with the shipped `onnxruntime` module in the same way.
 - **Hardware decoding.** Measured, d3d11va/QSV cut decode CPU a lot (4K VP9 at 2 fps: 49 → 4 CPU-s per minute), but
-  full-rate 1080p decode got slower in wall time with copy-back. It is left for a measured follow-up.
+  full-rate 1080p decode got slower in wall time with copy-back. It is left for a measured follow-up. It is the next
+  lever for the face scans and 4K sources, which are bound by decoding (see the floors under Measurements).
+
+## Measurements
+**Setup.**
+- i7-12700H with Iris Xe, `DUBFLOW_THREADS=all`, alone in the job queue.
+- Each phase ran in its own process. Base (main before this change) and the new engine were interleaved in one queued
+  job, so they ran under the same conditions.
+- "Same result" means equal JSON output (times, boxes, readings, faces, rows) to the precision the tools store.
+- Inputs:
+  - `check_film` phases on the 120 s from 300 s of Pinglu's 952 s final film;
+  - `find_clean_windows` and faces on two 1080p ITER sources and one 4K VP9 source;
+  - `verify_clean_plan` on 48 ITER plan slices.
+- Floor: the new engine with a model that costs nothing. What remains is decoding, pre- and post-processing.
+  For read and verify the floor is a lower bound: with no text found, nothing is recognised and no neighbour frame
+  is read.
+
+Wall time in seconds (CPU time in CPU-seconds in brackets):
+
+| Phase | Base | `cpu` (pools) | `openvino-cpu` (default) | `openvino` (GPU+CPU) | Floor | Same result |
+|---|---|---|---|---|---|---|
+| check_film: flashes | 6.0 (65) | 6.1 (63) | – | – | – | yes |
+| check_film: text | 145.8 (2787) | 60.0 (901) | **34.5 (549)** | 32.0 (505) | 8.5 | yes, all |
+| check_film: read | 239.4 (4383) | 62.9 (964) | **24.3 (322)** | 24.9 (351) | ≥ 11.3 | yes, all |
+| check_film: bars | 6.2 (62) | 6.2 (61) | – | – | – | yes |
+| check_film: blur | 35.2 (96) | **11.1 (112)** | – | – | – | yes |
+| check_film: sheets | 6.9 (23) | 6.3 (21) | – | – | – | yes |
+| find_clean_windows, 1080p | 131.4 (2500) | 68.3 (1013) | **36.7 (538)** | 34.6 (561) | 15.2 | yes, all |
+| find_clean_windows, 4K | 224.8 (4349) | 101.9 (1646) | **81.5 (1088)** | 83.5 (962) | 71.7 | yes, all |
+| faces, 1080p | 21.0 (392) | 13.7 (148) | **13.9 (154)** | 14.3 (157) | 14.1 | yes, all |
+| faces, 4K | 106.4 (2058) | 63.9 (573) | **63.9 (571)** | 64.6 (575) | 75.8 | yes, all |
+| verify_clean_plan, 48 slices | 1580.3 (30642) | 472.6 (6999) | **161.0 (2143)** | 196.9 (2392) | ≥ 45.4 | yes, all |
+
+What the table shows:
+- **The `check_film` window.** 439.5 s → 88.5 s of wall time (5.0×) and 7416 → 1127 CPU-s (6.6×). Scaled to the
+  whole film, that is about 58 min → 12 min. Reads scale with the text a film shows, so the scaling is rough.
+- **`verify_clean_plan`** is 9.8× faster and uses 14.3× less CPU.
+- **A second job on the machine** now slows a scan by its share of the CPU, not by orders of magnitude. With the old
+  spinning threads, one detector under a second job took 7.0 s a frame; without spinning it took 42 ms.
+- **The GPU.** On the Iris Xe, the GPU next to the CPU changes no phase by more than a few percent. In
+  `verify_clean_plan` it is slower: 197 s against 161 s.
+- **Decoding bounds faces and 4K sources.** Their time is the floor's, so no model device makes them faster; hardware
+  decoding would.
+- **A CUDA GPU (estimate, not measured).** The model share of a phase is its time above the floor. A CUDA GPU would
+  bring the model-bound phases close to their floor: text about 10 s instead of 34.5 s, reads about 12–15 s instead
+  of 24 s, `find_clean_windows` on 1080p about 16 s instead of 37 s, `verify_clean_plan` about 50–60 s instead of
+  161 s. It would not change the faces or 4K rows. For the whole film, `check_film` would take about 7 min instead of
+  12.
 
 ## Consequences
-- **Measured on the i7-12700H** (same conditions, base and new engines interleaved in one queued job): see
-  `docs/perf/docu-scan-speed-1236.md`.
 - **No test needs OpenVINO, a GPU or the network.** A fixture wheel and a fake C library cover the pins, extraction,
   tamper repair before load, the version check and the fallbacks. Fakes cover the pools, the ordering, the device
   choice and the recogniser's metadata. Real FFmpeg covers block reads against `frame_at`, and a copy of the old
