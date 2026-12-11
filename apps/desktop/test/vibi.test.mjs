@@ -189,17 +189,19 @@ assert.deepEqual(toolVoice(tools, "compilation", { service: "profile", key: 2 })
 assert.equal(vietnameseAdvice({ ...fresh, model_id: "eleven_multilingual_v2" }, "product") !== null, true);
 // An agent's run through the inbox: checked again, started with the page's command and the voice, or refused.
 const runs = parseAgentRuns([
-  { kind: "compilation", id: "mcp-20261205-100000-aaaaaaaa", voice_service: "profile", request: { title: "Top", items: [] } },
+  { kind: "compilation", id: "mcp-20261205-100000-aaaaaaaa", voice_service: "profile", request: { title: "Top", items: [] }, profile: "p-1234abcd" },
   { kind: "package", id: "mcp-20261205-100000-bbbbbbbb", voice_service: "vibi", voice_key: 2, request: { outputPath: "D:/x/final_vi.mp4" } },
-  { kind: "docu_narrate", id: "mcp-20261205-100000-cccccccc", voice_service: "elevenlabs", voice_key: 11, request: { dir: "D:/Phim", voice: "am_michael" } },
+  { kind: "docu_narrate", id: "mcp-20261205-100000-cccccccc", voice_service: "elevenlabs", voice_key: 11, request: { dir: "D:/Phim", voice: "am_michael" },
+    profile: "p-9be9a135" },
   { kind: "package", id: "mcp-20261205-100000-dddddddd", voice_service: "built_in", request: {} },
   { kind: "compilation", id: "mcp-20261205-100000-eeeeeeee", voice_service: "vibi", request: { cpuOnly: true } },
   { kind: "product_render", id: "mcp-20261205-100000-ffffffff", voice_service: "vibi", request: {} }, null,
   { kind: "docu_cta", id: "mcp-20261205-100000-gggggggg", voice_service: "profile", request: { dir: "D:/Phim" } },
   { kind: "docu_cta", id: "mcp-20261205-100000-hhhhhhhh", voice_service: "profile", request: { dir: "D:/Phim", voice: "x" } },
 ]);
-assert.deepEqual(runs.map((run) => [run.kind, run.voiceService, run.voiceKey]),
-  [["compilation", "profile", null], ["package", "vibi", 2], ["docu_narrate", "elevenlabs", null], ["docu_cta", "profile", null]]);
+assert.deepEqual(runs.map((run) => [run.kind, run.voiceService, run.voiceKey, run.profile]),
+  [["compilation", "profile", null, null], ["package", "vibi", 2, null], ["docu_narrate", "elevenlabs", null, "p-9be9a135"],
+   ["docu_cta", "profile", null, null]], "#1281: only a narration names its project's profile");
 // The CTA lines: the narration's own voice, whatever the profile's switch says (Issue #1223).
 assert.deepEqual(runCommand(runs[3], { settings: null, use: {}, key_choice: "auto" }, false), { command: "docu_cta_voice", args: { dir: "D:/Phim" } });
 assert.equal(startedReport(runs[3], null).project, "D:/Phim");

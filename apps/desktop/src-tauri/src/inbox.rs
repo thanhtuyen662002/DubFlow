@@ -131,6 +131,10 @@ pub struct ToolRequest {
     pub voice_service: String,
     /// The saved key (1-based) that starts the run.
     pub voice_key: Option<u64>,
+    /// The settings profile whose cloud voice reads it (#1281, documentary narration only: the project's own);
+    /// `None` is the active one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
 }
 
 /// An agent's product render with Tối ưu hậu kỳ (#1115): `request` is checked here for its keys only; `product_render`
@@ -434,8 +438,11 @@ fn parse_envelope<'a>(value: &'a Value, file_id: &str, kind: &str, keys: &[&str]
     if object.get("schema_version") != Some(&Value::from(1)) {
         return Err(format!("unsupported request (schema_version 1, kind {kind})"));
     }
+    // A documentary narration names the project's own profile (#1281).
+    let profiled = kind == "docu_narrate";
     if let Some(key) = object.keys()
-        .find(|key| !["schema_version", "kind", "id", "created_at", "request", "voice_service", "voice_key"].contains(&key.as_str())) {
+        .find(|key| !["schema_version", "kind", "id", "created_at", "request", "voice_service", "voice_key"].contains(&key.as_str())
+            && !(profiled && key.as_str() == "profile")) {
         return Err(format!("unknown field {}", key.chars().take(40).collect::<String>()));
     }
     let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
@@ -469,7 +476,12 @@ pub(crate) fn parse_render(value: &Value, file_id: &str) -> Result<RenderRequest
 pub(crate) fn parse_tool(value: &Value, file_id: &str, kind: &str, keys: &[&str]) -> Result<ToolRequest, String> {
     let (id, request, voice_service, voice_key) = parse_envelope(value, file_id, kind, keys)?;
     let voice_service = voice_service.ok_or("voice_service must be profile, vibi or elevenlabs")?;
-    Ok(ToolRequest { id: id.to_string(), request: Value::Object(request.clone()), voice_service, voice_key })
+    let profile = match value.get("profile") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) if crate::profiles::valid_profile_id(id) => Some(id.clone()),
+        Some(_) => return Err("profile must be a profile id (p-…)".into()),
+    };
+    Ok(ToolRequest { id: id.to_string(), request: Value::Object(request.clone()), voice_service, voice_key, profile })
 }
 
 fn optional_bool(options: &Map<String, Value>, key: &str) -> Result<Option<bool>, String> {
@@ -860,7 +872,7 @@ mod tests {
             ("product_render", "mcp-20261205-100000-10000001", render.clone(), json!({"voice_service": "profile"})),
             ("compilation", "mcp-20261205-100000-10000002", compilation.clone(), json!({"voice_service": "vibi", "voice_key": 2})),
             ("package", "mcp-20261205-100000-10000003", package.clone(), json!({"voice_service": "elevenlabs"})),
-            ("docu_narrate", "mcp-20261205-100000-10000004", narrate.clone(), json!({"voice_service": "profile", "voice_key": 1})),
+            ("docu_narrate", "mcp-20261205-100000-10000004", narrate.clone(), json!({"voice_service": "profile", "voice_key": 1, "profile": "p-1234abcd"})),
             ("docu_cta", "mcp-20261205-100000-10000005", cta.clone(), json!({"voice_service": "profile"})),
         ];
         let bad = [
@@ -874,7 +886,8 @@ mod tests {
             ("product_render", "mcp-20261205-100000-20000006", render.clone(), json!({"voice_key": 1}), "voice_key"),
             ("product_render", "mcp-20261205-100000-20000007", { let mut v = render.clone(); v["mastering"] = json!("loud"); v },
              json!({"voice_service": "profile"}), "mastering"),
-            ("docu_narrate", "mcp-20261205-100000-20000008", narrate.clone(), json!({"voice_service": "vibi", "profile": "p-1234abcd"}), "profile"),
+            ("docu_narrate", "mcp-20261205-100000-20000008", narrate.clone(), json!({"voice_service": "vibi", "profile": "Warren"}), "profile"),
+            ("compilation", "mcp-20261205-100000-20000010", compilation.clone(), json!({"voice_service": "vibi", "profile": "p-1234abcd"}), "profile"),
             ("docu_cta", "mcp-20261205-100000-20000009", narrate.clone(), json!({"voice_service": "profile"}), "unknown request field"),
         ];
         for (kind, id, body, voice) in &good {
@@ -895,8 +908,11 @@ mod tests {
         assert_eq!((found.voice_service.as_str(), found.voice_key, &found.request), ("elevenlabs", None, &package));
         let Taken::DocuNarrate(found) = &taken[3] else { panic!("narrate") };
         assert_eq!((found.voice_service.as_str(), found.voice_key, &found.request), ("profile", Some(1), &narrate));
+        assert_eq!(found.profile.as_deref(), Some("p-1234abcd"), "#1281: the project's own profile reads it");
+        assert_eq!(serde_json::to_value(&taken[3]).unwrap()["profile"], json!("p-1234abcd"));
         let Taken::DocuCta(found) = &taken[4] else { panic!("cta") };
-        assert_eq!((found.voice_service.as_str(), &found.request), ("profile", &cta));
+        assert_eq!((found.voice_service.as_str(), &found.request, found.profile.as_deref()), ("profile", &cta, None));
+        assert!(serde_json::to_value(&taken[4]).unwrap().get("profile").is_none());
         for (_, id, _, _, words) in &bad {
             let reason = fs::read_to_string(inbox.join("rejected").join(format!("{id}.json.reason.txt"))).unwrap();
             assert!(reason.contains(words), "{id}: {reason}");

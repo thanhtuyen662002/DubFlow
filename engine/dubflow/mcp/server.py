@@ -14,10 +14,10 @@ from typing import Any, Callable, TextIO
 
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, client_name, default_path
-from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, intake, mcp_tools, motion, overlays, planopts,
-                                 roughcut, screenrec, stills, visual)
+from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, filmvoice, intake, mcp_tools, motion, overlays,
+                                 planopts, roughcut, screenrec, stills, visual)
 from engine.dubflow.docu import script as docu_script
-from engine.dubflow.docu.project import DocuError, load_spec, set_language, spec_path
+from engine.dubflow.docu.project import DocuError, load_spec, script_path, set_language, spec_path
 
 PROTOCOL = "2025-06-18"
 SUPPORTED = ("2025-06-18", "2025-03-26", "2024-11-05")
@@ -75,6 +75,9 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "memory (how its videos are made, any length): read it with get_profile before working for a channel, and keep "
                 "it current with update_profile_note (append a lesson, or replace it).")
 
+# #1281: the settings profile a documentary is narrated with.
+_FILM_PROFILE = {"type": "string", "description": "The settings profile (id p-… or name, from list_profiles) whose cloud voice "
+                                                  "narrates this film, kept with the project; default the active profile"}
 _PROJECT = {"type": "string", "description": "The project's run folder (…\\Phim tai lieu - <title>\\run-<id>), from list_projects; "
             "it must be in a default DubFlow Output folder (the active profile's output_folder or Videos) or one passed to "
             "list_projects as root"}
@@ -244,7 +247,9 @@ TOOLS = [
           "A source without subtitles has its speech recognised (faster-whisper on this computer, a few minutes per video). "
           "Music-only B-roll (drone, stock, timelapse) needs no .srt: a source with no speech is kept as pictures, marked "
           "speech false in the result's sources (with a note), and has no source lines to cite or numbers to vouch for. "
-          "Credits come from download_video's record (creator) or the creator given here; add more later with add_sources.",
+          "Credits come from download_video's record (creator) or the creator given here; add more later with add_sources. "
+          "The project keeps a settings profile (profile, default the active one) whose cloud voice narrates it (#1281); "
+          "voice_warning says when that voice does not speak the film's language.",
           {"title": {"type": "string", "maxLength": 120}, "topic": {"type": "string", "maxLength": 600},
            "target_minutes": {"type": "integer", "minimum": 3, "maximum": 20},
            "framing": {"type": "string", "enum": ["none", "letterbox_235", "overscan_108", "clean"],
@@ -260,7 +265,8 @@ TOOLS = [
                                        "checks on German text, narration with a cloud voice and captions_de.srt"},
            "sources": {"type": "array", "minItems": 2, "maxItems": 15, "items": _SOURCE},
            "output_root": {"type": "string", "description": "Folder that gets 'DubFlow Output' (absolute, existing). Default: the "
-                           "active profile's output_folder (Thư mục kết quả), else the user's Videos"}},
+                           "active profile's output_folder (Thư mục kết quả), else the user's Videos"},
+           "profile": _FILM_PROFILE},
           ["title", "target_minutes", "sources"]),
     _tool("get_script_brief", "What to write the script from: the rules, each chapter's purpose and word budget, the timed source lines "
           "and the quantity facts with US conversions (a German film: metric, euros and DACH comparisons, German rules), and "
@@ -276,16 +282,23 @@ TOOLS = [
           {"project": _PROJECT, "script": {"type": "object"}}, ["project", "script"]),
     _tool("set_film_language", "Switch a project's film language (#1183): de makes a German version for a DACH audience (German "
           "brief, checks, narration with a cloud voice, captions_de.srt), en goes back to English. The script is kept: rewrite "
-          "it from get_script_brief, save_script, then narrate.",
-          {"project": _PROJECT, "language": {"type": "string", "enum": ["en", "de"]}}, ["project", "language"]),
+          "it from get_script_brief, save_script, then narrate. Without profile, the project keeps its profile when that "
+          "profile's narration voice speaks the new language, else takes the active profile when its voice does; else "
+          "voice_warning says to name one.",
+          {"project": _PROJECT, "language": {"type": "string", "enum": ["en", "de"]}, "profile": _FILM_PROFILE},
+          ["project", "language"]),
     _tool("list_voices", "The English narration voices (Kokoro, on this computer). A German film is narrated with a cloud voice "
           "(narrate with voice_service, e.g. a German voice and language_code de in the profile).", {}, [], read_only=True),
     _tool("narrate", "Speak the saved script into narration.wav (-16 LUFS), the captions (captions_en.srt, captions_de.srt for a "
           "German film) and the timeline. The first Kokoro run downloads the voice (about 370 MB); a German film needs a cloud "
           "voice, and its numbers are spoken as German words. Unchanged lines are not spoken again. Each clip's silent "
           "head and tail (below -45 dBFS) is cut to 30 ms, so every voice times the same; pace in the result and the "
-          "timeline gives the words, the speech seconds and words per minute against the script's target (150 en, 122 de).",
-          {"project": _PROJECT, "voice": {"type": "string", "description": "voice_id from list_voices, e.g. am_michael"},
+          "timeline gives the words, the speech seconds and words per minute against the script's target (150 en, 122 de). "
+          "The cloud voice is the project's own profile's (#1281: the profile named at create_project, set_film_language or "
+          "here, never just the app's active one), and a voice that does not speak the film's language (an English voice on "
+          "a German film) or the script's is refused.",
+          {"project": _PROJECT, "profile": _FILM_PROFILE,
+           "voice": {"type": "string", "description": "voice_id from list_voices, e.g. am_michael"},
            "speed": {"type": "number", "minimum": 0.8, "maximum": 1.2},
            # Issue #1147: the profile's cloud voice (documentary switch, or a service named here) is read by the open app
            "voice_service": cloud_voices.RUN_VOICE_SERVICE_ARG, "voice_key": cloud_voices.VOICE_KEY_ARG,
@@ -394,7 +407,9 @@ TOOLS = [
                             "output_folder (Thư mục kết quả) and the user's Videos\\DubFlow Output"}}, [],
           read_only=True),
     _tool("inspect_timeline_state", "The project's timeline: chapters, scenes with narration and times, the B-roll slices of each scene, "
-          "labels, plan warnings (e.g. burned-in captions), review flags, pacing and the rough cut / CapCut state. sources lists "
+          "labels, plan warnings (e.g. burned-in captions), review flags, pacing and the rough cut / CapCut state. "
+          "narration_voice, project_voice and voice_findings: the voice that read the narration, the project's profile "
+          "voice and what does not match (#1281). sources lists "
           "every project source with its creator and licence (noncommercial true when the licence forbids commercial use; "
           "in_plan false for one added after the plan); nc_sources lists those the plan shows, with the slices "
           "(scene_id:index) that show them. risks: how many slices break a hard rule of the clean film and why (nc, banned "
@@ -604,7 +619,10 @@ TOOLS = [
           "pauses over 0.6 s on a cut between two aerials with nothing drawn and no sound effect, inset marks, fog "
           "marks held over 1 s, aerial share over 50 % of the film or 60 % of a chapter; footage without a size is "
           "reported as numbers.untagged, never guessed). The map, data slides, number cards, "
-          "labels and the end card are the film's own and not flagged. Writes check.json and contact sheets under qa. Takes "
+          "labels and the end card are the film's own and not flagged. narration_voice names the voice that read the "
+          "narration (name, id, provider, model, language) beside project_voice, the project's profile voice; "
+          "voice_findings (the narration in another language than the film, or not the project profile's voice, #1281) "
+          "leave the film unclean (summary.voice). Writes check.json and contact sheets under qa. Takes "
           "several minutes; a 16-minute film on a busy PC can take hours. After a few slices change (replace_timeline_clip, "
           "edit_scene_cuts, verify_clean_plan's fixes), re-render and pass only_changed: true to re-read only the film "
           "around the slices whose plan entry changed since the project's last saved check (1 s either side) and keep that "
@@ -811,6 +829,70 @@ class Server:
             return args
         base = self.results_base()
         return {**args, "output_root": str(base)} if base is not None else args
+
+    def _bind_voice(self, run: Path, value: Any, *, by: str) -> dict[str, Any] | None:
+        """The project's own profile from now on (#1281): ``value`` (id or name), else the active one. None when no
+        profile is saved yet."""
+        profile, choice = cloud_voices.profile_choice(self.install.model_root.parent, value)
+        return filmvoice.bind(run, profile, choice, by=by) if profile is not None else None
+
+    def _film_voice(self, run: Path) -> dict[str, Any] | None:
+        """The project's profile with its voice as it is today; None for a project that has none (made before #1281).
+        A profile deleted since is refused."""
+        bound = filmvoice.load(run)
+        if bound is None:
+            return None
+        try:
+            _profile, choice = cloud_voices.profile_choice(self.install.model_root.parent, bound["profile"])
+        except DocuError as error:
+            raise DocuError(f"Hồ sơ của dự án (“{bound.get('profile_name') or bound['profile']}”) không còn; gọi lại với "
+                            f"profile") from error
+        return filmvoice.refresh(run, choice)
+
+    @staticmethod
+    def _saved_script(run: Path) -> Any:
+        """The saved script, for the voice checks; None before one is saved (the narration itself then refuses)."""
+        try:
+            return docu_script.load_draft(script_path(run)) if script_path(run).is_file() else None
+        except DocuError:
+            return None
+
+    def _film_voice_quiet(self, run: Path) -> None:
+        """The project's profile voice brought up to date for a report; a deleted profile is reported as it was."""
+        try:
+            self._film_voice(run)
+        except DocuError:
+            pass
+
+    def _language_voice(self, run: Path, args: dict[str, Any]) -> dict[str, Any] | None:
+        """set_film_language's profile (#1281): the one named; else the project's own while its voice speaks the new
+        language; else the active one when its voice does; else the project's own, with voice_warning."""
+        if args.get("profile") not in (None, ""):
+            return self._bind_voice(run, args["profile"], by="set_film_language")
+        film = load_spec(spec_path(run)).language
+        try:
+            bound = self._film_voice(run)
+        except DocuError:
+            bound = None
+        if bound is not None and not filmvoice.unfit(bound.get("voice") if bound.get("documentary") else None, film):
+            return bound
+        profile, choice = cloud_voices.profile_choice(self.install.model_root.parent)
+        if profile is not None and not filmvoice.unfit(filmvoice.voice_of(choice) if filmvoice.narrates(choice) else None, film):
+            return filmvoice.bind(run, profile, choice, by="set_film_language")
+        return bound or (filmvoice.bind(run, profile, choice, by="set_film_language") if profile is not None else None)
+
+    def _voice_said(self, run: Path, bound: dict[str, Any] | None, film: str) -> dict[str, Any]:
+        """What a tool that binds a profile says about it: the profile, the voice that will narrate, and a warning when
+        that voice does not speak the film's language."""
+        if bound is None:
+            return {}
+        voice = bound.get("voice") if bound.get("documentary") else None
+        said: dict[str, Any] = {"film_voice": {"profile": bound["profile"], "profile_name": bound.get("profile_name") or "",
+                                               "voice": filmvoice.name_of(voice), "speaks": filmvoice.speaks(voice)}}
+        wrong = filmvoice.unfit(voice, film, profile=str(bound.get("profile_name") or ""))
+        if wrong:
+            said["voice_warning"] = wrong
+        return said
 
     def _remember(self, run: Path) -> None:
         """Lets this session open a run just made, whichever DubFlow Output it is in."""
@@ -1065,7 +1147,9 @@ class Server:
             run = Path(created["project"])
             intake.record_run(install.model_root.parent, run)
             self._remember(run)
-            return _text({**created, "next": "get_script_brief, then save_script"})
+            said = self._voice_said(run, self._bind_voice(run, args.get("profile"), by="create_project"),
+                                    args.get("language") or "en")
+            return _text({**created, **said, "next": "get_script_brief, then save_script"})
         if name == "list_projects":
             if args.get("root"):
                 root = mcp_tools.output_root(args["root"])
@@ -1080,7 +1164,11 @@ class Server:
         if name == "save_script":
             return _text(intake.save_script(run, args.get("script")))
         if name == "set_film_language":
-            return _text({**set_language(run, args.get("language")), "next": "get_script_brief, then save_script and narrate"})
+            if args.get("profile") not in (None, ""):
+                cloud_voices.profile_choice(install.model_root.parent, args["profile"])  # an unknown profile changes nothing
+            changed = set_language(run, args.get("language"))
+            return _text({**changed, **self._voice_said(run, self._language_voice(run, args), changed["language"]),
+                          "next": "get_script_brief, then save_script and narrate"})
         if name == "narrate":
             data_root = install.model_root.parent
             if args.get("request") is not None:  # Issue #1147: a narration the app reads with the cloud voice
@@ -1091,17 +1179,35 @@ class Server:
                     if status.get("state") == "COMPLETED":
                         found["next"] = "plan_visuals"
                 return _text(found)
-            voice = cloud_voices.tool_voice(args, data_root=data_root, use="documentary")
+            # #1281: the project's own profile reads it (named here, kept from before, else the active one, kept now).
+            bound = (self._bind_voice(run, args["profile"], by="narrate") if args.get("profile") not in (None, "")
+                     else self._film_voice(run) or self._bind_voice(run, None, by="narrate"))
+            profile_id = bound["profile"] if bound else None
+            voice = cloud_voices.tool_voice(args, data_root=data_root, use="documentary", profile=profile_id)
+            film = load_spec(spec_path(run)).language
+            said = {"film_voice": {"profile": profile_id, "profile_name": (bound or {}).get("profile_name") or ""}} if bound else {}
             if voice is not None:
+                _profile, choice = cloud_voices.profile_choice(data_root, profile_id)
+                reader = filmvoice.voice_of(choice)
+                wrong = filmvoice.problem(reader, film, self._saved_script(run),
+                                          profile=str((bound or {}).get("profile_name") or ""))
+                if wrong:
+                    raise DocuError(wrong)
+                filmvoice.remember(run, reader)
+                if said:
+                    said["film_voice"]["voice"] = filmvoice.name_of(reader)
                 request = {"dir": str(run), "voice": str(args.get("voice") or ""), "speed": float(args.get("speed") or 1.0)}
-                return _text(cloud_voices.app_run("docu_narrate", request, voice, data_root=data_root,
-                                                  next_step="narrate with this project and request: this id until state is "
-                                                            "COMPLETED, then plan_visuals"))
+                return _text({**cloud_voices.app_run("docu_narrate", request, {**voice, "profile": profile_id}, data_root=data_root,
+                                                     next_step="narrate with this project and request: this id until state "
+                                                               "is COMPLETED, then plan_visuals"), **said})
             status = intake.narrate(run, app_root=install.app_root, model_root=install.model_root, ffmpeg=install.ffmpeg,
                                     voice=str(args.get("voice") or ""), speed=float(args.get("speed") or 1.0))
             if status.get("state") != "COMPLETED":
                 raise DocuError(str(status.get("message")))
-            return _text({**status, "next": "plan_visuals"})
+            filmvoice.remember(run, None)
+            if said:
+                said["film_voice"]["voice"] = filmvoice.name_of(None)
+            return _text({**status, **said, "next": "plan_visuals"})
         if name == "plan_visuals":
             replace = args.get("replace")
             if replace is not None and (not isinstance(replace, list) or not replace):
@@ -1114,6 +1220,7 @@ class Server:
                               "next": "render_rough_cut, rồi check_film {only_changed: true}"})
             return _text({**status, "warnings": (mcp_tools.inspect(run).get("plan_warnings")), "next": "render_rough_cut"})
         if name == "inspect_timeline_state":
+            self._film_voice_quiet(run)
             return _text(mcp_tools.inspect(run))
         if name == "replace_timeline_clip":
             return _text(mcp_tools.replace_clip(run, args.get("scene_id"), args.get("clip_index"), args.get("new_source_id"),
@@ -1208,6 +1315,7 @@ class Server:
                                             repair=lambda project, slices: self._replan(project, repair=slices),
                                             fix=bool(args.get("fix", True)), rounds=int(args.get("rounds", 3))))
         if name == "check_film":
+            self._film_voice_quiet(run)
             return _text(clean_tools.check_film(run, render=args.get("render"), checks=args.get("checks"), every=args.get("every"),
                                                 only_changed=args.get("only_changed") is True, slices=args.get("slices"),
                                                 baseline=args.get("baseline"), language=args.get("language"),

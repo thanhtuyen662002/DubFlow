@@ -11,6 +11,9 @@ export type RunKind = "compilation" | "package" | "docu_narrate" | "docu_cta";
 export type AgentRun = {
   id: string; kind: RunKind; request: Record<string, unknown>;
   voiceService: "profile" | "vibi" | "elevenlabs"; voiceKey: number | null;
+  /** The settings profile whose cloud voice reads it (#1281: a documentary narration names its project's own profile);
+   * null is the active one. */
+  profile: string | null;
 };
 
 /** The request keys an agent may send per kind (inbox.rs COMPILATION_KEYS, PACKAGE_KEYS, NARRATE_KEYS, CTA_KEYS). */
@@ -42,7 +45,8 @@ export function parseAgentRuns(value: unknown): AgentRun[] {
     const service = raw.voice_service;
     if (service !== "profile" && service !== "vibi" && service !== "elevenlabs") continue;
     const key = typeof raw.voice_key === "number" && Number.isInteger(raw.voice_key) && raw.voice_key >= 1 && raw.voice_key <= 10 ? raw.voice_key : null;
-    runs.push({ id: raw.id, kind: raw.kind, request: request as Record<string, unknown>, voiceService: service, voiceKey: key });
+    const profile = raw.kind === "docu_narrate" && typeof raw.profile === "string" && /^p-[0-9a-f]{8}$/.test(raw.profile) ? raw.profile : null;
+    runs.push({ id: raw.id, kind: raw.kind, request: request as Record<string, unknown>, voiceService: service, voiceKey: key, profile });
   }
   return runs;
 }

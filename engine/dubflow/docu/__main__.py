@@ -9,7 +9,7 @@ from pathlib import Path
 import sys
 
 from engine.dubflow.product.job import probe_duration_ms
-from . import capcut_draft, context, narration, overlays, roughcut, script, transcribe, visual
+from . import capcut_draft, context, filmvoice, narration, overlays, roughcut, script, transcribe, visual
 from .project import DocuError, load_spec, script_path, spec_path, write_json
 
 # Kokoro speaks English only (#1183).
@@ -27,6 +27,9 @@ def _narrate(args: argparse.Namespace) -> dict[str, object]:
         return _narrate_vibi(args, run_dir, script_value, spec.language)
     if spec.language != "en":
         raise DocuError(GERMAN_NEEDS_CLOUD)
+    wrong = filmvoice.problem(None, spec.language, script_value)  # #1281: a German script and the English voices
+    if wrong:
+        raise DocuError(wrong)
     profile = args.app_root / kokoro.PROFILE_PATH
     producer = hashlib.sha256(profile.read_bytes()).hexdigest() if profile.is_file() else ""
 
@@ -59,6 +62,11 @@ def _narrate_vibi(args: argparse.Namespace, run_dir: Path, script_value: dict, f
         raise DocuError(f"Không đọc được cài đặt giọng Vibi.pro ({type(error).__name__}: {str(error)[:120]})") from error
     except vibi.VibiError as error:
         raise DocuError(error.message) from error
+    # #1281: the voice must speak the film's language and the script's (an English voice never reads a German film).
+    wrong = filmvoice.problem({"provider": settings.provider, "voice_id": settings.voice_id, "voice_name": settings.voice_name,
+                               "model_id": settings.model_id, "language_code": settings.language_code}, film, script_value)
+    if wrong:
+        raise DocuError(wrong)
     language = script.film_language(film) if film != "en" else script.narration_language(settings.language_code, settings.model_id)
     cancel = run_dir / ".dubflow-work" / "narration" / "cancel"
     cache_root = args.model_root / "vibi-cache"

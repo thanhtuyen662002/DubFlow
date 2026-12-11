@@ -137,20 +137,29 @@ def voice_credits(args: dict[str, Any], *, data_root: Path, wait: float = WAIT_S
         sleep(0.5)
 
 
-def _profile_voice(data_root: Path) -> dict[str, Any]:
-    """The active profile's cloud voice choice (settings, use, key_choice)."""
+def profile_choice(data_root: Path, value: Any = None) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """A profile (by id or name; none given: the active one) and its cloud voice choice (settings, use, key_choice).
+    No profile saved yet: (None, the default choice). A profile named that does not exist is refused."""
     try:
-        profile = profiles.resolve(profiles.profiles_dir(data_root), None)
+        profile = profiles.resolve(profiles.profiles_dir(data_root), value)
     except DocuError:
+        if value not in (None, ""):
+            raise
         profile = None
     setting = profiles.BY_NAME["cloud_voice"]
     choice = profiles.decode(setting, profile["settings"].get(setting.key)) if profile else setting.default
-    return choice if isinstance(choice, dict) else {}
+    return profile, choice if isinstance(choice, dict) else {}
 
 
-def tool_voice(args: dict[str, Any], *, data_root: Path | None, use: str) -> dict[str, Any] | None:
+def _profile_voice(data_root: Path, profile: str | None = None) -> dict[str, Any]:
+    """The cloud voice choice of a profile (an id), else of the active one."""
+    return profile_choice(data_root, profile)[1]
+
+
+def tool_voice(args: dict[str, Any], *, data_root: Path | None, use: str, profile: str | None = None) -> dict[str, Any] | None:
     """The cloud voice a narrating tool's run reads with (Issue #1147) as the inbox's ``voice_service`` / ``voice_key``, or
-    None: the run is the MCP server's own, with the voices on this computer, as before."""
+    None: the run is the MCP server's own, with the voices on this computer, as before. ``profile`` (an id, #1281): the
+    profile whose voice reads it, the documentary project's own; none: the active one."""
     service, key = args.get("voice_service"), args.get("voice_key")
     if service is not None and service not in VOICE_SERVICES:
         raise DocuError("voice_service phải là profile, vibi, elevenlabs hoặc built_in")
@@ -164,7 +173,7 @@ def tool_voice(args: dict[str, Any], *, data_root: Path | None, use: str) -> dic
         if service is None and key is None:
             return None
         raise DocuError("Không tìm thấy hộp thư của DubFlow")
-    choice = _profile_voice(data_root)
+    choice = _profile_voice(data_root, profile)
     voice = choice.get("settings")
     name = TOOL_USES[use]
     if service in ("vibi", "elevenlabs"):
