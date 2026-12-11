@@ -36,8 +36,12 @@ deadlocked on long sources). From it come:
 
 - **Per-frame signals:** mean luma Y, detail S (the spread of 32 × 18 block means) and change D (the mean block
   difference from the frame before). They are stored packed, one byte each per frame (`frame_scan.json`, recipe
-  `frame-scan-v1`, keyed by the video's identity), and cost about 3 s for a 3-minute 1080p source and 40 s for a
+  `frame-scan-v2`, keyed by the video's identity), and cost about 3 s for a 3-minute 1080p source and 40 s for a
   6-minute 4K one.
+- **Frame times** come from the video's own packets (a demux-only FFmpeg pass, `-c copy -f framecrc`): a steady rate
+  is stored as `{start, fps}`, a variable one as every frame's time. They never come from the container's duration,
+  which often runs past the video (an audio tail): on ITER that misplaced frames by 0.2 s at 84 s, and made every
+  shot cut look like a jump inside a shot.
 - **Banned stretches** (`ingest.banned`), each `[start, end, kind]`, padded by 0.25 s:
   - `flat`: a card or a black/white screen (S under 6), plus the fade ramp leading into it;
   - `flash` and `dip`: one to a few frames much brighter or darker than both sides;

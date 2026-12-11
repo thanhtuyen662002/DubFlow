@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 FRAME_SCAN = "frame_scan.json"
-FRAME_RECIPE = "frame-scan-v1"
+FRAME_RECIPE = "frame-scan-v2"
 FRAME_W, FRAME_H = 384, 216
 TINY_W, TINY_H = 32, 18
 # Every this many decoded frames, one is kept for the marks (about one a second; the frame rate is known only after).
@@ -131,8 +131,10 @@ def _runs(mask: Sequence[bool]) -> list[tuple[int, int]]:
     return found
 
 
-def events(y: Any, s: Any, d: Any, fps: float, cuts: Sequence[float] = ()) -> list[tuple[int, int, str]]:
-    """(first frame, last frame, kind) of every flat run with its fade, flash, dip, jump, transition and judder."""
+def events(y: Any, s: Any, d: Any, fps: float, cuts: Sequence[float] = (), times: Any = None
+           ) -> list[tuple[int, int, str]]:
+    """(first frame, last frame, kind) of every flat run with its fade, flash, dip, jump, transition and judder.
+    ``times``: each frame's source time (``timing``), to find the cuts' frames; by default frame i is at i / fps."""
     import numpy as np
 
     count = len(y)
@@ -141,7 +143,9 @@ def events(y: Any, s: Any, d: Any, fps: float, cuts: Sequence[float] = ()) -> li
     found: list[tuple[int, int, str]] = []
     at_cut = np.zeros(count, bool)
     for cut in cuts:
-        frame = int(round(float(cut) * fps))
+        # The first frame shown at or after the cut (half a frame early: scdet's time is that frame's own).
+        frame = (int(np.searchsorted(times, float(cut) - 0.5 / fps)) if times is not None
+                 else int(round(float(cut) * fps)))
         at_cut[max(0, frame - CUT_FRAMES):max(0, frame + CUT_FRAMES + 1)] = True
     flat = (s < FLAT_STD) & ((y < DARK_Y) | (y > WHITE_Y))
     reach = int(round(FADE * fps))
@@ -196,11 +200,16 @@ def events(y: Any, s: Any, d: Any, fps: float, cuts: Sequence[float] = ()) -> li
     return found
 
 
-def spans(found: Iterable[tuple[int, int, str]], fps: float, duration: float, pad: float = PAD) -> list[list[Any]]:
-    """Frame events as source spans [start, end, kind], widened by ``pad``, those of one kind that touch merged."""
+def spans(found: Iterable[tuple[int, int, str]], fps: float, duration: float, pad: float = PAD, times: Any = None
+          ) -> list[list[Any]]:
+    """Frame events as source spans [start, end, kind], widened by ``pad``, those of one kind that touch merged.
+    ``times``: each frame's source time (``timing``); by default frame i is at i / fps."""
+    def at(index: int) -> float:
+        return float(times[index]) if times is not None else index / fps
+
     by_kind: dict[str, list[list[float]]] = {}
     for first, last, kind in found:
-        by_kind.setdefault(kind, []).append([max(0.0, first / fps - pad), min(duration, (last + 1) / fps + pad)])
+        by_kind.setdefault(kind, []).append([max(0.0, at(first) - pad), min(duration, at(last) + 1 / fps + pad)])
     result: list[list[Any]] = []
     for kind in KINDS:
         merged: list[list[float]] = []
@@ -332,6 +341,66 @@ def gray_frames(ffmpeg: Path, video: Path) -> Iterator[Any]:
         process.wait()
 
 
+def frame_times(ffmpeg: Path, video: Path) -> list[float] | None:
+    """Every video frame's presentation time (s), in order, from the container's packets (no decoding: a quick read of
+    the file). None when FFmpeg cannot list them. A container's duration often runs past its video (an audio tail), so
+    a frame rate guessed from it drifts by tenths of a second over minutes."""
+    command = [str(ffmpeg), "-nostdin", "-v", "error", "-i", str(video), "-map", "0:v:0", "-c", "copy", "-f", "framecrc",
+               "pipe:1"]
+    try:
+        done = subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL, timeout=600,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    base: float | None = None
+    found: list[float] = []
+    for line in done.stdout.decode("utf-8", "replace").splitlines():
+        if line.startswith("#tb 0:"):
+            top, _, bottom = line.split(":", 1)[1].strip().partition("/")
+            try:
+                base = int(top) / int(bottom or 1)
+            except (ValueError, ZeroDivisionError):
+                return None
+        elif line and not line.startswith("#") and base is not None:
+            fields = [field.strip() for field in line.split(",")]
+            if len(fields) >= 3 and fields[0] == "0":
+                try:
+                    found.append(int(fields[2]) * base)
+                except ValueError:
+                    continue
+    return sorted(found) or None
+
+
+def timing(frames: int, times: Sequence[float] | None, duration: float) -> dict[str, Any]:
+    """How the scan maps frames to source time: ``{start, fps}`` for frames at a steady rate, plus ``times`` (each
+    frame's time in ms, packed) where they are not; the old frames ÷ duration when the packets were not read or do not
+    match the decoded frames."""
+    import numpy as np
+
+    if not times or len(times) != frames or frames < 2 or times[-1] <= times[0]:
+        return {"start": 0.0, "fps": round(frames / duration, 4) if duration > 0 else 0.0}
+    array = np.asarray(times, np.float64)
+    fps = (frames - 1) / (array[-1] - array[0])
+    value: dict[str, Any] = {"start": round(float(array[0]), 4), "fps": round(float(fps), 4)}
+    steady = array[0] + np.arange(frames) / fps
+    if float(np.abs(array - steady).max()) > 0.5 / fps:
+        value["times"] = base64.b64encode(np.round(array * 1000).astype("<u4").tobytes()).decode("ascii")
+    return value
+
+
+def times_of(scan_value: dict[str, Any]) -> Any:
+    """Each frame's source time in a frame scan (``timing``)."""
+    import numpy as np
+
+    frames = int(scan_value["frames"])
+    if isinstance(scan_value.get("times"), str):
+        return np.frombuffer(base64.b64decode(scan_value["times"]), "<u4").astype(np.float64)[:frames] / 1000
+    fps = float(scan_value.get("fps") or 0.0)
+    return float(scan_value.get("start") or 0.0) + np.arange(frames) / fps
+
+
 def identity_of(video: Path) -> dict[str, Any]:
     stat = video.stat()
     return {"recipe": FRAME_RECIPE, "video": str(video), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
@@ -351,8 +420,8 @@ def load(cache: Path, identity: dict[str, Any] | None = None) -> dict[str, Any] 
 
 
 def scan(video: Path, *, ffmpeg: Path, cache: Path, identity: dict[str, Any], duration: float,
-         cancelled: Callable[[], bool] = lambda: False, frame_source: Callable[..., Iterator[Any]] = gray_frames
-         ) -> dict[str, Any]:
+         cancelled: Callable[[], bool] = lambda: False, frame_source: Callable[..., Iterator[Any]] = gray_frames,
+         timer: Callable[[Path, Path], list[float] | None] = frame_times) -> dict[str, Any]:
     """The source's frame scan: its per-frame signal and its marks. Cached by the video's identity."""
     from engine.dubflow.product.job import Cancelled
     from .project import write_json
@@ -369,11 +438,10 @@ def scan(video: Path, *, ffmpeg: Path, cache: Path, identity: dict[str, Any], du
         if index % MARK_EVERY == 0:
             marks.add(frame)
     frames = len(thumbs)
-    fps = frames / duration if duration > 0 else 0.0
     y, s, d = signals(thumbs)
     found, looks = marks.result()
-    value = {"schema_version": 1, "identity": identity, "duration": duration, "frames": frames, "fps": round(fps, 4),
-             "signal": pack(y, s, d), "marks": found, "looks": looks}
+    value = {"schema_version": 1, "identity": identity, "duration": duration, "frames": frames,
+             **timing(frames, timer(ffmpeg, video), duration), "signal": pack(y, s, d), "marks": found, "looks": looks}
     write_json(cache, value)
     return value
 
@@ -383,11 +451,12 @@ def banned(scan_value: dict[str, Any] | None, cuts: Sequence[float] = ()) -> lis
     if not scan_value or not scan_value.get("frames"):
         return []
     frames, duration = int(scan_value["frames"]), float(scan_value.get("duration") or 0.0)
-    if duration <= 0:
+    fps = float(scan_value.get("fps") or 0.0) or (frames / duration if duration > 0 else 0.0)
+    if duration <= 0 or fps <= 0:
         return []
-    fps = frames / duration
+    times = times_of({**scan_value, "fps": fps})
     y, s, d = unpack(scan_value["signal"], frames)
-    return spans(events(y, s, d, fps, cuts), fps, duration)
+    return spans(events(y, s, d, fps, cuts, times), fps, duration, times=times)
 
 
 def marks_of(scan_value: dict[str, Any] | None) -> list[list[float]]:

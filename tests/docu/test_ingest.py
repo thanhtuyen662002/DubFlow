@@ -195,14 +195,40 @@ class ScanTests(unittest.TestCase):
             cache = Path(temp) / ingest.FRAME_SCAN
             identity = ingest.identity_of(video)
             value = ingest.scan(video, ffmpeg=Path("ffmpeg"), cache=cache, identity=identity, duration=12.0,
-                                frame_source=frames)
+                                frame_source=frames, timer=lambda ffmpeg, video: None)
             self.assertEqual(value["frames"], 300)
             self.assertAlmostEqual(value["fps"], 25.0)
             again = ingest.scan(video, ffmpeg=Path("ffmpeg"), cache=cache, identity=identity, duration=12.0,
-                                frame_source=frames)
+                                frame_source=frames, timer=lambda ffmpeg, video: None)
             self.assertEqual(len(calls), 1)
             self.assertEqual(again["signal"], value["signal"])
             self.assertIsNone(ingest.load(cache, {**identity, "size": 2}))
+
+
+class TimingTests(unittest.TestCase):
+    def test_frames_are_timed_by_their_own_clock(self):
+        # 6000 frames at 60 fps in a container 0.25 s longer (an audio tail): frames / duration would say 59.85 fps and
+        # put frame 5033 at 84.10 s instead of 83.88 s.
+        steady = ingest.timing(6000, [n / 60 for n in range(6000)], 100.25)
+        self.assertEqual((steady["start"], steady["fps"], "times" in steady), (0.0, 60.0, False))
+        self.assertAlmostEqual(float(ingest.times_of({"frames": 6000, **steady})[5033]), 83.883, places=3)
+        self.assertEqual(ingest.timing(6000, None, 100.25), {"start": 0.0, "fps": 59.8504})
+        self.assertEqual(ingest.timing(5999, [n / 60 for n in range(6000)], 100.25)["start"], 0.0)
+        # A variable rate keeps every frame's time.
+        uneven = [n / 30 for n in range(300)] + [10 + n / 60 for n in range(1, 301)]
+        varied = ingest.timing(600, uneven, 15.0)
+        self.assertIn("times", varied)
+        self.assertAlmostEqual(float(ingest.times_of({"frames": 600, **varied})[450]), 10 + 151 / 60, places=3)
+
+    def test_a_cut_is_found_at_its_frame_whatever_the_rate_guess(self):
+        thumbs = _scene(20, 120) + _scene(21, 120)
+        y, s, d = ingest.signals(thumbs)
+        value = {"frames": 240, "duration": 8.25, "start": 0.0, "fps": 30.0, "signal": ingest.pack(y, s, d)}
+        self.assertEqual(ingest.banned(value, [4.0]), [], "the cut at 4.0 s is frame 120 at 30 fps")
+        self.assertEqual([kind for *_span, kind in ingest.banned(value)], ["jump"])
+        start, end, _kind = ingest.banned(value)[0]
+        self.assertLess(start, 4.0)
+        self.assertGreater(end, 4.0)
 
 
 @unittest.skipUnless(FFMPEG, "needs FFmpeg")
@@ -217,6 +243,8 @@ class MediaTests(unittest.TestCase):
             value = ingest.scan(video, ffmpeg=Path(FFMPEG), cache=Path(temp) / ingest.FRAME_SCAN,
                                 identity=ingest.identity_of(video), duration=8.0)
             self.assertEqual(value["frames"], 200)
+            # The rate comes from the frames' own times, not the container's duration.
+            self.assertEqual((value["start"], value["fps"], "times" in value), (0.0, 25.0, False))
             found = ingest.banned(value)
             self.assertTrue(any(kind in ("flash", "flat") and start <= 4.0 <= end for start, end, kind in found), found)
 
