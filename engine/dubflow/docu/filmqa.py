@@ -31,6 +31,17 @@ A **partial** check (#1216, ADR-0072) re-reads only the film around the slices t
 the frame checks read ``AROUND`` s either side of each changed slice and answer for ``EDGE`` s of that (the rest is
 context: a cut's previous frame, a reading's neighbours, a bar's run); everywhere else the earlier check's findings
 stand. Continuity is read from the plan, so it always covers the whole film.
+
+A **baseline** check (#1233, ADR-0075) is a partial check against another film's check (the English film for its
+German version, the ``qa`` render for the final one). Its findings are first moved to this film's times, slice by
+slice (``carried``): the two films show the same slices, but CTA inserts move their frames. They stand as
+``inherited`` on the slices whose picture is the same. Spans where only the burned words differ (cards, lower thirds)
+are re-read by the text checks only (``text_spans``).
+
+**Own text** (#1233): a reading inside the box of words the film drew itself (``owntext.items``), while they are on
+screen, is the film's own (``intended``, with ``own`` saying what drew it), however the OCR misread it. On a German
+film each map and data slide is read once too, and the engine's English words in the film's own text are reported
+(``english_text``).
 """
 from __future__ import annotations
 
@@ -163,6 +174,54 @@ def merge_findings(old: Sequence[Any], new: Sequence[Any], region: Sequence[Sequ
     found = [part for item in old if _bounds(item)[0] < duration for part in kept(item, False)]
     found += [part for item in new for part in kept(item, True)]
     return sorted(found, key=lambda item: _bounds(item))
+
+
+# ---------------------------------------------------------------------------------------------------------- baseline
+def _moved(item: Any, by: float, mark: bool) -> Any:
+    if isinstance(item, dict):
+        moved = dict(item)
+        for key in ("time", "start", "end"):
+            if key in moved:
+                moved[key] = round(float(moved[key]) + by, 3)
+        if mark:
+            moved["inherited"] = True
+        return moved
+    return [round(float(item[0]) + by, 3), round(float(item[1]) + by, 3), *item[2:]]
+
+
+def carried(items: Sequence[Any], segments: Sequence[Sequence[float]], mark: bool = True) -> list[Any]:
+    """Another film's findings at this film's times: ``segments`` are [lo, hi, by], the stretches of the other film
+    (its times) that this film shows too, ``by`` s later. A finding shorter than ``EDGE`` s goes by its middle; a longer
+    one is cut at the segments' edges. Findings outside every segment are dropped (this film re-reads those parts).
+    ``mark``: dict findings say ``inherited``."""
+    found = []
+    for item in items:
+        a, b = _bounds(item)
+        if b - a < EDGE:
+            middle = (a + b) / 2
+            segment = next((s for s in segments if float(s[0]) <= middle < float(s[1])), None)
+            if segment is not None:
+                found.append(_moved(item, float(segment[2]), mark))
+            continue
+        for lo, hi, by in segments:
+            x, y = max(a, float(lo)), min(b, float(hi))
+            if y - x > 1e-3:
+                found.append(_moved(_bounded(item, x, y), float(by), mark))
+    return sorted(found, key=lambda item: _bounds(item))
+
+
+def carried_report(report: dict[str, Any], segments: Sequence[Sequence[float]]) -> dict[str, Any]:
+    """The frame checks' findings of ``report`` (another film's check) at this film's times (``carried``)."""
+    found: dict[str, Any] = {}
+    for key in ("flashes", "steps", "reads", "bars"):
+        if key in report:
+            found[key] = carried(report.get(key) or [], segments)
+    if isinstance(report.get("text"), dict):
+        found["text"] = {"intervals": carried(report["text"].get("intervals") or [], segments)}
+    if isinstance(report.get("blur"), dict):
+        found["blur"] = {"norm": report["blur"].get("norm"), "slices": carried(report["blur"].get("slices") or [], segments),
+                         "intervals": carried(report["blur"].get("intervals") or [], segments)}
+    return found
 
 
 def _grid(start: float, end: float) -> tuple[float, float, float]:
@@ -320,9 +379,30 @@ def classify(reading: Sequence[Any], here: Any, neighbours: Sequence[tuple[Any, 
     return "unsure"
 
 
+def own_at(t: float, box: Sequence[float], items: Sequence[dict[str, Any]]) -> dict[str, Any] | None:
+    """The film's own words on screen at ``t`` whose box holds most of ``box`` (``owntext.at``)."""
+    from .owntext import at
+    return at(t, box, items) if items else None
+
+
+def reading(r: Sequence[Any], t: float, here: Any, neighbours: Sequence[tuple[Any, list[list[Any]]]],
+            intended: Sequence[str], own: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """One reading as the report keeps it: its words, score, box (frame fractions) and kind; a reading inside words
+    the film drew (``own``) is ``intended`` and says what drew it."""
+    height, width = here.shape[:2]
+    box = [round(r[2][0] / width, 4), round(r[2][1] / height, 4), round(r[2][2] / width, 4), round(r[2][3] / height, 4)]
+    found = {"text": r[0], "score": r[1], "box": box, "kind": classify(r, here, neighbours, intended)}
+    item = own_at(t, box, own)
+    if item is not None:
+        found.update(kind="intended", own=item["kind"])
+    return found
+
+
 def read_text(ffmpeg: Path, film: Path, times: Sequence[float], readers: Readers, duration: float,
-              cancelled: Callable[[], bool] = lambda: False, intended: Sequence[str] = ()) -> list[dict[str, Any]]:
-    """Real readings at the given times, each classed against the frames ``NEIGHBOUR`` s either side."""
+              cancelled: Callable[[], bool] = lambda: False, intended: Sequence[str] = (),
+              own: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+    """Real readings at the given times, each classed against the frames ``NEIGHBOUR`` s either side and against the
+    film's own words (``own``: ``owntext.items``)."""
     from engine.dubflow.product.job import Cancelled
 
     found = []
@@ -341,12 +421,66 @@ def read_text(ffmpeg: Path, film: Path, times: Sequence[float], readers: Readers
                 frame = frame_at(ffmpeg, film, other)
                 if frame is not None:
                     neighbours.append((frame, readers.read(frame)))
-        height, width = here.shape[:2]
-        found.append({"time": round(t, 3), "reads": [
-            {"text": r[0], "score": r[1], "box": [round(r[2][0] / width, 4), round(r[2][1] / height, 4),
-                                                  round(r[2][2] / width, 4), round(r[2][3] / height, 4)],
-             "kind": classify(r, here, neighbours, intended)} for r in readings]})
+        found.append({"time": round(t, 3), "reads": [reading(r, t, here, neighbours, intended, own) for r in readings]})
     return found
+
+
+def slide_time(start: float, end: float) -> float:
+    """When a map or data slide is read for its words: 60 % of the way in (every element has faded in), on the film's
+    frame grid, at least half a second in and 0.3 s before its end."""
+    seconds = end - start
+    t = start + max(min(0.5, seconds / 2), min(seconds - 0.3, 0.6 * seconds))
+    return round(math.floor(t * FPS + 1e-6) / FPS, 3)
+
+
+def read_slides(ffmpeg: Path, film: Path, slides: Sequence[dict[str, Any]], readers: Readers,
+                cancelled: Callable[[], bool] = lambda: False) -> list[dict[str, Any]]:
+    """One reading of each map and data slide (``slides``: {start, end, where}): {time, where, texts}."""
+    from engine.dubflow.product.job import Cancelled
+
+    found = []
+    for slide in slides:
+        if cancelled():
+            raise Cancelled()
+        t = slide_time(float(slide["start"]), float(slide["end"]))
+        frame = frame_at(ffmpeg, film, t)
+        if frame is None:
+            continue
+        found.append({"time": t, "where": slide.get("where") or "slide", "texts": [r[0] for r in readers.read(frame)]})
+    return found
+
+
+def english_text(reads: Sequence[dict[str, Any]], slides: Sequence[dict[str, Any]], foreign: Callable[[str], list[str]],
+                 fixed: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+    """The engine's English words a German film shows (``foreign``: a reading's English words): what its receipt
+    already tells (``fixed``), each map or data slide's reading, and the film's own words read on the 1080p readings
+    (one finding per thing drawn and words, with every time it was read). Readings inside a ``fixed`` span are left to
+    it."""
+    found = [dict(item) for item in fixed]
+    covered = [(float(item["start"]), float(item["end"])) for item in fixed if "start" in item and "end" in item]
+    for item in slides:
+        words = foreign(" | ".join(item.get("texts") or []))
+        if words:
+            found.append({"where": item["where"], "time": item["time"], "text": " | ".join(item["texts"])[:200], "words": words})
+    grouped: dict[tuple[str, tuple[str, ...]], dict[str, Any]] = {}
+    for item in reads:
+        t = float(item["time"])
+        if _skipped(t, covered):
+            continue
+        for r in item.get("reads") or []:
+            if r.get("kind") != "intended":
+                continue
+            words = foreign(str(r.get("text") or ""))
+            if not words:
+                continue
+            key = (str(r.get("own") or "own words"), tuple(words))
+            if key in grouped:
+                grouped[key]["times"].append(round(t, 3))
+            else:
+                grouped[key] = {"where": key[0], "time": round(t, 3), "times": [round(t, 3)], "text": str(r["text"])[:200],
+                                "words": words}
+    found += grouped.values()
+    return sorted(found, key=lambda item: float(item.get("time", item.get("start", 0.0))))
 
 
 # ------------------------------------------------------------------------------------------------------------- bars
@@ -559,21 +693,33 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
           skip: Sequence[Sequence[float]] = (), checks: Sequence[str] = CHECKS, every: float = READ_EVERY,
           intended: Sequence[str] = (), cancelled: Callable[[], bool] = lambda: False,
           plan: dict[str, Any] | None = None, cuts: dict[str, Sequence[float]] | None = None,
-          partial: dict[str, Any] | None = None, basis: dict[str, Any] | None = None) -> dict[str, Any]:
+          partial: dict[str, Any] | None = None, basis: dict[str, Any] | None = None,
+          own: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the chosen checks on ``film``; writes ``out/check.json`` and the contact sheets into ``out``. ``intended``:
     the film's own words (cards, lower thirds, labels, credits), read but not flagged. ``plan`` (the plan the film was
     rendered from) and ``cuts`` (each source's shot cuts) feed the blur check's slices and the continuity check.
 
     ``partial`` (#1216): {"spans": the film spans of the slices changed since an earlier check, "previous": that
     check's report, "report": what to say about it}: the frame checks read only around those spans and the earlier
-    findings stand everywhere else (see the module notes). ``basis``: what this check saw, kept in check.json for the
-    next partial check to compare with."""
+    findings stand everywhere else (see the module notes). A baseline check (#1233) adds "text_spans" (spans the text
+    checks alone read again: words drawn over a picture that is the same) and "judge" (the slices whose blur is judged
+    again; default "spans"), and gives "previous" at this film's times (``carried_report``). ``basis``: what this check
+    saw, kept in check.json for the next partial check to compare with.
+
+    ``own`` (#1233): {"items": the film's own words (``owntext.items``), "language", "language_from", and on a German
+    film "foreign" (a reading's English words), "slides" (the maps and data slides, {start, end, where}) and "fixed"
+    (English words the receipt tells)}."""
     intended = [plain for plain in (_plain(text) for text in intended) if len(plain) >= 2]
+    own = own or {}
     out.mkdir(parents=True, exist_ok=True)
     result: dict[str, Any] = {"film": str(film), "duration": round(duration, 3), "skipped": [list(span) for span in skip]}
     previous = (partial or {}).get("previous") or {}
     changed = joined((partial or {}).get("spans", []))
     answered, windows = regions(changed, duration) if partial is not None else (None, None)
+    # The text checks also read again where only the drawn words differ.
+    worded = joined([*changed, *(partial or {}).get("text_spans", [])])
+    answered_text, windows_text = regions(worded, duration) if partial is not None else (None, None)
+    judged = joined((partial or {}).get("judge", changed))
 
     def merged(old: Any, new: Sequence[Any], region: Sequence[Sequence[float]] | None = None) -> list[Any]:
         if partial is None:
@@ -590,18 +736,22 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
     text_items: list[list[Any]] = []
     fresh: list[list[Any]] = []
     if "text" in checks and readers is not None:
-        frames, fresh = every_frame_text(ffmpeg, film, readers.detector, skip, cancelled, windows=windows)
+        frames, fresh = every_frame_text(ffmpeg, film, readers.detector, skip, cancelled, windows=windows_text)
         earlier = [[a, b, n, []] for a, b, n, *_ in (previous.get("text") or {}).get("intervals", [])]
-        text_items = merged(earlier, fresh)
+        text_items = merged(earlier, fresh, answered_text)
         result["text"] = {"frames": frames, "frames_with_text": sum(round((b - a) * FPS) + 1 for a, b, *_ in text_items),
                           "intervals": [[a, b, n] for a, b, n, _boxes in text_items]}
     if "read" in checks and readers is not None:
         times = {round(k * every + every / 2, 3) for k in range(int(duration / every))}
         times |= {round((a + b) / 2, 3) for a, b, *_ in fresh}
         times = sorted(t for t in times if t < duration - 0.05 and not _skipped(t, skip)
-                       and (answered is None or _within(t, answered)))
-        result["reads"] = merged(previous.get("reads"), read_text(ffmpeg, film, times, readers, duration, cancelled, intended))
+                       and (answered_text is None or _within(t, answered_text)))
+        result["reads"] = merged(previous.get("reads"), read_text(ffmpeg, film, times, readers, duration, cancelled, intended,
+                                                                  own.get("items") or ()), answered_text)
         result["read_frames"] = len(times)
+        if own.get("foreign") and own.get("slides"):
+            # A German film's maps and data slides, read once each for the engine's English words.
+            result["slide_reads"] = read_slides(ffmpeg, film, own["slides"], readers, cancelled)
     if "bars" in checks:
         result["bars"] = merged(previous.get("bars"), black_bars(ffmpeg, film, skip, cancelled, windows=windows))
     if "blur" in checks:
@@ -612,13 +762,18 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         else:
             # Only the changed slices are judged, against the film's sharpness from the earlier check.
             before = previous.get("blur") or {}
-            spans = [span for span in spans if any(min(span[1], hi) - max(span[0], lo) > 1e-3 for lo, hi in changed)]
+            spans = [span for span in spans if any(min(span[1], hi) - max(span[0], lo) > 1e-3 for lo, hi in judged)]
             found = blur(ffmpeg, film, spans, skip, cancelled, windows=windows, film_norm=before.get("norm"))
             result["blur"] = {"norm": found["norm"], "frames": found["frames"],
-                              "slices": merged(before.get("slices"), found["slices"], changed),
-                              "intervals": merged(before.get("intervals"), found["intervals"], changed)}
+                              "slices": merged(before.get("slices"), found["slices"], judged),
+                              "intervals": merged(before.get("intervals"), found["intervals"], judged)}
     if "continuity" in checks and plan is not None:
         result["continuity"] = continuity.analyse(plan, cuts or {})
+    if own.get("language"):
+        result["language"] = {"film": own["language"], "from": own.get("language_from")}
+    if own.get("foreign"):
+        result["english_text"] = english_text(result.get("reads", []), result.get("slide_reads", []), own["foreign"],
+                                              own.get("fixed") or ())
     if "flashes" in result:
         made["flashes"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s flash ({round((b - a) * FPS)} fr)")
                                                       for a, b in result["flashes"]], out, "flashes")
@@ -649,6 +804,10 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         made["continuity"] = sheets.build(ffmpeg, film, [sheets.Item(t + 0.2, f"{t:.2f}s {label}")
                                                          for t, label in continuity.problem_times(result["continuity"])],
                                           out, "continuity")
+    if result.get("english_text"):
+        made["english_text"] = sheets.build(ffmpeg, film, [
+            sheets.Item(float(item.get("time", (float(item.get("start", 0.0)) + float(item.get("end", 0.0))) / 2)),
+                        f"{item['where']}: {' '.join(item['words'])}") for item in result["english_text"]], out, "english_text")
     overlay = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "overlay"]
     unsure = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "unsure"]
     result["summary"] = {"flashes": len(result.get("flashes", [])), "steps": len(result.get("steps", [])),
@@ -662,14 +821,19 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
                          **{key: (result.get("continuity") or {}).get("summary", {}).get(key, 0)
                             for key in ("splits", "jump_cuts", "short", "repeats")}}
     summary = result["summary"]
+    if "english_text" in result:
+        summary["english_text"] = len(result["english_text"])
     summary["clean"] = not (result.get("flashes") or overlay or unsure or result.get("bars") or summary["blocky"]
                             or summary["soft"] or summary["soft_slices"] or summary["splits"] or summary["jump_cuts"]
-                            or summary["short"] or summary["repeats"])
+                            or summary["short"] or summary["repeats"] or result.get("english_text"))
     result["sheets"] = made
     result["checked_at"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     if partial is not None:
-        result["partial"] = {**(partial.get("report") or {}), "spans": answered,
-                             "seconds": round(sum(b - a for a, b in answered), 3)}
+        result["partial"] = {**(partial.get("report") or {}), "spans": answered_text,
+                             "seconds": round(sum(b - a for a, b in answered_text), 3)}
+        if partial.get("text_spans"):
+            result["partial"]["picture_spans"] = answered
+            result["partial"]["picture_seconds"] = round(sum(b - a for a, b in answered), 3)
     if basis is not None:
         result["basis"] = basis
     (out / "check.json").write_text(json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8")

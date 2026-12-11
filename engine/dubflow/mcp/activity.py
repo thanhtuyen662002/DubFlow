@@ -105,7 +105,9 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "find_clean_windows": lambda: f"Tìm đoạn sạch chữ của {arg('source_id', 10)}",
         "check_clean_window": lambda: f"Đọc chữ trong khung {arg('source_id', 10)} {arg('start', 10)}-{arg('end', 10)} s",
         "verify_clean_plan": lambda: "Đọc chữ mọi lát cắt" + (" và sửa kế hoạch" if args.get("fix", True) else ""),
-        "check_film": lambda: (f"Kiểm tra lại phần đã đổi của {arg('render', 60) or 'bản nháp'}"
+        "check_film": lambda: (f"Kiểm tra phần {arg('render', 60) or 'bản nháp'} khác bản đã kiểm tra"
+                               if isinstance(args.get("baseline"), dict)
+                               else f"Kiểm tra lại phần đã đổi của {arg('render', 60) or 'bản nháp'}"
                                if args.get("only_changed") is True or args.get("slices")
                                else f"Kiểm tra từng khung hình của {arg('render', 60) or 'bản nháp'}"),
         "list_renders": lambda: "Xem các bản dựng đã lưu",

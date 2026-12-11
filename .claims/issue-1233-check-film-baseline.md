@@ -1,7 +1,7 @@
 DUBFLOW_PR_V1
 Issue: #1233
 Lease-Owner: Claude/issue-1233-check-film-baseline
-Lease-Heartbeat: 2026-12-11T06:40:49Z
+Lease-Heartbeat: 2026-12-11T06:52:08Z
 Tested-Base-SHA: dc8d3e4859b5388631a883bc2a503faa1c1dabf0
 Conflict-Domains: docu-filmqa, mcp-docu-tools
 Expected-Paths:
