@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1272
 Lease-Owner: Claude/issue-1272-docu-physical-text
-Lease-Heartbeat: 2026-12-11T22:25:04Z
-Tested-Base-SHA: 62f11515deb95c90fadceffaec4c5903f1e78749
+Lease-Heartbeat: 2026-12-11T22:29:59Z
+Tested-Base-SHA: bcca3239923140985278d6c5b293be8e37352f4b
 Conflict-Domains: docu-ingest, docu-clean, docu-risks, docu-textcheck, docu-shot-sizes
 Expected-Paths:
 - .claims/issue-1272-docu-physical-text.md
