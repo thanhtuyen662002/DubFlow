@@ -369,3 +369,20 @@ the narrator.
   - On a real seven-minute project's audio: L_VO −16.2, music −31.9 LUFS, ambience −34.6, UI peaks −21.0 dBFS, master
     −16.5 corrected to −15.8 LUFS (true peak −3.5 dBTP).
   - With a full stand-in library: act 3 turned dark at 4:22, four twists, master −15.8.
+
+## Clip edges and narration pace (Issue #1256, epic #1253)
+
+Each voice pads its clips with silence in its own way, so the same pauses sounded longer with some voices than with others. Measured on Concrete Atlas film 06 (Vibi) against films 01–05 (ElevenLabs), the Vibi clips carry about 0.05 s of extra edge silence each. As a result its scene pauses measure 0.68 s instead of 0.58 s, and pauses over 0.6 s come 4.0 times a minute instead of 0.8–1.6. Film 06 also reads at 167 wpm, against 145–156 wpm for 01–05.
+
+- `narration.trim_edges` cuts each clip's leading and trailing silence to `EDGE_KEEP` (30 ms) before the pauses are written. Silence here means every sample is below `EDGE_SILENCE_DB` (−45 dBFS).
+  - The trim is applied while joining, like the 20 ms tail fade, so the TTS cache stays valid.
+  - A clip that is all silence is kept whole.
+  - The pause constants are unchanged.
+  - The timeline's `pauses` records `edge_silence_db` and `edge_keep_ms`.
+- The timeline's `pace` records:
+  - `words`;
+  - `speech_seconds`: the sentences, with pauses left out;
+  - `words_per_minute`: over the speech;
+  - `overall_words_per_minute`: over the whole narration;
+  - `target_words_per_minute`: the speed the script is written for (`WORDS_PER_MINUTE`, 150 en / 122 de, now kept in `narration.py` and used by the intake).
+- The narrate result reports `pace`, and `inspect_timeline_state` reports `narration_pace`.

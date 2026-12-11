@@ -39,6 +39,12 @@ CHAPTER_PAUSE = 1.0
 TAIL_FADE = 0.020
 # Between the pieces of a sentence too long for one request.
 CLAUSE_PAUSE = 0.12
+# A clip's head and tail quieter than this are silence (#1256): each voice pads its clips its own way (Vibi, ElevenLabs,
+# Kokoro), so the silence is trimmed to EDGE_KEEP before the pauses above are written, and every voice times the same.
+EDGE_SILENCE_DB = -45.0
+EDGE_KEEP = 0.03
+# Narration speed the script is written for, in words per minute (the intake's script length).
+WORDS_PER_MINUTE = {"en": 150, "de": 122}
 MAX_PIECE = 280
 TARGET_LUFS = -16.0
 TRUE_PEAK = -1.5
@@ -149,6 +155,35 @@ def fade_tail(frames: bytes, rate: int, seconds: float = TAIL_FADE) -> bytes:
     for offset in range(count):
         samples[first + offset] = round(samples[first + offset] * (count - 1 - offset) / (count - 1))
     return samples.tobytes()
+
+
+def trim_edges(frames: bytes, rate: int, *, threshold_db: float = EDGE_SILENCE_DB, keep: float = EDGE_KEEP) -> bytes:
+    """16-bit mono PCM with its leading and trailing silence (every sample below ``threshold_db`` dBFS) cut to ``keep``
+    seconds; a clip that is all silence is kept as it is."""
+    samples = array("h")
+    samples.frombytes(frames)
+    level = 32768 * 10 ** (threshold_db / 20)
+    first = next((i for i, value in enumerate(samples) if abs(value) >= level), None)
+    if first is None:
+        return frames
+    last = next(i for i in range(len(samples) - 1, -1, -1) if abs(samples[i]) >= level)
+    margin = round(rate * keep)
+    return samples[max(0, first - margin):min(len(samples), last + 1 + margin)].tobytes()
+
+
+def _words(text: str) -> int:
+    return len(text.split())
+
+
+def pace(scenes: Sequence[dict[str, Any]], duration: float, film: str = "en") -> dict[str, Any]:
+    """How fast the narration is read (#1256): its words, the seconds of speech (sentences, pauses left out) and words
+    per minute over the speech and over the whole narration, against the speed the script is written for."""
+    words = sum(_words(sentence["text"]) for scene in scenes for sentence in scene.get("sentences", []))
+    speech = sum(max(0.0, sentence["end"] - sentence["start"]) for scene in scenes for sentence in scene.get("sentences", []))
+    return {"words": words, "speech_seconds": round(speech, 3),
+            "words_per_minute": round(words * 60 / speech, 1) if speech > 0 else None,
+            "overall_words_per_minute": round(words * 60 / duration, 1) if duration > 0 else None,
+            "target_words_per_minute": WORDS_PER_MINUTE.get(film, WORDS_PER_MINUTE["en"])}
 
 
 def plan(script: dict[str, Any], language: NarrationLanguage = ENGLISH, film: str = "en") -> list[Piece]:
@@ -350,12 +385,14 @@ def run(run_dir: Path, script: dict[str, Any], *, speaker: Callable[[Callable[[s
                     "producer": producer, "sample_rate": OUTPUT_RATE, "duration": round(duration, 3),
                     "loudness": {"target_lufs": TARGET_LUFS, "true_peak_db": TRUE_PEAK, "measured_lufs": _number(measured["input_i"])},
                     "pauses": {"sentence": SENTENCE_PAUSE, "emphatic": EMPHATIC_PAUSE, "scene": SCENE_PAUSE, "chapter": CHAPTER_PAUSE,
-                               "tail_fade_ms": round(TAIL_FADE * 1000)},
-                    "chapters": chapters, "scenes": scenes}
+                               "tail_fade_ms": round(TAIL_FADE * 1000), "edge_silence_db": EDGE_SILENCE_DB,
+                               "edge_keep_ms": round(EDGE_KEEP * 1000)},
+                    "pace": pace(scenes, duration, film), "chapters": chapters, "scenes": scenes}
         write_json(run_dir / "master_audio_timeline.json", timeline)
         (run_dir / captions_name(film)).write_text(captions(scenes, film), encoding="utf-8", newline="\n")
         raw.unlink(missing_ok=True)
-        status.write(state="COMPLETED", done=len(pieces), message="Đã tạo lời đọc", duration=timeline["duration"])
+        status.write(state="COMPLETED", done=len(pieces), message="Đã tạo lời đọc", duration=timeline["duration"],
+                     pace=timeline["pace"])
         return status.value
     except Cancelled:
         status.write(state="CANCELLED", message="Đã hủy tạo lời đọc")
@@ -396,7 +433,7 @@ def _join(pieces: Sequence[Piece], audio: Sequence[Path], output: Path) -> tuple
                     out.setframerate(rate)
                 if handle.getframerate() != rate or handle.getnchannels() != 1 or handle.getsampwidth() != 2:
                     raise DocuError("Các câu đọc không cùng định dạng; hãy xóa bộ đệm lời đọc rồi thử lại")
-                frames = fade_tail(handle.readframes(handle.getnframes()), rate)
+                frames = fade_tail(trim_edges(handle.readframes(handle.getnframes()), rate), rate)
             start = position
             out.writeframes(frames)
             position += len(frames) // 2
