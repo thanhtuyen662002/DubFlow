@@ -282,6 +282,11 @@ class PlacementTests(unittest.TestCase):
         _sessions, placement = self.place("auto", error=AcceleratorUnavailable("Windows-only", silent=True))
         self.assertEqual((placement.device, placement.reason), ("cpu", None))
 
+    def test_auto_is_openvino_on_the_cpu(self):
+        core = FakeCore()
+        _sessions, placement = self.place("auto", core)
+        self.assertEqual((placement.device, [device for device, _ in core.compiled]), ("openvino-cpu", ["CPU"]))
+
     def test_the_recogniser_stays_off_the_gpu_and_keeps_its_characters(self):
         core = FakeCore()
         meta = SimpleNamespace(get_modelmeta=lambda: SimpleNamespace(custom_metadata_map={"character": "a\nb"}))

@@ -13,9 +13,9 @@ on the machine needs), and the frame decoding, the pre- and post-processing wait
 * the callers feed frames through :func:`ordered_map`, ``workers`` frames in flight, results in frame order, while
   FFmpeg decodes the next frames in its own process;
 * where the install allows it, the sessions are OpenVINO infer requests (``openvino_c.py``) from the verified pack
-  (``accelerator/openvino.py``): on the CPU, and on an Intel GPU too, in float32, so the boxes, readings and faces are
-  ONNX Runtime's to float rounding. ``DUBFLOW_VISION_DEVICE`` chooses (:func:`pool`); ONNX Runtime's CPU build is the
-  fallback of every failure.
+  (``accelerator/openvino.py``): on the CPU by default, on an Intel GPU too when asked, in float32, so the boxes,
+  readings and faces are ONNX Runtime's to float rounding. ``DUBFLOW_VISION_DEVICE`` chooses (:func:`pool`); ONNX
+  Runtime's CPU build is the fallback of every failure.
 """
 from __future__ import annotations
 
@@ -30,8 +30,9 @@ from typing import Any, Callable, Iterable, Iterator, TypeVar
 
 ENV_DEVICE = "DUBFLOW_VISION_DEVICE"
 DEVICES = ("auto", "cpu", "openvino", "openvino-gpu", "openvino-cpu")
-# What ``auto`` (the default) means; see ADR-0077 for the measurements behind it.
-AUTO = "openvino"
+# What ``auto`` (the default) means. On an Iris Xe the GPU beside the CPU sped no phase up by more than a few
+# percent and cost a GPU compile per process (ADR-0077), so the GPU is asked for, not assumed.
+AUTO = "openvino-cpu"
 # A session of a frame model gets this many threads; more sessions run side by side when the budget allows.
 SESSION_THREADS = 4
 MAX_WORKERS = 6
@@ -279,8 +280,8 @@ def openvino_core(app_root: Path, model_root: Path) -> Any:
 def pool(model_path: Path, threads: int, *, app_root: Path | None = None, model_root: Path | None = None,
          gpu: bool = True) -> tuple[Any, Placement]:
     """A session pool of the model at ``model_path`` for a budget of ``threads`` CPU threads, placed by
-    ``DUBFLOW_VISION_DEVICE`` (see ``AUTO`` for the default): ``openvino`` runs it with OpenVINO on an Intel GPU and
-    the CPU at once, ``openvino-gpu``/``openvino-cpu`` on one of them, ``cpu`` on ONNX Runtime's CPU build, which is
+    ``DUBFLOW_VISION_DEVICE`` (``auto``: see ``AUTO``): ``openvino-cpu`` runs it with OpenVINO on the CPU, ``openvino``
+    on an Intel GPU and the CPU at once, ``openvino-gpu`` on the GPU, ``cpu`` on ONNX Runtime's CPU build, which is
     also what any failure falls back to (with the reason). OpenVINO needs the install's ``app_root`` (its pinned
     manifest) and ``model_root`` (where its pack is kept); ``gpu=False`` keeps the model off the GPU."""
     from engine.dubflow.accelerator.nvidia import AcceleratorUnavailable

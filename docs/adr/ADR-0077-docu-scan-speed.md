@@ -71,10 +71,13 @@ i7-12700H (6P+8E cores, Iris Xe) under the job queue (`DUBFLOW_THREADS=all`) fou
    - The caches (`clean_scan.json`, `face_scan.json`, `clean_checks.json`) keep their identities: GPU, OpenVINO CPU
      and ONNX Runtime results are interchangeable, as ASR chunks are under ADR-0038.
 7. **Where the models run** (`DUBFLOW_VISION_DEVICE`):
-   - `auto` (the default) = `openvino`: OpenVINO on an Intel GPU and the CPU at once, with requests of both devices
-     in one pool. The recogniser stays on the CPU, because its input width changes with every batch, which is slow on
-     a GPU.
-   - `openvino-cpu`: OpenVINO on the CPU only. `openvino-gpu`: OpenVINO on the GPU only.
+   - `auto` (the default) = `openvino-cpu`: OpenVINO on the CPU.
+   - `openvino`: OpenVINO on an Intel GPU and the CPU at once, with requests of both devices in one pool.
+     `openvino-gpu`: OpenVINO on the GPU only. In both, the recogniser stays on the CPU, because its input width
+     changes with every batch, which is slow on a GPU.
+   - Why the GPU is not the default: on the Iris Xe, `openvino` was within a few percent of `openvino-cpu` in every
+     phase, in both wall time and CPU time. It also paid a GPU compile in every process (25 s the first time, a few
+     seconds from the cache).
    - `cpu`: ONNX Runtime's CPU build, as pooled in decision 1.
    - Any failure falls back to `cpu`, with one `[vision]` line on stderr giving the reason: off 64-bit Windows, no
      network, a hash mismatch, a library that does not load, or a device that does not compile.
