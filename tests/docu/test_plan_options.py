@@ -33,7 +33,8 @@ class OptionTests(unittest.TestCase):
     def test_defaults_are_the_codes_own(self):
         self.assertEqual(planopts.DEFAULTS, {"fly_in": True, "max_slides": None, "card_slides": True,
                                              "max_routes": routemap.MAX_ROUTES, "route_look": "satellite", "still_motion": "auto",
-                                             "still_amount": motion.STILL_AMOUNT, "screen_speed": list(visual.STEP_SPEED)})
+                                             "still_amount": motion.STILL_AMOUNT, "screen_speed": list(visual.STEP_SPEED),
+                                             "cold_open": "off"})
         with TemporaryDirectory() as temp:
             run = Path(temp)
             self.assertEqual(planopts.load(run), planopts.DEFAULTS)

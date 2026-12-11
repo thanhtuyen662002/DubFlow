@@ -386,3 +386,34 @@ Each voice pads its clips with silence in its own way, so the same pauses sounde
   - `overall_words_per_minute`: over the whole narration;
   - `target_words_per_minute`: the speed the script is written for (`WORDS_PER_MINUTE`, 150 en / 122 de, now kept in `narration.py` and used by the intake).
 - The narrate result reports `pace`, and `inspect_timeline_state` reports `narration_pace`.
+
+## Cold open (Issue #1257, epic #1253)
+
+Concrete Atlas films 01–06 all opened on the same template:
+- an aerial establishing shot at 0.0;
+- the hero card at 0.6;
+- the satellite fly-in from 5.0 to 9.5 s.
+
+The opening line often described something the picture showed only later. Film 02's cutting wheel first appears at 02:43.9, and film 06 opens on a canal aerial with a map strip. The feedback analysis listed moving, non-aerial takes that would have opened these films better, such as a cutterhead lowered into its shaft or a dredger rainbowing sand.
+
+- Plan option `cold_open` (`planopts`):
+  - `off` is the default; the plan is unchanged.
+  - `auto` takes the hook's cited footage and picks the take with the most camera motion. The take is the cited shot's clean window, widened to 3–5 s around the citation. It must:
+    - not be tagged aerial (`set_shot_sizes`); tagged sizes are tried before untagged footage;
+    - not be soft, banned, texted, or showing a person;
+    - move at least `matcher.PAN` frame widths a second, measured by the look scan.
+  - `{source_id, start, length}` (3–5 s) is a take given by hand.
+- `visual.cold_open` resolves the option. When it can't place a take, it adds a warning and the film opens as before. That happens when:
+  - nothing moves;
+  - the source is not a video in the pool;
+  - the take runs past the end of the source;
+  - the first scene is shorter than the take plus two slices.
+- In `add_graphics`, the take becomes a `FOOTAGE` insert at 0.0 in the first scene.
+  - Routes, the fly-in and data slides of that scene are placed in what is left of its slot, then shifted by the take's length.
+  - `mapgen.scene_for` and `placement` see the shorter slot.
+- `matcher.plan` puts the take in as a slice flagged `cold_open`. It counts as a showing, like any other slice. The hook's held establishing shot (`hold == "first"`) comes right after it.
+- `overlays.opening(plan)` is the cut after the take.
+  - No card or lower third starts before it: the hero card goes on the establishing shot.
+  - The braam hits on that cut.
+- The plan records `cold_open` (source, start, length, how, size, motion), and `inspect_timeline_state` reports it.
+- Hand-picked slices are saved by scene and index. Turning the cold open on or off moves the first scene's indices by one, as any change to the scene's slicing does.

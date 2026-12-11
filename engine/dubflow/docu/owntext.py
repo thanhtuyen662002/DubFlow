@@ -124,7 +124,7 @@ def events(run: Path, plan: dict[str, Any], inserts: Sequence[dict[str, Any]], o
     options = {"graphics": bool(options.get("graphics")), "captions": bool(options.get("captions")),
                "caption_size": options.get("caption_size") or "normal"}
     drawn = overlays.clear_spans(overlays.all_events(run, script, timeline, options, letterbox(plan), roughcut.slide_scenes(plan),
-                                                     language), roughcut.generated_spans(plan))
+                                                     language, overlays.opening(plan)), roughcut.generated_spans(plan))
     return cta.film_events(drawn, inserts)
 
 

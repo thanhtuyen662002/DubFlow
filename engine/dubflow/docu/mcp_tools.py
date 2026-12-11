@@ -211,6 +211,7 @@ def inspect(run: Path) -> dict[str, Any]:
             **({"nc_sources": flagged} if flagged else {}),
             **({"risks": {**report["summary"], "slices": report["slices"][:RISK_LIST]}} if report is not None else {}),
             "plan_warnings": plan.get("warnings", []), "plan_flow": plan.get("flow"), "subjects": plan.get("subjects"),
+            **({"cold_open": plan["cold_open"]} if isinstance(plan.get("cold_open"), dict) else {}),
             "unplaced_graphics": roughcut.unplaced_graphics(plan), "pacing": visual.load_pacing(run),
             "plan_options": planopts.load(run), **_replan_state(run, plan), "chapters": chapters,
             "rough_cut": str(run / roughcut.VIDEO) if (run / roughcut.VIDEO).is_file() else None,

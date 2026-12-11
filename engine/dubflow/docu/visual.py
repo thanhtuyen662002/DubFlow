@@ -8,6 +8,7 @@ from __future__ import annotations
 from dataclasses import replace
 import hashlib
 import json
+import math
 from pathlib import Path
 import traceback
 from typing import Any, Callable, Iterable
@@ -1429,19 +1430,94 @@ def _hold(timed: list[dict[str, Any]], index: int) -> str:
     return ""
 
 
+# The cold open (#1257): a take this long at most, from the hook's footage, moving at least matcher.PAN frame widths a
+# second, and a first scene long enough for it and two slices after it.
+COLD_OPEN_NONE = ("Không có cảnh mở đầu (cold_open auto): cảnh quay của phần mở đầu không có đoạn sạch, không quay từ "
+                  "trên cao, đủ 3 s và có chuyển động máy; gắn cỡ cảnh (set_shot_sizes) hoặc chọn cảnh bằng "
+                  "{source_id, start, length}")
+COLD_OPEN_SOURCE = "Không có cảnh mở đầu: {source} không phải nguồn video trong kế hoạch, hoặc đoạn {start}–{end} s vượt quá nguồn"
+COLD_OPEN_SHORT = "Không có cảnh mở đầu: cảnh đầu phim chỉ dài {slot:.1f} s, cần ít nhất {need:.1f} s"
+
+
+def _motion(source: matcher.Source, start: float, end: float) -> float:
+    """The median camera motion over [start, end] (frame widths a second, the look scan's), 0 without samples."""
+    found = sorted(math.hypot(dx, dy) for t, dx, dy in source.motion if start <= t <= end)
+    return found[len(found) // 2] if found else 0.0
+
+
+def cold_open(choice: Any, script: dict[str, Any], scenes: list[matcher.Scene], sources: dict[str, matcher.Source],
+              kinds: dict[str, str]) -> tuple[dict[str, Any] | None, list[str]]:
+    """The take the film opens on (#1257, plan option ``cold_open``) and the warnings when there is none: ``auto`` picks
+    among the hook's cited footage the clean non-aerial take of 3-5 s (widened to its shot) with the most camera motion,
+    tagged sizes first; a {source_id, start, length} is taken as given."""
+    if choice in (None, "off") or not scenes:
+        return None, []
+    if isinstance(choice, dict):
+        source = sources.get(choice["source_id"])
+        start, length = float(choice["start"]), float(choice["length"])
+        if source is None or kinds.get(source.id, "video") != "video" or start + length > source.duration + 1e-6:
+            return None, [COLD_OPEN_SOURCE.format(source=choice["source_id"], start=f"{start:g}", end=f"{start + length:g}")]
+        take = {"source_id": source.id, "start": round(start, 3), "length": round(length, 3), "how": "given"}
+    else:
+        hook = {scene["scene_id"] for chapter in script.get("chapters", []) if chapter.get("chapter_type") == "HOOK"
+                for scene in chapter.get("scenes", [])}
+        best: tuple[tuple[bool, float], dict[str, Any]] | None = None
+        for scene in scenes:
+            if scene.scene_id not in hook:
+                continue
+            for ref in scene.refs:
+                source = sources.get(ref.source_id)
+                if source is None or kinds.get(source.id, "video") != "video":
+                    continue
+                for low, high in source.windows:
+                    if high <= ref.start or low >= ref.end or high - low < planopts.COLD_OPEN_LENGTH[0] - 1e-9:
+                        continue
+                    length = min(planopts.COLD_OPEN_LENGTH[1], high - low)
+                    middle = (max(low, ref.start) + min(high, ref.end)) / 2
+                    start = min(max(low, middle - length / 2), high - length)
+                    end = start + length
+                    size = source.size(start, end)
+                    if (size in matcher.AERIAL or source.is_soft(start, end) or source.shows_banned(start, end)
+                            or source.shows_people(start, end) or source.shows_faces(start, end)
+                            or source.shows_text(start, end)):
+                        continue
+                    moving = _motion(source, start, end)
+                    if moving < matcher.PAN:
+                        continue
+                    key = (bool(size), moving)
+                    if best is None or key > best[0]:
+                        best = (key, {"source_id": source.id, "start": round(start, 3), "length": round(length, 3),
+                                      "how": "auto"})
+        if best is None:
+            return None, [COLD_OPEN_NONE]
+        take = best[1]
+    source = sources[take["source_id"]]
+    end = take["start"] + take["length"]
+    need = take["length"] + 2 * matcher.shortest(scenes[0].max_slice)
+    if scenes[0].end - scenes[0].start < need - 1e-9:
+        return None, [COLD_OPEN_SHORT.format(slot=scenes[0].end - scenes[0].start, need=need)]
+    take.update({"size": source.size(take["start"], end) or None, "motion": round(_motion(source, take["start"], end), 3)})
+    return take, []
+
+
 def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: dict[str, Any], place: dict[str, Any] | None,
-                 *, language: str = "en", options: dict[str, Any] | None = None) -> tuple[list[matcher.Scene], dict[str, dict[str, Any]]]:
+                 *, language: str = "en", options: dict[str, Any] | None = None,
+                 cold: dict[str, Any] | None = None) -> tuple[list[matcher.Scene], dict[str, dict[str, Any]]]:
     """Reserve the script's route maps (``routemap.select``), the satellite fly-in and the data slides (the script's
     charts first, ``infographic.select``) in the scenes' slots (Tier-3); {ref: what to draw}. A German film's maps and
     slides carry ``"language": "de"`` (#1184), so they are drawn in German. ``options`` are the project's plan options
-    (#1202): how many routes and slides, card slides, the route look."""
+    (#1202): how many routes and slides, card slides, the route look. ``cold`` (#1257, ``cold_open``) opens the first
+    scene: everything placed in it moves after the take, and finds room in what is left of the slot."""
     options = options or planopts.DEFAULTS
     by_id = {scene["scene_id"]: (chapter.get("chapter_type"), scene) for chapter in script["chapters"] for scene in chapter["scenes"]}
+    lead = float(cold["length"]) if cold and scenes else 0.0
     rows = []
-    for planned in scenes:
+    for index, planned in enumerate(scenes):
         chapter, scene = by_id.get(planned.scene_id, (None, {}))
         rows.append({"chapter_type": chapter, "on_screen_graphic": scene.get("on_screen_graphic"),
-                     "narration_text": scene.get("narration_text"), "slot": planned.end - planned.start})
+                     "narration_text": scene.get("narration_text"),
+                     "slot": planned.end - planned.start - (lead if index == 0 else 0.0)})
+    shift = (lambda index, offset: offset + (lead if index == 0 else 0.0))  # noqa: E731
     graphics: dict[str, dict[str, Any]] = {}
     inserts: dict[int, list[matcher.Insert]] = {}
     # The script's routes first (ADR-0070): each a "map" slice drawing a route_NN graphic.
@@ -1453,7 +1529,7 @@ def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: 
         ref = f"route_{number:02d}"
         graphics[ref] = {**route, "scene_id": scenes[index].scene_id, **({"language": language} if language != "en" else {}),
                          **({"look": "chart"} if options["route_look"] == "chart" else {})}
-        inserts.setdefault(index, []).append(matcher.Insert("map", spot[0], spot[1], ref))
+        inserts.setdefault(index, []).append(matcher.Insert("map", shift(index, spot[0]), spot[1], ref))
         routes.append(index)
     # The fly-in never lands in a route's scene.
     map_index = mapgen.scene_for([dict(row, slot=0.0) if index in routes else row for index, row in enumerate(rows)],
@@ -1463,7 +1539,7 @@ def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: 
         if spot is not None:
             graphics["map_01"] = {"kind": "map", **place, "scene_id": scenes[map_index].scene_id,
                                   **({"language": language} if language != "en" else {})}
-            inserts.setdefault(map_index, []).append(matcher.Insert("map", spot[0], spot[1], "map_01"))
+            inserts.setdefault(map_index, []).append(matcher.Insert("map", shift(map_index, spot[0]), spot[1], "map_01"))
         else:
             map_index = None
     avoid = tuple(routes) + (() if map_index is None else (map_index,))
@@ -1476,7 +1552,10 @@ def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: 
         backdrop = scenes[index].refs[0] if scenes[index].refs else None
         graphics[ref] = {**slide, "scene_id": scenes[index].scene_id,
                          "backdrop": {"source_id": backdrop.source_id, "at": round((backdrop.start + backdrop.end) / 2, 3)} if backdrop else None}
-        inserts.setdefault(index, []).append(matcher.Insert("infographic", spot[0], spot[1], ref, backdrop.source_id if backdrop else ""))
+        inserts.setdefault(index, []).append(matcher.Insert("infographic", shift(index, spot[0]), spot[1], ref,
+                                                            backdrop.source_id if backdrop else ""))
+    if lead:
+        inserts.setdefault(0, []).insert(0, matcher.Insert(matcher.FOOTAGE, 0.0, lead, "", cold["source_id"], cold["start"]))
     result = [replace(scene, inserts=tuple(inserts[index])) if index in inserts else scene for index, scene in enumerate(scenes)]
     return result, graphics
 
@@ -1796,16 +1875,18 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
             mapgen.fetch_tiles(place["lat"], place["lon"], mapgen.tile_folder(work_dir(run_dir)), cancelled=cancel.exists)
         status.write(done=done, message="Đang ghép lát cắt cho từng cảnh…")
         subjects = subjects_of(run_dir, spec, script)
-        scenes, graphics = add_graphics(_scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects,
-                                                tuple(source.id for source in sources), spec.language), script, timeline,
-                                        place, language=spec.language, options=options)
+        cut_from = pool(sources, excluded)
+        base = _scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects, tuple(source.id for source in sources),
+                       spec.language)
+        cold, cold_warnings = cold_open(options["cold_open"], script, base, {source.id: source for source in cut_from}, kinds)
+        warnings += cold_warnings
+        scenes, graphics = add_graphics(base, script, timeline, place, language=spec.language, options=options, cold=cold)
         routes = [item for item in graphics.values() if item.get("kind") == "route" and item.get("look") != "chart"]
         if routes:
             # The route maps' tiles too, so the render works offline (ADR-0070).
             status.write(done=done, message="Đang tải ảnh vệ tinh cho bản đồ lộ trình…")
             for route in routes:
                 routemap.fetch_tiles(route, mapgen.tile_folder(work_dir(run_dir)), cancelled=cancel.exists)
-        cut_from = pool(sources, excluded)
         left_out = sorted({source.id for source in sources} - {source.id for source in cut_from})
         if left_out:
             warnings.append(NC_LEFT_OUT.format(sources=", ".join(left_out)))
@@ -1838,6 +1919,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                         "slices": [slice_json(piece) for piece in slices]}
                        for scene, slices, notes in planned],
             "graphics": graphics,
+            **({"cold_open": cold} if cold else {}),
             "warnings": warnings,
         }
         if clean_mode:

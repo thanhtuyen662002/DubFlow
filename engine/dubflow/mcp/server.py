@@ -389,7 +389,8 @@ TOOLS = [
           "another shot of its source less than 60 s before, off_subject), each slice at risk "
           "with its reasons (also on the slice). unplaced_graphics: "
           "planned maps and data slides no slice draws (e.g. a cut edit took them out); they are not in the film, and a "
-          "data slide's scene shows its number card instead. narration_pace: the narration's words per minute.",
+          "data slide's scene shows its number card instead. narration_pace: the narration's words per minute. "
+          "cold_open: the take the film opens on (plan option cold_open: source, start, length, how, size, motion).",
           {"project": _PROJECT}, ["project"], read_only=True),
     _tool("replace_timeline_clip", "Point one B-roll slice of a scene at other footage (another source or time). The slice keeps its "
           "length, set by the narration. The choice survives a new plan (pacing, framing). A source added after the plan "
