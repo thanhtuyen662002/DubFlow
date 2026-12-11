@@ -9,11 +9,17 @@
 //! request is run. An accepted file moves to `inbox\accepted`, a refused one to `inbox\rejected` with a
 //! `.reason.txt` the MCP server reports. `inbox_report` writes the frontend's answer to an accepted edit to
 //! `inbox\results\<id>.json`.
+//!
+//! Each look at the inbox also writes `<data root>\control\app.json` (Issue #1273): this process's id, the app's
+//! version and when it looked. The MCP server tells an agent whose request waits whether the app is open and
+//! looking, open but no longer looking (stuck: restart it), or closed.
 
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_REQUESTS: usize = 20;
 const MAX_SCANNED: usize = 200;
@@ -169,7 +175,40 @@ impl Taken {
 #[tauri::command]
 pub fn take_inbox() -> Result<Vec<Taken>, String> {
     let root = crate::data_root()?;
-    Ok(take_from(&root.join("control").join("inbox")))
+    let control = root.join("control");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs_f64()).unwrap_or(0.0);
+    mark_seen(&control, now, &LAST_SEEN, std::process::id(), release_version());
+    Ok(take_from(&control.join("inbox")))
+}
+
+/// The app's version, as `release_info` gives it.
+fn release_version() -> &'static str {
+    option_env!("DUBFLOW_RELEASE_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))
+}
+
+/// Seconds between two writes of `app.json`: the frontend looks every 4 s, and the MCP server calls a look older than
+/// 60 s stale.
+const SEEN_EVERY: f64 = 10.0;
+/// When this process last wrote `app.json` (Unix seconds, as f64 bits; 0: not yet).
+static LAST_SEEN: AtomicU64 = AtomicU64::new(0);
+
+/// Writes `control\app.json` (pid, version, `seen_at` in Unix seconds) unless this process wrote it less than
+/// `SEEN_EVERY` s ago. Written beside and renamed over the old one, so a reader never sees half of it; a failure only
+/// leaves the old one (the inbox is still taken).
+pub(crate) fn mark_seen(control: &Path, now: f64, last: &AtomicU64, pid: u32, version: &str) -> bool {
+    let before = f64::from_bits(last.load(Ordering::Relaxed));
+    if before > 0.0 && now - before < SEEN_EVERY && now >= before {
+        return false;
+    }
+    let value = serde_json::json!({"schema_version": 1, "pid": pid, "version": version, "seen_at": now});
+    let partial = control.join("app.json.partial");
+    let written = fs::create_dir_all(control).is_ok()
+        && fs::write(&partial, value.to_string()).is_ok()
+        && fs::rename(&partial, control.join("app.json")).is_ok();
+    if written {
+        last.store(now.to_bits(), Ordering::Relaxed);
+    }
+    written
 }
 
 /// The frontend's answer to an edit request it accepted, for the MCP server to read.
@@ -536,6 +575,28 @@ mod tests {
                "source_path": source.to_string_lossy(), "title": "Đập\nTam Hiệp",
                "options": {"dub": true, "voice_id": "vi-a", "source_language": "zh", "burn_in": null, "blur_auto": true,
                            "separate_background": null, "multi_voice": null, "translation_engine": "argos"}})
+    }
+
+    #[test]
+    fn each_look_says_when_the_app_last_looked() {
+        let base = temp("seen");
+        let control = base.join("control");
+        let last = AtomicU64::new(0);
+        assert!(mark_seen(&control, 1000.0, &last, 4242, "1.2.36"));
+        let read = || serde_json::from_str::<Value>(&fs::read_to_string(control.join("app.json")).unwrap()).unwrap();
+        assert_eq!(read(), json!({"schema_version": 1, "pid": 4242, "version": "1.2.36", "seen_at": 1000.0}));
+        // Not again within SEEN_EVERY s; then again.
+        assert!(!mark_seen(&control, 1004.0, &last, 4242, "1.2.36"));
+        assert_eq!(read()["seen_at"], json!(1000.0));
+        assert!(mark_seen(&control, 1010.5, &last, 4242, "1.2.36"));
+        assert_eq!(read()["seen_at"], json!(1010.5));
+        // A clock set back writes at once.
+        assert!(mark_seen(&control, 900.0, &last, 4242, "1.2.36"));
+        assert!(!control.join("app.json.partial").exists());
+        // app.json sits beside the inbox, never in it: it is not read as a request.
+        assert!(take_from(&control.join("inbox")).is_empty());
+        assert!(!control.join("inbox").join("rejected").exists());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

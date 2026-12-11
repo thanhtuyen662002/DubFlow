@@ -13,7 +13,7 @@ import { mountNamedHeading, mountRenames } from "./shell/names.ts";
 import { PREVIEW_EDIT_LIBRARY, previewInvoke } from "./shell/preview_invoke.ts";
 import { createVoiceSampler } from "./features/voices/sample.ts";
 import { QueueController, type QueueJob, type SnapshotStorage } from "./features/queue/model.ts";
-import { agentJobPlan, isAgentJob, parseInboxRequests, type AgentJobPlan } from "./features/queue/inbox.ts";
+import { agentJobPlan, InboxGate, isAgentJob, parseInboxRequests, type AgentJobPlan } from "./features/queue/inbox.ts";
 import { applyAgentEdit, parseEditRequests } from "./features/edit/agent.ts";
 import { parseMatchRequests, parseRenderRequests } from "./features/product/match.ts";
 import {
@@ -220,6 +220,8 @@ const cancelButton = $<HTMLButtonElement>("#cancel-processing");
 const newVersionButton = $<HTMLButtonElement>("#new-processing-version");
 let voiceCatalog: VoiceCatalog | null = null;
 let voiceCatalogError = "";
+const CATALOG_RETRY_MS = 15_000;
+let catalogAsked = 0;
 let voiceJobId: string | null = null;
 /** Thiết lập › Thuật ngữ & ngữ cảnh, once mounted (Issue #903). */
 let jobGlossaryView: { render: () => void } | null = null;
@@ -1368,11 +1370,21 @@ async function pollProfiles(): Promise<void> {
     : `Agent vừa đổi cài đặt của hồ sơ “${profiles.name}”. Video mới dùng cài đặt mới.`);
 }
 
-let takingInbox = false;
+const inboxGate = new InboxGate();
 async function takeInbox(): Promise<void> {
-  // After the voice catalog: an agent's voice is checked against it, never swapped for the default later.
-  if (!isTauri || takingInbox || !voiceCatalog) return;
-  takingInbox = true;
+  if (!isTauri) return;
+  // After the voice catalog: an agent's voice is checked against it, never swapped for the default later. A catalog
+  // that failed to load is asked for again, so the inbox never waits on it for good (Issue #1273).
+  if (!voiceCatalog) {
+    loadVoiceCatalog();
+    return;
+  }
+  const stalls = inboxGate.stalls;
+  const turn = inboxGate.start(Date.now());
+  if (turn === null) return;
+  if (inboxGate.stalls > stalls) {
+    console.warn(`DubFlow: the inbox look started ${Math.round(inboxGate.lastStallMs / 1000)} s ago never ended; looking again`);
+  }
   try {
     // A profile switched or changed by an agent first, so its videos below take the right defaults.
     await pollProfiles();
@@ -1452,7 +1464,7 @@ async function takeInbox(): Promise<void> {
   } catch {
     // An older host or a busy disk: the requests wait for the next look.
   } finally {
-    takingInbox = false;
+    inboxGate.finish(turn);
   }
   // Also an agent's video taken before DubFlow was last closed: it runs once the catalog is here and nothing else runs.
   if (queue.getSnapshot().jobs.some((job) => isAgentJob(job) && job.status.state === "QUEUED")) window.setTimeout(pumpBatch, 0);
@@ -3049,30 +3061,38 @@ for (const filter of [genderFilter, accentFilter, styleFilter]) {
   filter.addEventListener("change", () => renderVoiceControls(selectedJob()));
 }
 
-void invoke<unknown>("voice_catalog").then((data) => {
-  voiceCatalog = parseVoiceCatalog(data);
-  for (const [select, key] of [[genderFilter, "gender"], [accentFilter, "accent"], [styleFilter, "style"]] as const) {
-    for (const value of new Set(voiceCatalog.voices.map((voice) => voice[key]))) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = key === "accent" ? `Miền ${value}` : key === "gender" ? `Giọng ${value.toLowerCase()}` : value[0].toUpperCase() + value.slice(1);
-      select.append(option);
+// The voice catalog, asked for again (at most every CATALOG_RETRY_MS) while it has not loaded (Issue #1273).
+function loadVoiceCatalog(): void {
+  if (voiceCatalog || Date.now() - catalogAsked < CATALOG_RETRY_MS) return;
+  catalogAsked = Date.now();
+  void invoke<unknown>("voice_catalog").then((data) => {
+    if (voiceCatalog) return;
+    voiceCatalog = parseVoiceCatalog(data);
+    voiceCatalogError = "";
+    for (const [select, key] of [[genderFilter, "gender"], [accentFilter, "accent"], [styleFilter, "style"]] as const) {
+      for (const value of new Set(voiceCatalog.voices.map((voice) => voice[key]))) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = key === "accent" ? `Miền ${value}` : key === "gender" ? `Giọng ${value.toLowerCase()}` : value[0].toUpperCase() + value.slice(1);
+        select.append(option);
+      }
     }
-  }
-  const voiceId = currentDefaults().voiceId;
-  for (const id of awaitingCatalog) {
-    try {
-      applyDubbingDefault(id, voiceId);
-    } catch {
-      // Removed, started or changed by the user meanwhile.
+    const voiceId = currentDefaults().voiceId;
+    for (const id of awaitingCatalog) {
+      try {
+        applyDubbingDefault(id, voiceId);
+      } catch {
+        // Removed, started or changed by the user meanwhile.
+      }
     }
-  }
-  awaitingCatalog.clear();
-  if (lastModel) render(lastModel);
-}).catch((error) => {
-  voiceCatalogError = `Không đọc được danh mục giọng: ${String(error).slice(0, 160)}`;
-  renderVoiceControls(selectedJob());
-});
+    awaitingCatalog.clear();
+    if (lastModel) render(lastModel);
+  }).catch((error) => {
+    voiceCatalogError = `Không đọc được danh mục giọng: ${String(error).slice(0, 160)}`;
+    renderVoiceControls(selectedJob());
+  });
+}
+loadVoiceCatalog();
 
 void invoke<ReleaseInfo>("release_info")
   .then((info) => {

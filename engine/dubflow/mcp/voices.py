@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from engine.dubflow.docu.project import DocuError, write_json
-from engine.dubflow.mcp import profiles
+from engine.dubflow.mcp import appseen, profiles
 
 SCHEMA_VERSION = 1
 ID = re.compile(r"^mcp-[0-9a-z-]{8,64}$")
@@ -109,7 +109,7 @@ def voice_credits(args: dict[str, Any], *, data_root: Path, wait: float = WAIT_S
         if found is not None:
             return found
         if (inbox / f"{job_id}.json").is_file():
-            return {"request": job_id, "request_state": "WAITING_FOR_APP", "message": "Chờ DubFlow nhận yêu cầu: hãy mở ứng dụng DubFlow"}
+            return {"request": job_id, "request_state": "WAITING_FOR_APP", **appseen.waiting(data_root)}
         if (inbox / "accepted" / f"{job_id}.json").is_file():
             return {"request": job_id, "request_state": "IN_APP", "message": "DubFlow đang hỏi số credit của các khóa"}
         raise DocuError("Không có yêu cầu hỏi credit này")
@@ -132,6 +132,7 @@ def voice_credits(args: dict[str, Any], *, data_root: Path, wait: float = WAIT_S
         if now() >= deadline:
             state = "WAITING_FOR_APP" if (inbox / f"{job_id}.json").is_file() else "IN_APP"
             return {"request": job_id, "request_state": state, "characters": characters,
+                    **(appseen.submitted(data_root) if state == "WAITING_FOR_APP" else {}),
                     "message": "DubFlow chưa trả lời (ứng dụng phải đang mở); gọi lại get_voice_credits với request này"}
         sleep(0.5)
 
@@ -191,7 +192,7 @@ def app_run(kind: str, request: dict[str, Any], voice: dict[str, Any], *, data_r
                {"schema_version": SCHEMA_VERSION, "kind": kind, "id": job_id,
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)), "request": request,
                 **{name: value for name, value in voice.items() if value is not None}})
-    return {"request": job_id, "request_state": "WAITING_FOR_APP",
+    return {"request": job_id, "request_state": "WAITING_FOR_APP", **appseen.submitted(data_root),
             "message": "DubFlow phải đang mở: ứng dụng bắt đầu trong vài giây với giọng cloud của hồ sơ (khóa đủ credit được chọn "
                        "trước khi đọc; khóa không rời ứng dụng).",
             "next": next_step}
@@ -205,7 +206,7 @@ def run_state(data_root: Path, value: Any) -> dict[str, Any]:
         raise DocuError("request phải là mã mcp-… mà công cụ trả về")
     inbox = _inbox(data_root)
     if (inbox / f"{job_id}.json").is_file():
-        return {"request": job_id, "request_state": "WAITING_FOR_APP", "message": "Chờ DubFlow nhận yêu cầu: hãy mở ứng dụng DubFlow"}
+        return {"request": job_id, "request_state": "WAITING_FOR_APP", **appseen.waiting(data_root)}
     if (inbox / "rejected" / f"{job_id}.json").is_file():
         return _answer(inbox, job_id) or {"request": job_id, "request_state": "REJECTED"}
     if not (inbox / "accepted" / f"{job_id}.json").is_file():

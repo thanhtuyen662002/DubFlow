@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from engine.dubflow.docu.project import DocuError, write_json
-from engine.dubflow.mcp import dubbing, outputs
+from engine.dubflow.mcp import appseen, dubbing, outputs
 
 SCHEMA = 4
 MAX_REQUEST = 1024 * 1024
@@ -201,7 +201,7 @@ def save_edit(args: dict[str, Any], *, data_root: Path, probe: Callable[[Path], 
     if len(json.dumps(request, ensure_ascii=False).encode("utf-8")) > MAX_REQUEST:
         raise DocuError("Bản nháp quá lớn (tối đa 1 MiB)")
     write_json(data_root / "control" / "inbox" / f"{job_id}.json", request)
-    return {"id": job_id, "state": "WAITING_FOR_APP",
+    return {"id": job_id, "state": "WAITING_FOR_APP", **appseen.submitted(data_root),
             "next": "get_edit_job. DubFlow must be open, with this video not open in Chỉnh sửa; it takes the edit within seconds."}
 
 
@@ -229,7 +229,7 @@ def edit_job(value: Any, *, data_root: Path) -> dict[str, Any]:
             reason = ""
         return {**base, "state": "REJECTED", "message": reason or "Ứng dụng không nhận yêu cầu này"}
     if (inbox / f"{job_id}.json").is_file():
-        return {**base, "state": "WAITING_FOR_APP", "message": "Chờ DubFlow nhận yêu cầu: hãy mở ứng dụng DubFlow"}
+        return {**base, "state": "WAITING_FOR_APP", **appseen.waiting(data_root)}
     answer = _read(inbox / "results" / f"{job_id}.json")
     if answer is None:
         return {**base, "state": "IN_APP", "message": "DubFlow đang áp dụng bản nháp"}

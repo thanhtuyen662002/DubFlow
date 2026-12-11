@@ -110,3 +110,36 @@ export function agentJobPlan(options: InboxOptions, defaults: JobDefaults): Agen
     voiceKey: options.voice_key,
   };
 }
+
+/** How long one look at the inbox may take before the next goes ahead anyway (Issue #1273). */
+export const INBOX_STUCK_MS = 120_000;
+
+/**
+ * One look at the inbox at a time, but never one that never ends (Issue #1273): on 2026-12-12 the 1.2.32 app took no
+ * request for three hours while it stayed open, its look apparently waiting on a call that never settled. A look that
+ * has run INBOX_STUCK_MS lets the next one start (the host moves each request aside as it hands it over, so two looks
+ * never take the same one) and is counted as a stall.
+ */
+export class InboxGate {
+  private since = 0;
+  private turn = 0;
+  stalls = 0;
+  lastStallMs = 0;
+
+  /** A look may start now: its turn (pass it to `finish`), or null while the one before is still within its time. */
+  start(now: number): number | null {
+    if (this.since && now - this.since < INBOX_STUCK_MS) return null;
+    if (this.since) {
+      this.stalls += 1;
+      this.lastStallMs = now - this.since;
+    }
+    this.since = now;
+    this.turn += 1;
+    return this.turn;
+  }
+
+  /** The look of this turn ended; a stalled look that ends after a newer one started changes nothing. */
+  finish(turn: number): void {
+    if (turn === this.turn) this.since = 0;
+  }
+}
