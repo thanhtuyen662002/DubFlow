@@ -60,7 +60,8 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "pool (up to 80; point slices at a new source, no new plan needed; NonCommercial licences are flagged), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it; after a few slices change, check_film {only_changed: true} re-reads only around them; check_film {baseline: {project, render}} checks a German version or a final render only where it differs from an already-checked one. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
                 "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
                 "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
-                "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link). "
+                "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link; "
+                "credits too long for the description go to 05_pinned_comment.txt, which the user posts and pins under the video). "
                 "Plan edits (replace_timeline_clip, apply_smart_label_overlay, adjust_pacing_and_transitions, set_framing) take effect after "
                 "render_rough_cut. Not limited to the planned slices: edit_scene_cuts cuts a scene freely (any number of cuts, any "
                 "length, source and start, each with its own cover), edit_timeline_cuts lays cuts along the film's time across "
@@ -612,9 +613,13 @@ TOOLS = [
           "film). Always built for any credits: a source without a recorded creator is listed by "
           "its title, platform and link (no name) and returned in credit_missing as a warning; a source the render shows that "
           "the project no longer lists is credited by its kept title and returned in sources_not_in_project; footage of a "
-          "source whose licence forbids commercial use is a problem and returned in nc_sources. Refused only when "
-          "the text names "
-          "voice or music generators.",
+          "source whose licence forbids commercial use is a problem and returned in nc_sources. When the full footage "
+          "credits (a licensed still: title, author, licence with link, source link) would make the description longer "
+          "than YouTube's 5000 characters, the description lists each creator once (Creator (Platform, licence)) and "
+          "05_pinned_comment.txt holds the full credits: the result then has credits: \"compact\", pinned_comment and "
+          "pinned_comment_chars, and the user must post 05_pinned_comment.txt as a comment under the video and pin it (a "
+          "comment over YouTube's 10,000 characters is a problem). Refused only when the text names voice or music "
+          "generators, or when even the compact description is over 5000 characters.",
           {"project": _PROJECT, "render": {"type": "string"},
            "titles": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string", "maxLength": 100}},
            "intro": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
@@ -686,6 +691,9 @@ def _summary(tool: str, content: list[dict[str, Any]]) -> str:
             return (f"Kiểm tra {float(against.get('seconds') or 0):.0f}/{float(against.get('of') or 0):.0f} s khác "
                     f"bản nền {against.get('render') or 'documentary.mp4'}: {verdict}")
         return f"Kiểm tra toàn phim: {verdict}"
+    if tool == "export_upload_package" and value.get("credits") == "compact":
+        return ("Đã tạo gói đăng YouTube. Phần FOOTAGE quá dài nên mô tả chỉ ghi tên tác giả: đăng nội dung "
+                "05_pinned_comment.txt thành bình luận dưới video rồi ghim bình luận đó")
     return str(value.get("message") or value.get("note") or "Đã xong")
 
 
