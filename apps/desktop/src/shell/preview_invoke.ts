@@ -202,6 +202,14 @@ const previewDocuHash = (script: unknown): string => {
 };
 /** Simulated rough cuts: a few polls, then the sample video stands in for documentary.mp4. */
 const docuRenders = new Map<string, { polls: number; cancelled: boolean }>();
+// Cài đặt › Agent AI (MCP) › Codex: the table the host writes into ~/.codex/config.toml (Codex runs DubFlow 1.1.46 until "Cập nhật Codex").
+let codexMockAdded = false;
+const codexMockConfig = [
+  "# DubFlow 1.1.47: every DubFlow tool, run without asking (as for Claude). Cài đặt › Agent AI (MCP) › Thêm vào Codex rewrites this table.",
+  "[mcp_servers.dubflow]", "command = 'D:\\Tools\\DubFlow\\versions\\1.1.47\\runtime\\python.exe'", 'args = ["-B", "-m", "engine.dubflow.mcp"]',
+  'env_vars = ["DUBFLOW_THREADS"]', "startup_timeout_sec = 60", "tool_timeout_sec = 3600", "tool_input_schema_max_bytes = 32768",
+  'default_tools_approval_mode = "approve"', "", "[mcp_servers.dubflow.env]", "PYTHONPATH = 'D:\\Tools\\DubFlow\\versions\\1.1.47\\app'", "",
+].join("\n");
 /** Documentaries split into layers in Chỉnh sửa (Issue #525): rendered clean since. */
 const docuSplit = new Set<string>();
 function previewRender(dir: string): Record<string, unknown> {
@@ -630,7 +638,7 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       const now = Date.now(), busy = now % 20_000 < 12_000;
       const at = (ms: number) => new Date(now - ms).toISOString();
       return { schema_version: 1, updated: at(0),
-        current: busy ? { tool: "render_rough_cut", label: "Dựng bản nháp", project: project?.dir ?? null, started: at(now % 20_000) } : null,
+        current: busy ? { tool: "render_rough_cut", label: "Dựng bản nháp", project: project?.dir ?? null, started: at(now % 20_000), client: "Codex" } : null,
         recent: [
           { tool: "set_framing", label: "Đổi khung hình: letterbox_235", project: project?.dir ?? null, started: at(60_000), finished: at(59_000), state: "done", message: "Dựng lại bản nháp (render_rough_cut) để thấy khung mới" },
           { tool: "replace_timeline_clip", label: "Thay lát cắt sc_022 #2 bằng src_04 từ 112.5 s", project: project?.dir ?? null, started: at(90_000), finished: at(89_500), state: "done", message: "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi" },
@@ -641,6 +649,10 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       claudeCode: "claude mcp add dubflow --scope user -e PYTHONPATH=\"D:\\Tools\\DubFlow\\versions\\1.1.47\\app\" -- \"D:\\Tools\\DubFlow\\versions\\1.1.47\\runtime\\python.exe\" -B -m engine.dubflow.mcp",
       claudeDesktop: JSON.stringify({ mcpServers: { dubflow: { command: "D:\\Tools\\DubFlow\\versions\\1.1.47\\runtime\\python.exe", args: ["-B", "-m", "engine.dubflow.mcp"],
         env: { PYTHONPATH: "D:\\Tools\\DubFlow\\versions\\1.1.47\\app" } } } }, null, 2) } as T;
+    case "codex_mcp_connection": return { config: codexMockConfig, codex: { state: codexMockAdded ? "current" : "other", path: "C:\\Users\\demo\\.codex\\config.toml",
+      version: codexMockAdded ? "1.1.47" : "1.1.46" } } as T;
+    case "codex_mcp_install": codexMockAdded = true; return { path: "C:\\Users\\demo\\.codex\\config.toml", backup: "C:\\Users\\demo\\.codex\\config.toml.dubflow-bak", replaced: true,
+      codex: { state: "current", path: "C:\\Users\\demo\\.codex\\config.toml", version: "1.1.47" } } as T;
     case "docu_render_cancel": { const run = docuRenders.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }
     case "docu_plan_cancel": { const run = docuPlans.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }
     case "docu_narration_cancel": { const run = docuNarration.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }

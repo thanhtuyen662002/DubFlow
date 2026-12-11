@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, TextIO
 
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
-from engine.dubflow.mcp.activity import Activity, default_path
+from engine.dubflow.mcp.activity import Activity, client_name, default_path
 from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, intake, mcp_tools, motion, overlays, planopts,
                                  roughcut, screenrec, stills, visual)
 from engine.dubflow.docu import script as docu_script
@@ -1168,6 +1168,7 @@ class Server:
 
         if method == "initialize":
             asked = params.get("protocolVersion")
+            self.activity.client = client_name(params.get("clientInfo"))
             return ok({"protocolVersion": asked if asked in SUPPORTED else PROTOCOL, "capabilities": {"tools": {"listChanged": False}},
                        "serverInfo": SERVER, "instructions": INSTRUCTIONS})
         if method == "ping":
