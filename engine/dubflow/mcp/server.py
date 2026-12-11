@@ -124,7 +124,7 @@ _MOTION = {"type": ["object", "null"], "additionalProperties": False,
 _CUT_SOURCE = {"type": "string", "description": "src_01… (inspect_timeline_state lists the sources and their durations)"}
 # Shot sizes a source stretch is tagged with (#1254, ``matcher.SIZES``).
 SHOT_SIZES = ("aerial", "aerial_water", "ground_wide", "medium", "close")
-SHOT_MARKS = ("inset", "fog")
+SHOT_MARKS = ("inset", "fog", "physical_text")
 def _option(name: str) -> dict[str, Any]:
     about = {key: value for key, value in planopts.ABOUT[name].items() if key != "about"}
     kind = about.pop("type")
@@ -367,8 +367,11 @@ TOOLS = [
           "The plan then keeps aerial runs to 3 shots and 12 s, water-only aerial runs to 2, and puts a medium or close "
           "shot (or a graphic) at least every 6 s over sentences with 2 or more numbers; untagged footage has no size. "
           "marks are [{start, end, mark}]: inset (a burned-in inset, picture in picture or map strip at the frame edge) or "
-          "fog (a grey cloud or fog fly-through), mark null unmarks; check_film's variety check reports them. "
-          "Read the shots with get_source_sheet.",
+          "fog (a grey cloud or fog fly-through), which check_film's variety check reports; or physical_text: text in the "
+          "picture itself (a logo painted on a rocket, NO STEP on a panel, a sign), which the clean framing's crops, "
+          "replace_timeline_clip's mark check and verify_clean_plan then allow inside the picture (away from the frame's "
+          "edges, corners and bottom band, where tags, camera ids and captions still count); re-plan to use it. mark null "
+          "unmarks. Read the shots with get_source_sheet.",
           {"project": _PROJECT, "source_id": _CUT_SOURCE,
            "sizes": {"type": "array", "maxItems": 2000, "items": {
                "type": "object", "properties": {"start": {"type": "number", "minimum": 0}, "end": {"type": "number", "minimum": 0},
@@ -567,8 +570,12 @@ TOOLS = [
           "keeps them out); faces (a face filling a tenth of the picture is only for scenes that ask for people); the "
           "licence (NC sources never enter a plan). About a minute per hour of 1080p footage; plan_visuals makes any scan "
           "that is missing. Returns per source: banned seconds by kind, marks, face and presenter seconds, nc, and in the "
-          "clean framing its clean seconds under these rules (needs find_clean_windows or a plan's text scan first).",
-          {"project": _PROJECT, "source_ids": {"type": "array", "items": _CUT_SOURCE, "maxItems": 200}}, ["project"]),
+          "clean framing its clean seconds under these rules (needs find_clean_windows or a plan's text scan first). "
+          "refresh: true redoes the frame scans made before 1.2.36, whose marks still count dense texture and a still "
+          "camera's scene (girders, railings, a tree line) as logos; picture_marks then lists the boxes found to be the "
+          "picture.",
+          {"project": _PROJECT, "source_ids": {"type": "array", "items": _CUT_SOURCE, "maxItems": 200},
+           "refresh": {"type": "boolean"}}, ["project"]),
     _tool("check_clean_window", "Read the text a crop window of a source really shows, 4 frames a second at the source's own "
           "resolution (detector and recogniser): faint credits, disclaimers, sliding titles, labels and subtitles that start "
           "mid-shot. Returns what was read and when, and the clean stretches. At most 120 s per call.",
@@ -1191,7 +1198,8 @@ class Server:
         if name == "scan_sources":
             scanner, identity = self._scanner()
             return _text(visual.scan_sources(run, args.get("source_ids"), ffmpeg=install.ffmpeg, framer=self._framer(),
-                                             facer=self._facer(), scanner=scanner, ocr_identity=identity))
+                                             facer=self._facer(), scanner=scanner, ocr_identity=identity,
+                                             refresh=bool(args.get("refresh", False))))
         if name == "check_clean_window":
             return _text(clean_tools.check_window(run, args.get("source_id"), args.get("start"), args.get("end"), args.get("crop"),
                                                   ffmpeg=install.ffmpeg, readers=self._readers(), probe=self._probe))

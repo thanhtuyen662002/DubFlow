@@ -107,7 +107,11 @@ def slice_reasons(piece: dict[str, Any], entry: dict[str, Any] | None, scene: di
         if crop is None:
             reasons.append("no_crop")
         framing = entry.get("framing") if isinstance(entry.get("framing"), dict) else {}
-        if mark_shown(crop, found.get("marks") or [], framing.get("frame_size")):
+        marks = found.get("marks") or []
+        if clean.in_spans((start + end) / 2, found.get("physical") or []):
+            # A stretch tagged physical_text (#1272): a mark inside the picture is the picture.
+            marks = clean.overlays_only(marks)
+        if mark_shown(crop, marks, framing.get("frame_size")):
             reasons.append("mark")
     if video and cuts:
         inside = [cut for cut in cuts if start - matcher.SHOT_MARGIN + 1e-3 < cut < end + matcher.SHOT_MARGIN - 1e-3]

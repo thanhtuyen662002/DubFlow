@@ -74,6 +74,23 @@ class Readers:
         return found
 
 
+def frame_box(box: Sequence[float], size: Sequence[int], crop: Sequence[float] | None) -> list[float]:
+    """A reading's box ([x0, y0, x1, y1] pixels of the window read, ``window_filter``) as [x, y, w, h] fractions of the
+    source frame."""
+    width, height = int(size[0]), int(size[1])
+    w, h, x, y = clean.crop_pixels(width, height, crop or [0.0, 0.0, 1.0])
+    scale = w / MAX_SIDE if w > MAX_SIDE else 1.0
+    x0, y0, x1, y1 = (float(value) for value in box[:4])
+    return [(x + x0 * scale) / width, (y + y0 * scale) / height, (x1 - x0) * scale / width, (y1 - y0) * scale / height]
+
+
+def overlay_reads(rows: Sequence[Sequence[Any]], size: Sequence[int], crop: Sequence[float] | None) -> list[list[Any]]:
+    """``rows`` without the readings that sit where text in the picture itself does (``clean.physical_spot``): for a
+    stretch tagged physical_text (#1272)."""
+    return [[t, [reading for reading in readings
+                 if len(reading) < 3 or not clean.physical_spot(frame_box(reading[2], size, crop))]] for t, readings in rows]
+
+
 def slice_rate(seconds: float) -> float | None:
     """How densely a planned slice is read: every frame (None) under ``SHORT_SLICE`` s, else ``SLICE_FPS`` a second."""
     return None if seconds < SHORT_SLICE else SLICE_FPS
@@ -184,6 +201,9 @@ def verify_plan(run: Path, *, ffmpeg: Path, readers: Readers, probe: Callable[[P
         cache = json.loads(cache_path.read_text(encoding="utf-8")).get("checks", {})
     except (OSError, ValueError, AttributeError):
         cache = {}
+    # Stretches tagged physical_text (#1272, ``set_shot_sizes``): text read inside the picture there is the picture.
+    physical = {item["id"]: (item.get("ingest") or {}).get("physical") or [] for item in plan.get("sources", [])
+                if isinstance(item, dict) and isinstance(item.get("id"), str)}
     dirty, checked, read_frames, frames = [], 0, 0, 0
     for scene in plan.get("scenes", []):
         if scene_ids and scene["scene_id"] not in scene_ids:
@@ -211,6 +231,8 @@ def verify_plan(run: Path, *, ffmpeg: Path, readers: Readers, probe: Callable[[P
                     write_json(cache_path, {"schema_version": 1, "checks": cache})
             checked += 1
             frames += len(rows)
+            if clean.in_spans((start + end) / 2, physical.get(source_id) or []):
+                rows = overlay_reads(rows, sizes[source_id], crop)
             hits = [[t, readings] for t, readings in rows if readings]
             if hits:
                 dirty.append({"scene_id": scene["scene_id"], "index": index, "source_id": source_id, "start": start, "end": end,

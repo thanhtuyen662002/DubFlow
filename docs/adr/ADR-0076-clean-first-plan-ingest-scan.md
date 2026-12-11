@@ -54,6 +54,30 @@ deadlocked on long sources). From it come:
   misses. A box must be small and sit at an edge, and the boxes together must stay under 10 % of the frame, so a still
   camera's scene, letterbox bars and lines across the frame are never marks.
 
+  **Amendment (#1272).** The Artemis film's 4K NASA sources showed the size checks are not enough:
+  - Girders, railings and factory floors hold edges at random spots in most looks.
+  - A tripod or time-lapse camera holds a tree line or the VAB's steel.
+
+  These left 4–11 marks across the middle of src_05/10/16/23/31, and those marks left no clean window at all.
+
+  A box is now a mark only if it looks like an overlay on a changing picture (`ingest.overlay_like`):
+  - its strokes are dense (at least 10 % of the box held in 60 % of the looks) and a ring 2–8 px around it is calm (at
+    most 27 % held in 30 % of the looks); or
+  - the ring barely ever holds (at most 2.5 %: a faint logo).
+
+  We measured this on the Artemis and ITER films' 64 marks. All 16 channel logos and camera ids were kept, and 48 boxes
+  on girders, railings, ground and still scenes were dropped.
+  - The scan keeps the dropped boxes as `picture_marks`.
+  - A frame scan cached before this change is used as it is. `scan_sources` with `refresh: true` redoes it.
+
+  **physical_text (#1272).** A source stretch tagged physical_text (`set_shot_sizes` marks) may show text inside the
+  picture: the NASA meatball or BOEING on a rocket, NO STEP on a panel.
+  - **Where.** "Inside" means within `clean.PHYSICAL_BOX` (8 % from the sides and top, above the bottom 22 %).
+  - **What still counts.** Text, logo-like regions, recurring tags and marks that reach the edges, the corners or the
+    bottom band (tags, camera ids, dates, captions).
+  - **Who uses it.** The clean windows, `crop_for_span`, the `mark` risk of a hand pick and `verify_clean_plan`'s reads.
+  - **Plan entry.** The tag reaches the plan's source entry at once, as `ingest.physical`.
+
 These are computed from signals, not decided by a model, and they are cached. A failed scan gives a source no banned
 stretches and no marks, as before this ADR.
 

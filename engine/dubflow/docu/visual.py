@@ -497,6 +497,37 @@ def load_shot_marks(run_dir: Path) -> dict[str, list[list[Any]]]:
     return _shot_tags(run_dir, "marks", matcher.MARKS)
 
 
+def physical_spans(run_dir: Path, source_id: str) -> list[list[float]]:
+    """The stretches of a source tagged physical_text (#1272): there the clean framing may show text inside the picture
+    (``clean.physical_spot``)."""
+    return [[float(a), float(b)] for a, b, mark in load_shot_marks(run_dir).get(source_id, []) if mark == "physical_text"]
+
+
+def _plan_physical(run_dir: Path, source_id: str, spans: list[list[float]]) -> None:
+    """The saved plan's entry for a source learns its physical_text stretches at once (``ingest.physical``), so a hand
+    pick's checks (``risks``) and verify_clean_plan keep to them before the next plan."""
+    path = run_dir / PLAN
+    try:
+        plan = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    entry = next((item for item in plan.get("sources", []) if isinstance(item, dict) and item.get("id") == source_id), None)
+    if entry is None:
+        return
+    found = dict(entry.get("ingest") or {})
+    if spans:
+        found["physical"] = spans
+    else:
+        found.pop("physical", None)
+    if found == (entry.get("ingest") or {}):
+        return
+    if found:
+        entry["ingest"] = found
+    else:
+        entry.pop("ingest", None)
+    write_json(path, plan)
+
+
 def _painted_all(spans: list[list[Any]], items: Any, field: str, allowed: tuple[str, ...]) -> list[list[Any]]:
     """``spans`` with each of ``items`` ([{start, end, <field>}]) painted over them (``_painted``), checked."""
     if items is not None and (not isinstance(items, list) or len(items) > MAX_SIZED):
@@ -542,9 +573,9 @@ def set_shot_sizes(run_dir: Path, source_id: Any, sizes: Any = None, *, marks: A
                    clear: bool = False) -> dict[str, Any]:
     """Tag stretches of a source with a shot size (#1254): ``sizes`` [{start, end, size}] in source seconds, ``size``
     one of ``matcher.SIZES`` or null to untag. ``marks`` [{start, end, mark}] (#1259): ``mark`` one of
-    ``matcher.MARKS`` (inset, fog) or null. A later tag replaces what it covers of an older one; ``clear`` forgets the
-    source's sizes and marks first. Sizes are used by the next plan (the matcher's aerial, water and relief rules);
-    sizes and marks by check_film's variety check."""
+    ``matcher.MARKS`` (inset, fog, physical_text) or null. A later tag replaces what it covers of an older one;
+    ``clear`` forgets the source's sizes and marks first. Sizes are used by the next plan (the matcher's aerial, water
+    and relief rules); sizes and marks by check_film's variety check; physical_text by the clean framing (#1272)."""
     spec = load_spec(spec_path(run_dir))
     if source_id not in {source.id for source in spec.sources}:
         raise DocuError(f"Không có nguồn {source_id} trong dự án")
@@ -558,10 +589,11 @@ def set_shot_sizes(run_dir: Path, source_id: Any, sizes: Any = None, *, marks: A
         else:
             kept.pop(source_id, None)
     write_json(work_dir(run_dir) / SHOT_SIZES, {"schema_version": 1, "sources": saved, "marks": saved_marks})
+    _plan_physical(run_dir, source_id, [[a, b] for a, b, mark in marked if mark == "physical_text"])
     seconds = {size: round(sum(b - a for a, b, value in spans if value == size), 1) for size in matcher.SIZES}
     return {"source_id": source_id, "sizes": spans, "seconds": {key: value for key, value in seconds.items() if value},
-            "marks": marked, "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng cỡ cảnh; check_film đọc cả "
-                                     "cỡ cảnh và nhãn (inset, fog)"}
+            "marks": marked, "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng cỡ cảnh và physical_text; "
+                                     "check_film đọc cả cỡ cảnh và nhãn (inset, fog)"}
 
 
 def with_sizes(run_dir: Path, sources: list[matcher.Source]) -> list[matcher.Source]:
@@ -671,6 +703,12 @@ def frame_source(run_dir: Path, source_id: str, video: Path, duration: float, fr
         return None
 
 
+def stale_marks(cache: Path) -> bool:
+    """Whether a cached frame scan was made before #1272 (its marks may be the picture: no ``picture_marks``)."""
+    saved = _saved(cache)
+    return isinstance(saved, dict) and "picture_marks" not in saved
+
+
 def source_ingest(run_dir: Path, source_id: str, video: Path, duration: float, cuts: Iterable[float],
                   framer: Framer | None, cancelled: Callable[[], bool] = lambda: False
                   ) -> tuple[list[list[Any]], list[list[float]]]:
@@ -693,7 +731,8 @@ def pool(sources: list[matcher.Source], excluded: set[str]) -> list[matcher.Sour
 
 def scan_sources(run_dir: Path, source_ids: Any = None, *, ffmpeg: Path, framer: Framer | None, facer: Facer | None,
                  scanner: ScannerFactory | None = None, ocr_identity: dict[str, Any] | None = None,
-                 cancelled: Callable[[], bool] = lambda: False, ffmpeg_runner: Callable = run_ffmpeg) -> dict[str, Any]:
+                 cancelled: Callable[[], bool] = lambda: False, ffmpeg_runner: Callable = run_ffmpeg,
+                 refresh: bool = False) -> dict[str, Any]:
     """The ingest scan (ADR-0076) of the project's video sources (all, or ``source_ids``), made where missing: what
     each source gives the plan under the hard rules. In the clean framing, a source whose text scan is cached also gets
     its clean seconds under these rules (its clean windows, redone with the marks and banned stretches)."""
@@ -725,6 +764,10 @@ def scan_sources(run_dir: Path, source_ids: Any = None, *, ffmpeg: Path, framer:
         duration = float(contexts[source.id]["duration"])
         cuts = shots.detect(source.video, duration, context_path(run_dir, source.id).with_name("shots.json"), ffmpeg=ffmpeg,
                             run=ffmpeg_runner, cancelled=cancelled)
+        frame_cache = context_path(run_dir, source.id).with_name(FRAME_SCAN)
+        if refresh and framer is not None and stale_marks(frame_cache):
+            # A frame scan made before #1272: its marks are redone with the rules that tell the picture from a logo.
+            frame_cache.unlink(missing_ok=True)
         banned, marks = source_ingest(run_dir, source.id, source.video, duration, cuts, framer, cancelled)
         face = face_source(run_dir, source.id, source.video, duration, facer, cancelled) if facer is not None else \
             faces.load(context_path(run_dir, source.id).with_name(FACE_SCAN))
@@ -737,7 +780,9 @@ def scan_sources(run_dir: Path, source_ids: Any = None, *, ffmpeg: Path, framer:
         row: dict[str, Any] = {
             "source_id": source.id, "seconds": round(duration, 1), "shots": len(cuts) + 1,
             "banned_seconds": round(sum(b - a for a, b in ingest.union(banned)), 1), "banned": kinds,
-            "marks": marks, "face_seconds": round(sum(b - a for a, b in ingest.faces_in_view(face)), 1),
+            "marks": marks, **({"picture_marks": picture} if (picture := (_saved(frame_cache) or {}).get("picture_marks"))
+                               else {}),
+            "face_seconds": round(sum(b - a for a, b in ingest.faces_in_view(face)), 1),
             "presenter_seconds": round(sum(b - a for a, b in presenter), 1), **nc}
         if face is None:
             row["faces_unknown"] = True
@@ -873,7 +918,7 @@ def clean_crop(run_dir: Path, plan: dict[str, Any], source_id: str, start: float
     width, height = scan.get("source") or scan.get("frame") or (1920, 1080)
     marks = ingest.marks_of(ingest.load(context_path(run_dir, source_id).with_name(FRAME_SCAN)))
     return clean.crop_for_span(scan, _source_cuts(run_dir, source_id), duration, float(start), float(end),
-                               clean.zmax_for(width, height, cap), marks=marks)
+                               clean.zmax_for(width, height, cap), marks=marks, physical=physical_spans(run_dir, source_id))
 
 
 def clean_source(run_dir: Path, source_id: str, video: Path, duration: float, cuts: list[float], *, ffmpeg: Path,
@@ -890,7 +935,8 @@ def clean_source(run_dir: Path, source_id: str, video: Path, duration: float, cu
                       cancelled=cancelled, duration=duration)
     width, height = scan.get("source") or scan.get("frame") or (None, None)
     zmax = clean.zmax_for(width, height, zoom_cap(run_dir))
-    key = clean.windows_key(scan_identity, cuts, duration, zmax, blocked, marks)
+    physical = physical_spans(run_dir, source_id)
+    key = clean.windows_key(scan_identity, cuts, duration, zmax, blocked, marks, physical)
     path = folder / CLEAN_WINDOWS
     try:
         saved = json.loads(path.read_text(encoding="utf-8"))
@@ -898,7 +944,7 @@ def clean_source(run_dir: Path, source_id: str, video: Path, duration: float, cu
             return saved["windows"], [width, height] if width else None
     except (OSError, ValueError, KeyError):
         pass
-    found = clean.runs(scan, cuts, duration, zmax, blocked=blocked, marks=marks)
+    found = clean.runs(scan, cuts, duration, zmax, blocked=blocked, marks=marks, physical=physical)
     write_json(path, {"schema_version": 1, "key": key, "zmax": zmax, "source": [width, height], "tiers": clean.tiers(found),
                       "windows": found})
     return found, [width, height] if width else None
@@ -955,9 +1001,12 @@ def _entry(source: matcher.Source, framing: dict[str, Any], kind: str, still: tu
 
 
 def ingest_entry(banned: list[list[Any]], marks: list[list[float]], face_spans: Iterable[tuple[float, float]],
-                 nc: bool) -> dict[str, Any] | None:
-    """A source's plan ``ingest``: what a slice of it may not show (ADR-0076). None when nothing was found."""
+                 nc: bool, physical: list[list[float]] | None = None) -> dict[str, Any] | None:
+    """A source's plan ``ingest``: what a slice of it may not show (ADR-0076), and where text inside the picture may
+    show (``physical``, #1272). None when nothing was found."""
     found: dict[str, Any] = {}
+    if physical:
+        found["physical"] = [list(span) for span in physical]
     if banned:
         found["banned"] = [list(span) for span in banned]
     if marks:
@@ -1023,7 +1072,7 @@ def source_entry(run_dir: Path, spec: Spec, source_id: str, preset: str) -> dict
         built = matcher.Source(source_id, duration, cuts, safezone.is_portrait(size), usable=bool(found), people=people,
                                faces=seen, banned=tuple(ingest.union(banned)))
         return _entry(built, _clean_framing(found, size), source.kind, still, looks.get(source_id),
-                      ingest_entry(banned, marks_found, seen, nc))
+                      ingest_entry(banned, marks_found, seen, nc, physical_spans(run_dir, source_id)))
     band, size, logos, texts = None, None, [], []
     if source.kind != "still":
         captions = _saved(folder.with_name("captions.json"))
@@ -1832,7 +1881,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                 done += 1 if looker else 0
                 people = _people(run_dir, source, duration, hand, facer, cancel.exists, status, done, people_found, face_scans)
                 seen = tuple(ingest.faces_in_view(face_scans.get(source.id), found))
-                ingested[source.id] = ingest_entry(banned, marks, seen, source.id in excluded)
+                ingested[source.id] = ingest_entry(banned, marks, seen, source.id in excluded,
+                                                   physical_spans(run_dir, source.id))
                 sources.append(matcher.Source(source.id, duration, tuple(cuts), portrait, (), source_lines(contexts[source.id]),
                                               False, bool(found), clean=tuple((float(a), float(b)) for a, b, *_ in found),
                                               soft=soft, motion=motion, people=people, faces=seen,

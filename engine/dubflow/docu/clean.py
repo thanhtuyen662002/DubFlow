@@ -48,6 +48,11 @@ BAR_MIN = 0.002      # a bar narrower than this share of the frame is rounding, 
 RECUR = 3            # text at one spot in this many separate appearances is a recurring tag (#1215)
 RECUR_GAP = 4.0      # samples of one spot less than this many seconds apart are one appearance
 TAG_PAD = 2.0        # where no crop keeps a recurring tag out, windows keep this far from each of its appearances
+# A stretch tagged physical_text (#1272, ``set_shot_sizes`` marks): text in the picture itself (NASA and BOEING painted on
+# a rocket, NO STEP on a panel) may show where it sits inside PHYSICAL_BOX [x0, y0, x1, y1]. Text and marks reaching
+# the frame's edges and corners (an uploader's tag, a channel logo, a camera id, a date) or its bottom band (captions,
+# lower thirds) are still kept out.
+PHYSICAL_BOX = (0.08, 0.08, 0.92, 0.78)
 
 Crop = tuple[float, float, float]
 Box = Sequence[float]
@@ -80,6 +85,23 @@ def zmax_for(width: int | None, height: int | None, cap: float | None = None) ->
         base_width = min(float(width), float(height) * 16 / 9)
         natural = round(min(ZMAX_SHARP, max(ZMAX, base_width / OUTPUT_WIDTH)), 3)
     return round(min(natural, float(cap)), 3) if cap else natural
+
+
+def physical_spot(box: Sequence[float]) -> bool:
+    """Whether a box [x, y, w, h] (frame fractions) lies where text in the picture itself sits, away from where overlays
+    go (``PHYSICAL_BOX``)."""
+    x, y, w, h = (float(value) for value in box[:4])
+    x0, y0, x1, y1 = PHYSICAL_BOX
+    return x >= x0 and y >= y0 and x + w <= x1 and y + h <= y1
+
+
+def in_spans(t: float, spans: Sequence[Sequence[float]]) -> bool:
+    return any(float(span[0]) <= t <= float(span[1]) for span in spans)
+
+
+def overlays_only(boxes: Sequence[Sequence[float]]) -> list[list[float]]:
+    """``boxes`` without those where text in the picture sits (``physical_spot``)."""
+    return [list(box) for box in boxes if not physical_spot(box)]
 
 
 def best_crop(boxes: Sequence[Box], zmax: float) -> tuple[float, float, float, float] | None:
@@ -310,18 +332,21 @@ def _shot_pictures(scan: dict[str, Any], shots: Sequence[tuple[float, float]]) -
 
 def runs(scan: dict[str, Any], cuts: Sequence[float], duration: float, zmax: float = ZMAX,
          minimum: float = MIN_RUN, blocked: Sequence[Sequence[float]] = (),
-         marks: Sequence[Box] = ()) -> list[list[float]]:
+         marks: Sequence[Box] = (), physical: Sequence[Sequence[float]] = ()) -> list[list[float]]:
     """Clean windows ``[start, end, zoom, x, y, size]``: for each shot, stretches where one fixed crop (at most
     ``zmax``) shows no text, no logo-like region, no recurring tag, no mark of the ingest scan (``marks``, frame boxes,
     ADR-0076) and none of the shot's bars. A recurring tag no crop can keep out cuts the windows around its appearances
     instead. ``blocked`` spans (text read inside a window after the plan, ``verify``; a flash, a fade or a transition
-    the ingest scan banned) are left out."""
-    samples = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
+    the ingest scan banned) are left out. In ``physical`` spans (#1272) text, logo-like regions and marks inside the
+    picture (``physical_spot``) may show; a shot counts by its middle."""
+    seen = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
+    # The logo-like regions and tags are the whole source's; a sample's own text counts by its time.
+    samples = [(t, overlays_only(boxes) if in_spans(t, physical) else boxes) for t, boxes in seen]
     width, height = scan.get("frame") or (16, 9)
     rect = base_rect(float(width) / float(height))
     times = [t for t, _ in samples]
-    logos = persistent(samples) + [list(box) for box in marks]
-    tags = recurring(samples)
+    logos = persistent(seen) + [list(box) for box in marks]
+    every_tag = recurring(seen)
     shots = _shots(cuts, duration)
     bars = [bar_boxes(box) for box in _shot_pictures(scan, shots)]
     found: list[list[float]] = []
@@ -333,7 +358,10 @@ def runs(scan: dict[str, Any], cuts: Sequence[float], duration: float, zmax: flo
         index = [i for i, t in enumerate(times) if low - PAD <= t <= high + PAD]
         if not index:
             continue
-        fixed = _visible([to_base(box, rect) for box in logos + shot_bars])
+        inside = in_spans((a + b) / 2, physical)
+        shot_logos = overlays_only(logos) if inside else logos
+        tags = [tag for tag in every_tag if not physical_spot(tag[0])] if inside else every_tag
+        fixed = _visible([to_base(box, rect) for box in shot_logos + shot_bars])
         if best_crop(fixed, zmax) is None:
             continue  # the bars or a watermark alone need a closer crop than allowed
         fixed, cut = _with_tags(fixed, tags, rect, zmax, low, high)
@@ -396,17 +424,24 @@ def tiers(windows: Sequence[Sequence[float]]) -> dict[str, float]:
 
 
 def crop_for_span(scan: dict[str, Any], cuts: Sequence[float], duration: float, start: float, end: float,
-                  zmax: float = ZMAX, marks: Sequence[Box] = ()) -> list[float] | None:
+                  zmax: float = ZMAX, marks: Sequence[Box] = (),
+                  physical: Sequence[Sequence[float]] = ()) -> list[float] | None:
     """The least zoomed crop ``[x, y, size]`` that keeps every text box seen over [start, end] (give or take ``PAD``),
     the source's logo-like regions, recurring tags and ingest marks (``marks``) and the bars of the shots it spans out
     of the picture; None when none within ``zmax`` does (the stretch is not clean), or when the stretch is near an
-    appearance of a recurring tag no crop can keep out."""
-    samples = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
+    appearance of a recurring tag no crop can keep out. In ``physical`` spans (#1272) text inside the picture may show."""
+    inside = in_spans((float(start) + float(end)) / 2, physical)
+    seen = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
+    samples = [(t, overlays_only(boxes) if in_spans(t, physical) else boxes) for t, boxes in seen]
     width, height = scan.get("frame") or (16, 9)
     rect = base_rect(float(width) / float(height))
     shots = _shots(cuts, duration)
     pictures = _shot_pictures(scan, shots)
-    boxes = [box for box in persistent(samples)] + [list(box) for box in marks]
+    boxes = [box for box in persistent(seen)] + [list(box) for box in marks]
+    tags = recurring(seen)
+    if inside:
+        boxes = overlays_only(boxes)
+        tags = [tag for tag in tags if not physical_spot(tag[0])]
     for (a, b), picture in zip(shots, pictures):
         if a < end and b > start:
             boxes += bar_boxes(picture)
@@ -414,7 +449,7 @@ def crop_for_span(scan: dict[str, Any], cuts: Sequence[float], duration: float, 
     if best_crop(fixed, zmax) is None:
         return None
     # The recurring tags as ``runs`` weighs them: against the logos and bars, before the stretch's own text.
-    fixed, cut = _with_tags(fixed, recurring(samples), rect, zmax, start, end)
+    fixed, cut = _with_tags(fixed, tags, rect, zmax, start, end)
     if cut:
         return None
     for t, found in samples:
@@ -599,7 +634,9 @@ def scan(video: Path, *, ffmpeg: Path, scanner: Callable[[], Any], cache: Path, 
 
 
 def windows_key(identity: dict[str, Any], cuts: Sequence[float], duration: float, zmax: float,
-                blocked: Sequence[Sequence[float]], marks: Sequence[Box] = ()) -> str:
+                blocked: Sequence[Sequence[float]], marks: Sequence[Box] = (),
+                physical: Sequence[Sequence[float]] = ()) -> str:
     raw = json.dumps({"recipe": WINDOWS_RECIPE, "scan": identity, "cuts": list(cuts), "duration": duration, "zmax": zmax,
-                      "blocked": [list(item)[:2] for item in blocked], "marks": [list(box) for box in marks]}, sort_keys=True)
+                      "blocked": [list(item)[:2] for item in blocked], "marks": [list(box) for box in marks],
+                      **({"physical": [list(span)[:2] for span in physical]} if physical else {})}, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
