@@ -469,21 +469,50 @@ def set_subject(run_dir: Path, source_id: Any, names: Any = None, people: Any = 
     return {"source_id": source_id, "subject": entry, "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng"}
 
 
-def load_shot_sizes(run_dir: Path) -> dict[str, list[list[Any]]]:
-    """The shot sizes tagged per source (``set_shot_sizes``): {source: [[start, end, size], ...]} in time order."""
+def _shot_tags(run_dir: Path, key: str, allowed: tuple[str, ...]) -> dict[str, list[list[Any]]]:
+    """``shot_sizes.json``'s ``key`` ("sources": sizes, "marks": marks): {source: [[start, end, tag], ...]} in time order,
+    only tags in ``allowed``."""
     try:
         value = json.loads((work_dir(run_dir) / SHOT_SIZES).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    found = value.get("sources") if isinstance(value, dict) else None
+    found = value.get(key) if isinstance(value, dict) else None
     result: dict[str, list[list[Any]]] = {}
-    for key, items in (found.items() if isinstance(found, dict) else ()):
+    for source_id, items in (found.items() if isinstance(found, dict) else ()):
         kept = [[float(item[0]), float(item[1]), item[2]] for item in items if isinstance(item, list) and len(item) == 3
                 and all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in item[:2]) and item[0] < item[1]
-                and item[2] in matcher.SIZES] if isinstance(items, list) else []
+                and item[2] in allowed] if isinstance(items, list) else []
         if kept:
-            result[key] = sorted(kept)
+            result[source_id] = sorted(kept)
     return result
+
+
+def load_shot_sizes(run_dir: Path) -> dict[str, list[list[Any]]]:
+    """The shot sizes tagged per source (``set_shot_sizes``): {source: [[start, end, size], ...]} in time order."""
+    return _shot_tags(run_dir, "sources", matcher.SIZES)
+
+
+def load_shot_marks(run_dir: Path) -> dict[str, list[list[Any]]]:
+    """The marks tagged per source (``set_shot_sizes`` marks, #1259): {source: [[start, end, mark], ...]}."""
+    return _shot_tags(run_dir, "marks", matcher.MARKS)
+
+
+def _painted_all(spans: list[list[Any]], items: Any, field: str, allowed: tuple[str, ...]) -> list[list[Any]]:
+    """``spans`` with each of ``items`` ([{start, end, <field>}]) painted over them (``_painted``), checked."""
+    if items is not None and (not isinstance(items, list) or len(items) > MAX_SIZED):
+        raise DocuError(f"{field}s phải là danh sách tối đa {MAX_SIZED} đoạn {{start, end, {field}}}")
+    for item in items or []:
+        if not isinstance(item, dict):
+            raise DocuError(f"Mỗi đoạn {field}s là {{start, end, {field}}}")
+        start, end, tag = item.get("start"), item.get("end"), item.get(field)
+        if (not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in (start, end)) or not 0 <= start < end):
+            raise DocuError(f"Mỗi đoạn {field}s cần start < end, tính bằng giây của nguồn")
+        if tag is not None and tag not in allowed:
+            raise DocuError(f"{field} phải là một trong {', '.join(allowed)} (hoặc null để bỏ gắn)")
+        spans = _painted(spans, round(float(start), 3), round(float(end), 3), tag)
+    if len(spans) > MAX_SIZED:
+        raise DocuError(f"Tối đa {MAX_SIZED} đoạn mỗi nguồn; gộp các đoạn liền nhau cùng nhãn")
+    return spans
 
 
 def _painted(spans: list[list[Any]], start: float, end: float, size: str | None) -> list[list[Any]]:
@@ -509,36 +538,30 @@ def _painted(spans: list[list[Any]], start: float, end: float, size: str | None)
     return merged
 
 
-def set_shot_sizes(run_dir: Path, source_id: Any, sizes: Any = None, *, clear: bool = False) -> dict[str, Any]:
+def set_shot_sizes(run_dir: Path, source_id: Any, sizes: Any = None, *, marks: Any = None,
+                   clear: bool = False) -> dict[str, Any]:
     """Tag stretches of a source with a shot size (#1254): ``sizes`` [{start, end, size}] in source seconds, ``size``
-    one of ``matcher.SIZES`` or null to untag. A later tag replaces what it covers of an older one; ``clear`` forgets
-    the source's tags first. Used by the next plan (the matcher's aerial, water and relief rules) and by check_film."""
+    one of ``matcher.SIZES`` or null to untag. ``marks`` [{start, end, mark}] (#1259): ``mark`` one of
+    ``matcher.MARKS`` (inset, fog) or null. A later tag replaces what it covers of an older one; ``clear`` forgets the
+    source's sizes and marks first. Sizes are used by the next plan (the matcher's aerial, water and relief rules);
+    sizes and marks by check_film's variety check."""
     spec = load_spec(spec_path(run_dir))
     if source_id not in {source.id for source in spec.sources}:
         raise DocuError(f"Không có nguồn {source_id} trong dự án")
-    if sizes is not None and (not isinstance(sizes, list) or len(sizes) > MAX_SIZED):
-        raise DocuError(f"sizes phải là danh sách tối đa {MAX_SIZED} đoạn {{start, end, size}}")
-    saved = load_shot_sizes(run_dir)
-    spans = [] if clear else [list(item) for item in saved.get(source_id, [])]
-    for item in sizes or []:
-        if not isinstance(item, dict):
-            raise DocuError("Mỗi đoạn sizes là {start, end, size}")
-        start, end, size = item.get("start"), item.get("end"), item.get("size")
-        if (not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in (start, end)) or not 0 <= start < end):
-            raise DocuError("Mỗi đoạn sizes cần start < end, tính bằng giây của nguồn")
-        if size is not None and size not in matcher.SIZES:
-            raise DocuError(f"size phải là một trong {', '.join(matcher.SIZES)} (hoặc null để bỏ gắn)")
-        spans = _painted(spans, round(float(start), 3), round(float(end), 3), size)
-    if len(spans) > MAX_SIZED:
-        raise DocuError(f"Tối đa {MAX_SIZED} đoạn mỗi nguồn; gộp các đoạn liền nhau cùng cỡ cảnh")
-    if spans:
-        saved[source_id] = spans
-    else:
-        saved.pop(source_id, None)
-    write_json(work_dir(run_dir) / SHOT_SIZES, {"schema_version": 1, "sources": saved})
+    saved, saved_marks = load_shot_sizes(run_dir), load_shot_marks(run_dir)
+    spans = _painted_all([] if clear else [list(item) for item in saved.get(source_id, [])], sizes, "size", matcher.SIZES)
+    marked = _painted_all([] if clear else [list(item) for item in saved_marks.get(source_id, [])], marks, "mark",
+                          matcher.MARKS)
+    for kept, value in ((saved, spans), (saved_marks, marked)):
+        if value:
+            kept[source_id] = value
+        else:
+            kept.pop(source_id, None)
+    write_json(work_dir(run_dir) / SHOT_SIZES, {"schema_version": 1, "sources": saved, "marks": saved_marks})
     seconds = {size: round(sum(b - a for a, b, value in spans if value == size), 1) for size in matcher.SIZES}
     return {"source_id": source_id, "sizes": spans, "seconds": {key: value for key, value in seconds.items() if value},
-            "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng"}
+            "marks": marked, "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng cỡ cảnh; check_film đọc cả "
+                                     "cỡ cảnh và nhãn (inset, fog)"}
 
 
 def with_sizes(run_dir: Path, sources: list[matcher.Source]) -> list[matcher.Source]:

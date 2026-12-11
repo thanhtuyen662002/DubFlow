@@ -1,6 +1,6 @@
 """Checking a rendered film frame by frame before anyone else sees it (ADR-0062, ADR-0064).
 
-Six checks, each returning time intervals of the film (seconds) and a contact sheet to review:
+Seven checks, each returning time intervals of the film (seconds) and a contact sheet to review:
 
 * **flash frames**: picture cuts closer together than ``FLASH_GAP`` (scdet at threshold ``CUT_THRESHOLD`` on a 480 px
   copy): a slice that starts or ends on the frames of another shot. ``STEP_RUN`` or more such short shots back to back
@@ -22,7 +22,10 @@ Six checks, each returning time intervals of the film (seconds) and a contact sh
   a focus pull), and a whole slice is ``soft`` when it is much less sharp than the film's own norm (an upscaled or
   out-of-focus source). Each slice of the plan is one judged stretch; without a plan the film is;
 * **continuity** (ADR-0064): from the plan the film was rendered from, A/B/A splits of one source shot, jump cuts
-  inside one shot, slices too short to read and shots shown again (``continuity``).
+  inside one shot, slices too short to read and shots shown again (``continuity``);
+* **variety** (#1259): from the plan, the narration and the tagged shot sizes and marks, aerial runs, spec sentences
+  without relief, look-alike repeats, long pauses on bare aerial cuts, insets, fog and the aerial share
+  (``variety``, worked out by the caller and passed in).
 
 Spans where the film shows a generated picture (the satellite map, data slides) and, on a render with graphics on,
 the number cards and lower thirds, are skipped: their text is meant to be there.
@@ -58,6 +61,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 from engine.dubflow.ocr.runtime import ordered_map
 
 from . import clean, continuity, sheets
+from .variety import problem_times as variety_times
 from .textcheck import Readers
 
 FLASH_GAP = 0.45
@@ -69,7 +73,7 @@ NEIGHBOUR = 0.4
 BAR_FPS = 10
 BAR_MIN, BAR_MAX = 2, 120
 FPS = 30
-CHECKS = ("flashes", "text", "read", "bars", "blur", "continuity")
+CHECKS = ("flashes", "text", "read", "bars", "blur", "continuity", "variety")
 # Where each frame check keeps its findings in check.json (a partial check needs the earlier ones).
 REPORT_KEYS = {"flashes": "flashes", "text": "text", "read": "reads", "bars": "bars", "blur": "blur"}
 # A partial check reads this many seconds either side of a changed slice and answers for EDGE s of them.
@@ -789,7 +793,7 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
           intended: Sequence[str] = (), cancelled: Callable[[], bool] = lambda: False,
           plan: dict[str, Any] | None = None, cuts: dict[str, Sequence[float]] | None = None,
           partial: dict[str, Any] | None = None, basis: dict[str, Any] | None = None,
-          own: dict[str, Any] | None = None) -> dict[str, Any]:
+          own: dict[str, Any] | None = None, variety: dict[str, Any] | None = None) -> dict[str, Any]:
     """Run the chosen checks on ``film``; writes ``out/check.json`` and the contact sheets into ``out``. ``intended``:
     the film's own words (cards, lower thirds, labels, credits), read but not flagged. ``plan`` (the plan the film was
     rendered from) and ``cuts`` (each source's shot cuts) feed the blur check's slices and the continuity check.
@@ -803,7 +807,10 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
 
     ``own`` (#1233): {"items": the film's own words (``owntext.items``), "language", "language_from", and on a German
     film "foreign" (a reading's English words), "slides" (the maps and data slides, {start, end, where}) and "fixed"
-    (English words the receipt tells)}."""
+    (English words the receipt tells)}.
+
+    ``variety`` (#1259): the plan's variety report (``variety.analyse``), kept in check.json with its contact sheet;
+    its findings make the film not clean."""
     intended = [plain for plain in (_plain(text) for text in intended) if len(plain) >= 2]
     own = own or {}
     out.mkdir(parents=True, exist_ok=True)
@@ -864,6 +871,8 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
                               "intervals": merged(before.get("intervals"), found["intervals"], judged)}
     if "continuity" in checks and plan is not None:
         result["continuity"] = continuity.analyse(plan, cuts or {})
+    if "variety" in checks and variety is not None:
+        result["variety"] = variety
     if own.get("language"):
         result["language"] = {"film": own["language"], "from": own.get("language_from")}
     if own.get("foreign"):
@@ -899,6 +908,9 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         made["continuity"] = sheets.build(ffmpeg, film, [sheets.Item(t + 0.2, f"{t:.2f}s {label}")
                                                          for t, label in continuity.problem_times(result["continuity"])],
                                           out, "continuity")
+    if "variety" in result:
+        made["variety"] = sheets.build(ffmpeg, film, [sheets.Item(t, f"{t:.2f}s {label}")
+                                                      for t, label in variety_times(result["variety"])], out, "variety")
     if result.get("english_text"):
         made["english_text"] = sheets.build(ffmpeg, film, [
             sheets.Item(float(item.get("time", (float(item.get("start", 0.0)) + float(item.get("end", 0.0))) / 2)),
@@ -918,9 +930,13 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
     summary = result["summary"]
     if "english_text" in result:
         summary["english_text"] = len(result["english_text"])
+    if "variety" in result:
+        summary.update(result["variety"].get("summary") or {})
+        summary["untagged_share"] = ((result["variety"].get("numbers") or {}).get("untagged") or {}).get("share", 0.0)
     summary["clean"] = not (result.get("flashes") or overlay or unsure or result.get("bars") or summary["blocky"]
                             or summary["soft"] or summary["soft_slices"] or summary["splits"] or summary["jump_cuts"]
-                            or summary["short"] or summary["repeats"] or result.get("english_text"))
+                            or summary["short"] or summary["repeats"] or result.get("english_text")
+                            or any((result.get("variety") or {}).get("summary", {}).values()))
     result["sheets"] = made
     result["checked_at"] = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     if partial is not None:

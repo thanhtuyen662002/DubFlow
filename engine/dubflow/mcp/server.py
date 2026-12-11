@@ -124,6 +124,7 @@ _MOTION = {"type": ["object", "null"], "additionalProperties": False,
 _CUT_SOURCE = {"type": "string", "description": "src_01… (inspect_timeline_state lists the sources and their durations)"}
 # Shot sizes a source stretch is tagged with (#1254, ``matcher.SIZES``).
 SHOT_SIZES = ("aerial", "aerial_water", "ground_wide", "medium", "close")
+SHOT_MARKS = ("inset", "fog")
 def _option(name: str) -> dict[str, Any]:
     about = {key: value for key, value in planopts.ABOUT[name].items() if key != "about"}
     kind = about.pop("type")
@@ -363,12 +364,18 @@ TOOLS = [
           "later tag replaces what it covers of an older one, size null untags, clear forgets the source's tags first. "
           "The plan then keeps aerial runs to 3 shots and 12 s, water-only aerial runs to 2, and puts a medium or close "
           "shot (or a graphic) at least every 6 s over sentences with 2 or more numbers; untagged footage has no size. "
+          "marks are [{start, end, mark}]: inset (a burned-in inset, picture in picture or map strip at the frame edge) or "
+          "fog (a grey cloud or fog fly-through), mark null unmarks; check_film's variety check reports them. "
           "Read the shots with get_source_sheet.",
           {"project": _PROJECT, "source_id": _CUT_SOURCE,
            "sizes": {"type": "array", "maxItems": 2000, "items": {
                "type": "object", "properties": {"start": {"type": "number", "minimum": 0}, "end": {"type": "number", "minimum": 0},
                                                 "size": {"type": ["string", "null"], "enum": [*SHOT_SIZES, None]}},
                "required": ["start", "end", "size"], "additionalProperties": False}},
+           "marks": {"type": "array", "maxItems": 2000, "items": {
+               "type": "object", "properties": {"start": {"type": "number", "minimum": 0}, "end": {"type": "number", "minimum": 0},
+                                                "mark": {"type": ["string", "null"], "enum": [*SHOT_MARKS, None]}},
+               "required": ["start", "end", "mark"], "additionalProperties": False}},
            "clear": {"type": "boolean"}}, ["project", "source_id"]),
     _tool("get_source_sheet", "A contact sheet (JPEG) of one page of a video source's shots, 20 per page: each shot's "
           "middle frame captioned with its number, its source start-end seconds and the size tagged over it (? when "
@@ -582,7 +589,12 @@ TOOLS = [
           "semi-transparent too) / physical (signs, a ship's name) / unsure, black bars, blur (every frame: 8-px compression "
           "blocks, frames much softer than their slice, slices much softer than the film) and continuity (from the plan the "
           "film was rendered from: A/B/A splits of one source shot, jump cuts inside a shot, slices too short to read, shots "
-          "shown again). The map, data slides, number cards, "
+          "shown again) and variety (#1259, from the plan, the narration and set_shot_sizes' sizes and marks: aerial runs "
+          "over 12 s or 3 shots, water-only aerial runs over 2 shots, sentences with 2 or more numbers that go over 6 s "
+          "without a medium or close shot, a map, data slide or card, look-alike takes back within 60 s, narration "
+          "pauses over 0.6 s on a cut between two aerials with nothing drawn and no sound effect, inset marks, fog "
+          "marks held over 1 s, aerial share over 50 % of the film or 60 % of a chapter; footage without a size is "
+          "reported as numbers.untagged, never guessed). The map, data slides, number cards, "
           "labels and the end card are the film's own and not flagged. Writes check.json and contact sheets under qa. Takes "
           "several minutes; a 16-minute film on a busy PC can take hours. After a few slices change (replace_timeline_clip, "
           "edit_scene_cuts, verify_clean_plan's fixes), re-render and pass only_changed: true to re-read only the film "
@@ -590,7 +602,7 @@ TOOLS = [
           "check's findings elsewhere; the report is merged, so the next only_changed compares with it. mode says what ran: "
           "partial (partial.checked lists the spans read) or full, with full_because when only_changed could not be "
           "honoured (no saved check yet, the render options, on-screen words, script or film length changed, a chosen "
-          "check missing from the last report, or most of the film changed). Continuity always covers the whole plan. "
+          "check missing from the last report, or most of the film changed). Continuity and variety always cover the whole plan. "
           "baseline: {project, render} checks only what differs from a render already checked: the English film for its "
           "German version (project: the English run folder, render: its checked render; call list_projects {root} for "
           "the other DubFlow Output first), or the checked qa render for the final one ({render: \"qa\"}, same project). "
@@ -614,8 +626,8 @@ TOOLS = [
           "clean.",
           {"project": _PROJECT, "render": {"type": "string", "description": "A name from list_renders; default documentary.mp4"},
            "checks": {"type": "array", "items": {"type": "string",
-                                                 "enum": ["flashes", "text", "read", "bars", "blur", "continuity"]},
-                      "description": "Default all six"},
+                                                 "enum": ["flashes", "text", "read", "bars", "blur", "continuity", "variety"]},
+                      "description": "Default all seven"},
            "every": {"type": "number", "minimum": 0.25, "maximum": 5, "description": "Seconds between 1080p reads (default 1)"},
            "only_changed": {"type": "boolean", "description": "Re-check only around the slices changed since the project's "
                                                                "last saved check (default false: the whole film)"},
@@ -1114,7 +1126,8 @@ class Server:
             return _text(visual.set_subject(run, args.get("source_id"), args.get("names"), args.get("people"),
                                             clear=bool(args.get("clear"))))
         if name == "set_shot_sizes":
-            return _text(visual.set_shot_sizes(run, args.get("source_id"), args.get("sizes"), clear=bool(args.get("clear"))))
+            return _text(visual.set_shot_sizes(run, args.get("source_id"), args.get("sizes"), marks=args.get("marks"),
+                                               clear=bool(args.get("clear"))))
         if name == "get_source_sheet":
             info, data = mcp_tools.source_sheet(run, self.install, args.get("source_id"), args.get("page"))
             return [{"type": "text", "text": json.dumps(info, ensure_ascii=False)},
