@@ -57,7 +57,15 @@ slices cut from the footage its script cites. Rules, in order:
 * a portrait (phone) source keeps only a strip in 16:9: its footage ranks as
   uncited and after any landscape footage of the same rank;
 * a scene can reserve part of its slot for a generated picture (the satellite
-  map, an infographic: ``Insert``); footage fills the rest.
+  map, an infographic: ``Insert``); footage fills the rest;
+* shot sizes (#1254, ``Source.sizes``, tagged by hand or by an agent): a slice
+  that would make a run of aerials longer than ``MAX_AERIAL_RUN`` shots or
+  ``AERIAL_SECONDS``, or a run of water-only aerials longer than
+  ``MAX_WATER_RUN``, ranks after other footage of its rank, and so does a slice
+  that would leave a spec sentence (``Scene.spec``, ``spec``) more than
+  ``SPEC_RELIEF`` s without a medium or close shot. A generated picture ends a
+  run and gives relief. Footage without a size breaks a run and gives none;
+  these rules never make a plan fail.
 
 ``repair`` replaces chosen slices of a finished plan (the ones a crop read
 found text in) one by one, at the same place and length, with fresh footage
@@ -133,6 +141,19 @@ FAR_REPEAT = 150.0
 # A shot back sooner than REVISIT_GAP still keeps this far from where the film left it: never an A/B/A split
 # (``continuity.SPLIT_GAP`` and a margin).
 SPLIT_WINDOW = 36.0
+# Shot sizes (#1254), tagged per source stretch (``set_shot_sizes``): aerial wide, aerial over water only, wide on the
+# ground (interiors, caverns, archive), medium, close-up or detail.
+SIZES = ("aerial", "aerial_water", "ground_wide", "medium", "close")
+AERIAL = frozenset(("aerial", "aerial_water"))
+# A picture the eye can hold on to over a list of numbers (a generated picture counts too).
+RELIEF = frozenset(("medium", "close"))
+# The most aerial shots in a row, and the longest a run of them may last (feedback on films 01–06: runs of 23–29).
+MAX_AERIAL_RUN = 3
+AERIAL_SECONDS = 12.0
+# The most water-only aerials in a row.
+MAX_WATER_RUN = 2
+# The longest a spec sentence goes without a medium or close shot or a generated picture.
+SPEC_RELIEF = 6.0
 
 
 @dataclass(frozen=True)
@@ -164,6 +185,8 @@ class Source:
     faces: tuple[tuple[float, float], ...] = ()
     # Stretches no slice shows (ADR-0076, ``ingest``): a flash, a fade or dip, a transition, a stepped time-lapse.
     banned: tuple[tuple[float, float], ...] = ()
+    # (start, end, size) of the stretches tagged with a shot size (#1254, ``SIZES``), in time order.
+    sizes: tuple[tuple[float, float, str], ...] = ()
 
     @cached_property
     def _line_starts(self) -> tuple[list[float], float]:
@@ -213,6 +236,17 @@ class Source:
 
     def shows_banned(self, start: float, end: float) -> bool:
         return any(start < b - EPSILON and end > a + EPSILON for a, b in self.banned)
+
+    def size(self, start: float, end: float) -> str:
+        """The shot size tagged over most of [start, end] ("" when no size covers half of it)."""
+        if end <= start:
+            return ""
+        cover: dict[str, float] = {}
+        for a, b, size in self.sizes:
+            if a < end and b > start:
+                cover[size] = cover.get(size, 0.0) + min(b, end) - max(a, start)
+        best = max(cover.items(), key=lambda item: item[1], default=("", 0.0))
+        return best[0] if best[1] > (end - start) / 2 else ""
 
     def shot(self, t: float) -> int:
         """The index of the camera shot holding ``t`` (0 before the first cut)."""
@@ -269,6 +303,8 @@ class Scene:
     people_ok: bool = False
     # The scene asks for an interview or a portrait: presenter stretches may fill it (ADR-0076).
     heads_ok: bool = False
+    # (start, end) film times of its spec sentences (#1254, ``spec``): medium and close footage first over them.
+    spec: tuple[tuple[float, float], ...] = ()
 
     def subject(self, source_id: str) -> tuple[int, int]:
         for key, kind, similarity in self.subjects:
@@ -403,10 +439,19 @@ class _Flow:
         self.previous_pan = 0.0
         # Film time the run of continuing slices of the previous shot began.
         self.run_start = 0.0
+        # Shot sizes (#1254): the previous slice's size, how many aerial (water-only aerial) shots in a row end there and
+        # when that run began, and when the film last showed relief (a medium or close shot, a generated picture).
+        self.previous_size = ""
+        self.aerials, self.waters, self.aerial_start = 0, 0, 0.0
+        self.relief_end = 0.0
 
-    def break_run(self) -> None:
-        """A generated picture sits between: the next slice continues nothing."""
+    def break_run(self, until: float | None = None) -> None:
+        """A generated picture sits between (until film time ``until``): the next slice continues nothing, and the
+        picture ends any aerial run and gives relief."""
         self.previous, self.previous_shot, self.previous_pan = None, None, 0.0
+        self.previous_size, self.aerials, self.waters = "", 0, 0
+        if until is not None:
+            self.relief_end = max(self.relief_end, until)
 
     def add(self, source: Source, piece: Slice) -> None:
         shots = source.shots(piece.start, piece.end)
@@ -417,8 +462,45 @@ class _Flow:
             self.last[(source.id, shot)] = piece.at + piece.duration
         if not continues:
             self.run_start = piece.at
+        size = source.size(piece.start, piece.end)
+        self.aerials, self.waters, self.aerial_start = self.runs(size, continues, piece.at)
+        if size in RELIEF:
+            self.relief_end = piece.at + piece.duration
+        self.previous_size = size
         self.previous, self.previous_shot = piece, (source.id, shots[-1])
         self.previous_pan = source.pan(piece.start, piece.end)
+
+    def runs(self, size: str, continues: bool, at: float) -> tuple[int, int, float]:
+        """(aerial shots in a row, water-only aerials in a row, when the aerial run began) once a slice of ``size``
+        starting at ``at`` is shown; a slice continuing the shot just shown adds no shot."""
+        if size not in AERIAL:
+            return 0, 0, at
+        added = 0 if continues else 1
+        aerials = self.aerials + added if self.previous_size in AERIAL else 1
+        start = self.aerial_start if self.previous_size in AERIAL else at
+        if size == "aerial_water":
+            waters = self.waters + added if self.previous_size == "aerial_water" else 1
+        else:
+            waters = 0
+        return aerials, waters, start
+
+    def variety(self, size: str, continues: bool, at: float, length: float, spec: Sequence[tuple[float, float]]) -> int:
+        """How many shot-size rules (#1254) a slice of ``size`` at ``at`` would break: an aerial run past
+        ``MAX_AERIAL_RUN`` shots or ``AERIAL_SECONDS``, a water run past ``MAX_WATER_RUN``, a spec sentence left more
+        than ``SPEC_RELIEF`` s without relief."""
+        broken = 0
+        aerials, waters, start = self.runs(size, continues, at)
+        if size in AERIAL and (aerials > MAX_AERIAL_RUN or at + length - start > AERIAL_SECONDS + 1e-9):
+            broken += 1
+        if waters > MAX_WATER_RUN:
+            broken += 1
+        if size not in RELIEF:
+            for low, high in spec:
+                bare = min(at + length, high) - max(self.relief_end, low)
+                if low < at + length and high > at and bare > SPEC_RELIEF + 1e-9:
+                    broken += 1
+                    break
+        return broken
 
     def same_shot(self, source_id: str, shots: tuple[int, ...]) -> bool:
         return self.previous_shot is not None and self.previous_shot == (source_id, shots[0])
@@ -589,7 +671,7 @@ def _kept_refs(scene: Scene) -> tuple[Scene, list[str]]:
         return scene, []
     kept = tuple(ref for ref in scene.refs if ref.source_id not in dropped)
     return Scene(scene.scene_id, scene.start, scene.end, kept, scene.max_slice, scene.terms, scene.hold, scene.inserts,
-                 scene.subjects, scene.people_ok, scene.heads_ok), dropped
+                 scene.subjects, scene.people_ok, scene.heads_ok, scene.spec), dropped
 
 
 def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene, list[Slice], list[str]]]:
@@ -610,7 +692,7 @@ def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene
             if insert is not None:
                 piece = Slice(insert.source_id, 0.0, round(seg_end - seg_start, 3), round(seg_start, 3), 0, kind=insert.kind, ref=insert.ref)
                 slices.append(piece)
-                flow.break_run()
+                flow.break_run(seg_end)
                 continue
             at, remaining = seg_start, seg_end - seg_start
             while remaining > EPSILON:
@@ -748,7 +830,7 @@ def repair(scenes: Sequence[Scene], sources: Iterable[Source], placed: Sequence[
         # A slice of a source outside the pool (a non-commercial one, ADR-0076) is replaced like any other.
         known = piece.source_id in every
         if piece.kind != FOOTAGE:
-            flow.break_run()
+            flow.break_run(piece.at + piece.duration)
             continue
         scene = by_scene.get(scene_id)
         if (scene_id, index) not in wanted or scene is None:
@@ -886,6 +968,10 @@ def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, ta
             rescue = not hard and not flow.check(source_id, shots, start, end, at, revisit_ok=True, strict=False,
                                                  repeat=used.shown(source_id, start, end) > EPSILON)[0]
             same = previous is not None and previous.source_id == source_id
+            # Shot sizes (#1254): a slice that would stretch an aerial or water run or leave a spec sentence bare ranks
+            # after the footage of its rank that does not.
+            variety = flow.variety(source.size(start, end), flow._continues(source_id, shots, start), at, end - start,
+                                   scene.spec)
             # Uncited footage is uncited wherever it comes from: between the rest of a cited
             # source and another source, what the scene is about decides, then the A/B interleaving (#450).
             rank = REUSED if rules.reuse else min(tier, SAME_SOURCES)
@@ -907,7 +993,7 @@ def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, ta
             backwards = int(same and start < previous.start)
             # Repeated footage: what was shown the fewest times first, so a repeat never lands on one stretch again and again.
             again = round(used.times(source_id, start, end) * 4) if rules.reuse else 0
-            key = (int(kind == OFF), int(banned), int(person), int(rescue), int(revisit), int(source.heavy), held, rank,
+            key = (int(kind == OFF), int(banned), int(person), int(rescue), int(revisit), int(source.heavy), held, variety, rank,
                    again, int(soft), int(source.portrait), -relevance, int(same), opposite, backwards, fit, order, near,
                    source_id, start)
             if best is None or key < best[0]:

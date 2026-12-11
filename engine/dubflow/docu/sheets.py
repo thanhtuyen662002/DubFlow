@@ -72,8 +72,8 @@ def _ass(captions: Sequence[tuple[int, int, str]], width: int, height: int) -> s
 
 
 def build(ffmpeg: Path, video: Path, items: Sequence[Item], folder: Path, stem: str, *, cols: int = COLS,
-          rows: int = ROWS) -> list[str]:
-    """Sheets ``<stem>_01.jpg``… of ``items`` in ``folder``; returns their paths."""
+          rows: int = ROWS, tile: tuple[int, int] = (TILE_W, TILE_H)) -> list[str]:
+    """Sheets ``<stem>_01.jpg``… of ``items`` in ``folder``, each frame ``tile`` (width, height); returns their paths."""
     import numpy as np
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -84,18 +84,19 @@ def build(ffmpeg: Path, video: Path, items: Sequence[Item], folder: Path, stem: 
     for number, first in enumerate(range(0, len(items), per), 1):
         group = list(items[first:first + per])
         lines = (len(group) + cols - 1) // cols
-        width, height = cols * TILE_W, lines * (TILE_H + CAPTION)
+        tile_w, tile_h = tile
+        width, height = cols * tile_w, lines * (tile_h + CAPTION)
         page = np.full((height, width, 3), 255, np.uint8)
         captions = []
         for i, item in enumerate(group):
-            tile = grab(ffmpeg, video, item.time)
+            frame = grab(ffmpeg, video, item.time, tile_w, tile_h)
             if item.window:
-                draw_box(tile, item.window, (250, 210, 0), 3)
+                draw_box(frame, item.window, (250, 210, 0), 3)
             for box in item.boxes:
-                draw_box(tile, box)
-            x, y = (i % cols) * TILE_W, (i // cols) * (TILE_H + CAPTION)
-            page[y:y + TILE_H, x:x + TILE_W] = tile
-            captions.append((x + 6, y + TILE_H + 4, item.caption))
+                draw_box(frame, box)
+            x, y = (i % cols) * tile_w, (i // cols) * (tile_h + CAPTION)
+            page[y:y + tile_h, x:x + tile_w] = frame
+            captions.append((x + 6, y + tile_h + 4, item.caption))
         ass = folder / f"{stem}_{number:02d}.ass"
         ass.write_text(_ass(captions, width, height), encoding="utf-8")
         out = folder / f"{stem}_{number:02d}.jpg"

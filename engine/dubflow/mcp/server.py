@@ -122,6 +122,8 @@ _MOTION = {"type": ["object", "null"], "additionalProperties": False,
                "length": {"type": "number", "minimum": 0.1, "maximum": 60,
                           "description": "Seconds the move takes, then it holds (e.g. 0.8 for a focus zoom); default to the slice's end"}}}
 _CUT_SOURCE = {"type": "string", "description": "src_01… (inspect_timeline_state lists the sources and their durations)"}
+# Shot sizes a source stretch is tagged with (#1254, ``matcher.SIZES``).
+SHOT_SIZES = ("aerial", "aerial_water", "ground_wide", "medium", "close")
 def _option(name: str) -> dict[str, Any]:
     about = {key: value for key, value in planopts.ABOUT[name].items() if key != "about"}
     kind = about.pop("type")
@@ -352,6 +354,25 @@ TOOLS = [
            "people": {"type": "array", "maxItems": 200, "items": {"type": "array", "items": {"type": "number", "minimum": 0},
                                                                   "minItems": 2, "maxItems": 2}},
            "clear": {"type": "boolean"}}, ["project", "source_id"]),
+    _tool("set_shot_sizes", "Tag stretches of a video source with a shot size, for the next plan_visuals and check_film: "
+          "aerial (aerial wide), aerial_water (aerial over water only), ground_wide (wide on the ground: interiors, "
+          "caverns, archive), medium, close (close-up or detail). sizes are [{start, end, size}] in source seconds; a "
+          "later tag replaces what it covers of an older one, size null untags, clear forgets the source's tags first. "
+          "The plan then keeps aerial runs to 3 shots and 12 s, water-only aerial runs to 2, and puts a medium or close "
+          "shot (or a graphic) at least every 6 s over sentences with 2 or more numbers; untagged footage has no size. "
+          "Read the shots with get_source_sheet.",
+          {"project": _PROJECT, "source_id": _CUT_SOURCE,
+           "sizes": {"type": "array", "maxItems": 2000, "items": {
+               "type": "object", "properties": {"start": {"type": "number", "minimum": 0}, "end": {"type": "number", "minimum": 0},
+                                                "size": {"type": ["string", "null"], "enum": [*SHOT_SIZES, None]}},
+               "required": ["start", "end", "size"], "additionalProperties": False}},
+           "clear": {"type": "boolean"}}, ["project", "source_id"]),
+    _tool("get_source_sheet", "A contact sheet (JPEG) of one page of a video source's shots, 20 per page: each shot's "
+          "middle frame captioned with its number, its source start-end seconds and the size tagged over it (? when "
+          "none), plus the same as text. Needs the source's shots (scan_sources or plan_visuals). Use it to tag sizes "
+          "with set_shot_sizes.",
+          {"project": _PROJECT, "source_id": _CUT_SOURCE, "page": {"type": "integer", "minimum": 1}},
+          ["project", "source_id"], read_only=True),
     _tool("list_projects", "List DubFlow documentary projects, newest first, with what each has (script, narration, plan, rough cut).",
           {"root": {"type": "string", "description": "A 'DubFlow Output' folder to search (absolute path); its projects "
                             "can then be used in this session. Default: the DubFlow Output in the active profile's "
@@ -1087,6 +1108,12 @@ class Server:
         if name == "set_source_subject":
             return _text(visual.set_subject(run, args.get("source_id"), args.get("names"), args.get("people"),
                                             clear=bool(args.get("clear"))))
+        if name == "set_shot_sizes":
+            return _text(visual.set_shot_sizes(run, args.get("source_id"), args.get("sizes"), clear=bool(args.get("clear"))))
+        if name == "get_source_sheet":
+            info, data = mcp_tools.source_sheet(run, self.install, args.get("source_id"), args.get("page"))
+            return [{"type": "text", "text": json.dumps(info, ensure_ascii=False)},
+                    {"type": "image", "data": mcp_tools.png_base64(data), "mimeType": "image/jpeg"}]
         if name == "apply_smart_label_overlay":
             return _text(mcp_tools.apply_label(run, args.get("scene_id"), args.get("text_en"), args.get("pos_x"), args.get("pos_y"),
                                                args.get("width"), args.get("clip_index")))

@@ -154,3 +154,27 @@ matcher (with the face scan) from the same script, timeline and scans. No narrat
   and downloads the 232 KB face model once.
 - The render's own blocking (7:28) is found, not fixed. Its cause is the software `h264_mf` fallback writing H.264
   Constrained Baseline at 8 Mb/s; the encoder fix is a separate change (#1075, merged in #1076).
+
+## Amendment (#1254): shot sizes and spec sentences
+
+Measured on the six published Concrete Atlas films (epic #1253):
+- aerials fill 60–78% of the picture in four films, with runs of up to 29 shots;
+- sentences with two or more numbers are mostly covered by aerials (84% in film 06).
+
+The engine has no picture classifier, so sizes are tagged, not guessed:
+- `set_shot_sizes` tags source stretches as `aerial`, `aerial_water`, `ground_wide`, `medium` or `close`. Tags are kept in `.dubflow-work/shot_sizes.json`. A later tag paints over an earlier one; `null` untags.
+- `get_source_sheet` shows a source's shots 20 to a page, captioned with shot number, times and size, so an agent or a person can tag them.
+
+In the matcher (`matcher.Source.sizes`, `Scene.spec`, `_Flow.variety`), these slices rank after other footage of the same rank. The rule sits after `held` and before `rank`, so a cited aerial gives way to fresh medium or close footage:
+- a slice that would make an aerial run longer than `MAX_AERIAL_RUN` (3 shots) or `AERIAL_SECONDS` (12 s);
+- a slice that would make a water-only run longer than `MAX_WATER_RUN` (2);
+- a slice that would leave a spec sentence (`spec`, two or more numbers, years not counted) more than `SPEC_RELIEF` (6 s) without a medium or close shot.
+
+How sizes affect runs and relief:
+- A generated picture ends a run and gives relief.
+- Untagged footage breaks a run and gives no relief.
+
+These rules never fail a plan. The plan records:
+- each footage slice's `size`;
+- the tags in `sources[].sizes`;
+- a `variety` summary: tagged, aerial and water share, longest aerial run, spec sentences.
