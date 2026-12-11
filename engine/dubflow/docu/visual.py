@@ -18,6 +18,7 @@ from . import (archives, clean, continuity, faces, infographic, ingest, keywords
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
+from .spec import spans as spec_spans
 
 OCR_PROFILE = "models/manifests/production-ocr-det-v1.json"
 TIMELINE = "master_audio_timeline.json"
@@ -35,6 +36,10 @@ FACE_SCAN = "face_scan.json"
 Framer = Callable[[Path, float, Path, Callable[[], bool]], dict[str, Any]]
 FRAME_SCAN = ingest.FRAME_SCAN
 SUBJECTS = "subjects.json"
+# Shot sizes tagged by hand or by an agent (#1254, ``set_shot_sizes``).
+SHOT_SIZES = "shot_sizes.json"
+# The most tagged stretches kept per source.
+MAX_SIZED = 2000
 
 
 def _sha256(path: Path) -> str:
@@ -463,6 +468,126 @@ def set_subject(run_dir: Path, source_id: Any, names: Any = None, people: Any = 
     return {"source_id": source_id, "subject": entry, "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng"}
 
 
+def load_shot_sizes(run_dir: Path) -> dict[str, list[list[Any]]]:
+    """The shot sizes tagged per source (``set_shot_sizes``): {source: [[start, end, size], ...]} in time order."""
+    try:
+        value = json.loads((work_dir(run_dir) / SHOT_SIZES).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    found = value.get("sources") if isinstance(value, dict) else None
+    result: dict[str, list[list[Any]]] = {}
+    for key, items in (found.items() if isinstance(found, dict) else ()):
+        kept = [[float(item[0]), float(item[1]), item[2]] for item in items if isinstance(item, list) and len(item) == 3
+                and all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in item[:2]) and item[0] < item[1]
+                and item[2] in matcher.SIZES] if isinstance(items, list) else []
+        if kept:
+            result[key] = sorted(kept)
+    return result
+
+
+def _painted(spans: list[list[Any]], start: float, end: float, size: str | None) -> list[list[Any]]:
+    """``spans`` with [start, end] set to ``size`` (None: untagged), the parts of older spans outside it kept."""
+    kept = []
+    for a, b, old in spans:
+        if b <= start or a >= end:
+            kept.append([a, b, old])
+            continue
+        if a < start:
+            kept.append([a, start, old])
+        if b > end:
+            kept.append([end, b, old])
+    if size is not None:
+        kept.append([start, end, size])
+    # Touching stretches of one size are one stretch.
+    merged: list[list[Any]] = []
+    for a, b, value in sorted(kept):
+        if merged and merged[-1][2] == value and abs(merged[-1][1] - a) < 1e-6:
+            merged[-1][1] = b
+        else:
+            merged.append([a, b, value])
+    return merged
+
+
+def set_shot_sizes(run_dir: Path, source_id: Any, sizes: Any = None, *, clear: bool = False) -> dict[str, Any]:
+    """Tag stretches of a source with a shot size (#1254): ``sizes`` [{start, end, size}] in source seconds, ``size``
+    one of ``matcher.SIZES`` or null to untag. A later tag replaces what it covers of an older one; ``clear`` forgets
+    the source's tags first. Used by the next plan (the matcher's aerial, water and relief rules) and by check_film."""
+    spec = load_spec(spec_path(run_dir))
+    if source_id not in {source.id for source in spec.sources}:
+        raise DocuError(f"Không có nguồn {source_id} trong dự án")
+    if sizes is not None and (not isinstance(sizes, list) or len(sizes) > MAX_SIZED):
+        raise DocuError(f"sizes phải là danh sách tối đa {MAX_SIZED} đoạn {{start, end, size}}")
+    saved = load_shot_sizes(run_dir)
+    spans = [] if clear else [list(item) for item in saved.get(source_id, [])]
+    for item in sizes or []:
+        if not isinstance(item, dict):
+            raise DocuError("Mỗi đoạn sizes là {start, end, size}")
+        start, end, size = item.get("start"), item.get("end"), item.get("size")
+        if (not all(isinstance(t, (int, float)) and not isinstance(t, bool) for t in (start, end)) or not 0 <= start < end):
+            raise DocuError("Mỗi đoạn sizes cần start < end, tính bằng giây của nguồn")
+        if size is not None and size not in matcher.SIZES:
+            raise DocuError(f"size phải là một trong {', '.join(matcher.SIZES)} (hoặc null để bỏ gắn)")
+        spans = _painted(spans, round(float(start), 3), round(float(end), 3), size)
+    if len(spans) > MAX_SIZED:
+        raise DocuError(f"Tối đa {MAX_SIZED} đoạn mỗi nguồn; gộp các đoạn liền nhau cùng cỡ cảnh")
+    if spans:
+        saved[source_id] = spans
+    else:
+        saved.pop(source_id, None)
+    write_json(work_dir(run_dir) / SHOT_SIZES, {"schema_version": 1, "sources": saved})
+    seconds = {size: round(sum(b - a for a, b, value in spans if value == size), 1) for size in matcher.SIZES}
+    return {"source_id": source_id, "sizes": spans, "seconds": {key: value for key, value in seconds.items() if value},
+            "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng"}
+
+
+def with_sizes(run_dir: Path, sources: list[matcher.Source]) -> list[matcher.Source]:
+    """``sources`` with the shot sizes tagged for them (#1254)."""
+    tagged = load_shot_sizes(run_dir)
+    return [replace(source, sizes=tuple((float(a), float(b), str(size)) for a, b, size in tagged[source.id]))
+            if source.id in tagged else source for source in sources]
+
+
+# A shot sheet page (``get_source_sheet``): this many shots, each shown by its middle frame.
+SHEET_COLS, SHEET_ROWS = 5, 4
+SHEET_TILE = (384, 216)
+
+
+def shot_sheet(run_dir: Path, source_id: Any, page: Any = 1) -> dict[str, Any]:
+    """Page ``page`` of a source's shots for tagging their sizes (#1254): each shot's number, its source times, the
+    time of its middle frame and the size tagged over most of it."""
+    spec = load_spec(spec_path(run_dir))
+    source = next((item for item in spec.sources if item.id == source_id), None)
+    if source is None:
+        raise DocuError(f"Không có nguồn {source_id} trong dự án")
+    if source.kind in ("still", "screen"):
+        raise DocuError(f"{source_id} là ảnh tĩnh hoặc video quay màn hình: không có cảnh để gắn cỡ")
+    shots_path = context_path(run_dir, source_id).with_name("shots.json")
+    try:
+        saved = json.loads(shots_path.read_text(encoding="utf-8"))
+        duration = float(saved["duration"]) if isinstance(saved, dict) and "duration" in saved else None
+    except (OSError, ValueError, TypeError):
+        saved, duration = None, None
+    if saved is None:
+        raise DocuError(f"Chưa tách cảnh {source_id}: gọi scan_sources hoặc plan_visuals trước")
+    if duration is None:
+        try:
+            duration = float(load_contexts(run_dir, spec)[source_id]["duration"])
+        except (DocuError, KeyError, TypeError, ValueError) as error:
+            raise DocuError(f"Không đọc được thời lượng của {source_id}") from error
+    cuts = sorted(cut for cut in _source_cuts(run_dir, source_id) if 0.0 < cut < duration)
+    bounds = [0.0, *cuts, duration]
+    sized = matcher.Source(source_id, duration, tuple(cuts), sizes=tuple((a, b, size) for a, b, size in
+                                                                         load_shot_sizes(run_dir).get(source_id, [])))
+    every = [{"shot": index, "start": round(a, 3), "end": round(b, 3), "frame": round((a + b) / 2, 3),
+              "size": sized.size(a, b) or None} for index, (a, b) in enumerate(zip(bounds, bounds[1:])) if b - a > 0.05]
+    per = SHEET_COLS * SHEET_ROWS
+    pages = max(1, -(-len(every) // per))
+    if not isinstance(page, int) or isinstance(page, bool) or not 1 <= page <= pages:
+        raise DocuError(f"page phải từ 1 đến {pages}")
+    return {"source_id": source_id, "video": str(source.video), "page": page, "pages": pages, "shots": len(every),
+            "items": every[(page - 1) * per:page * per]}
+
+
 def subjects_of(run_dir: Path, spec: Spec, script: dict[str, Any]) -> subject.Subjects:
     """What each source shows for every scene, from the script, the source titles and the hand marks."""
     hand = {key: item["names"] for key, item in load_subjects(run_dir).items() if isinstance(item.get("names"), list)}
@@ -773,13 +898,15 @@ def _clean_framing(found: list[list[float]], size: list[int] | None) -> dict[str
 def _entry(source: matcher.Source, framing: dict[str, Any], kind: str, still: tuple[int, int] | None,
            looked: dict[str, Any] | None, found: dict[str, Any] | None = None) -> dict[str, Any]:
     """One item of the plan's ``sources``: what the render, the editor and every tool look a source up in. ``found``:
-    what its ingest scan found (ADR-0076; ``banned`` spans with their kind, ``marks``, ``faces``, ``nc``)."""
+    what its ingest scan found (ADR-0076; ``banned`` spans with their kind, ``marks``, ``faces``, ``nc``). ``sizes``:
+    its tagged shot sizes (#1254)."""
     return {"id": source.id, "duration": source.duration, "shots": len(source.cuts) + 1, "framing": framing,
             "heavy_watermark": source.heavy, "usable": source.usable,
             **({"kind": kind} if kind != "video" else {}),
             **({"still": {"size": list(still)}} if still is not None else {}),
             **({"look": looked} if looked is not None else {}),
             **({"people": [list(span) for span in source.people]} if source.people else {}),
+            **({"sizes": [list(span) for span in source.sizes]} if source.sizes else {}),
             **({"ingest": found} if found else {})}
 
 
@@ -1225,7 +1352,8 @@ def load_pacing(run_dir: Path) -> dict[str, Any]:
 
 
 def _scenes(script: dict[str, Any], timeline: dict[str, Any], paces: dict[str, float] | None = None,
-            subjects: subject.Subjects | None = None, source_ids: tuple[str, ...] = ()) -> list[matcher.Scene]:
+            subjects: subject.Subjects | None = None, source_ids: tuple[str, ...] = (), language: str = "en"
+            ) -> list[matcher.Scene]:
     by_id = {scene["scene_id"]: scene for chapter in script["chapters"] for scene in chapter["scenes"]}
     paces = paces or {}
     result = []
@@ -1245,11 +1373,43 @@ def _scenes(script: dict[str, Any], timeline: dict[str, Any], paces: dict[str, f
             heads_ok = subjects.heads.get(scene_id, False)
         result.append(matcher.Scene(timed["scene_id"], float(timed["start"]), float(timed["slot_end"]), cited, pace, terms,
                                     _hold(timeline["scenes"], index), subjects=classes, people_ok=people_ok,
-                                    heads_ok=heads_ok))
+                                    heads_ok=heads_ok, spec=spec_spans(timed.get("sentences"), language)))
     if result:
         # The film starts with the first picture, not with the first word.
         result[0] = replace(result[0], start=0.0)
     return result
+
+
+def variety(plan: dict[str, Any], sources: dict[str, matcher.Source], spec: list[tuple[float, float]]) -> dict[str, Any]:
+    """Each footage slice's tagged shot size (``size``) and the film's picture variety (#1254): how much of the
+    picture is tagged, aerial and water-only aerial, the longest aerial run, and the spec sentences."""
+    total = tagged = aerial = water = 0.0
+    run_seconds = run_shots = longest_seconds = longest_shots = 0.0
+    pieces = sorted((piece for scene in plan["scenes"] for piece in scene["slices"]), key=lambda piece: piece["at"])
+    previous: dict[str, Any] | None = None
+    for piece in pieces:
+        length = float(piece["duration"])
+        total += length
+        source = sources.get(piece["source_id"]) if not piece.get("kind") else None
+        size = source.size(piece["start"], piece["end"]) if source is not None else ""
+        if size:
+            piece["size"] = size
+            tagged += length
+        if size in matcher.AERIAL:
+            aerial += length
+            water += length if size == "aerial_water" else 0.0
+            continued = (previous is not None and previous["source_id"] == piece["source_id"]
+                         and abs(float(previous["end"]) - float(piece["start"])) <= matcher.JOIN)
+            run_seconds += length
+            run_shots += 0 if continued and run_shots else 1
+            longest_seconds, longest_shots = max(longest_seconds, run_seconds), max(longest_shots, run_shots)
+        else:
+            run_seconds = run_shots = 0.0
+        previous = piece
+    share = (lambda part: round(part / total, 3) if total else 0.0)
+    return {"tagged_share": share(tagged), "aerial_share": share(aerial), "water_share": share(water),
+            "longest_aerial_run": {"seconds": round(longest_seconds, 1), "shots": int(longest_shots)},
+            "spec_sentences": len(spec)}
 
 
 def _hold(timed: list[dict[str, Any]], index: int) -> str:
@@ -1410,7 +1570,8 @@ def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
         raise DocuError("Kế hoạch hình ảnh đã cũ so với kịch bản: gọi plan_visuals trước")
     kinds = {source.id: source.kind for source in spec.sources}
     subjects = subjects_of(run_dir, spec, script)
-    scenes = _scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects, tuple(source.id for source in sources))
+    scenes = _scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects, tuple(source.id for source in sources),
+                     spec.language)
     placed: list[tuple[str, int, matcher.Slice]] = []
     by_key: dict[tuple[str, int], dict[str, Any]] = {}
     for scene in plan.get("scenes", []):
@@ -1602,6 +1763,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                                           source_lines(contexts[source.id]), marks["heavy_watermark"], marks["usable"],
                                           soft=soft, motion=motion, people=people, faces=seen,
                                           banned=tuple(ingest.union(banned))))
+        sources = with_sizes(run_dir, sources)
         if any(item.get("failed") for item in people_found.values()):
             warnings.append(FACES_FAILED.format(sources=", ".join(sorted(key for key, item in people_found.items()
                                                                           if item.get("failed")))))
@@ -1630,8 +1792,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         status.write(done=done, message="Đang ghép lát cắt cho từng cảnh…")
         subjects = subjects_of(run_dir, spec, script)
         scenes, graphics = add_graphics(_scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects,
-                                                tuple(source.id for source in sources)), script, timeline, place,
-                                      language=spec.language, options=options)
+                                                tuple(source.id for source in sources), spec.language), script, timeline,
+                                        place, language=spec.language, options=options)
         routes = [item for item in graphics.values() if item.get("kind") == "route" and item.get("look") != "chart"]
         if routes:
             # The route maps' tiles too, so the render works offline (ADR-0070).
@@ -1657,7 +1819,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                       "one_shot_per_slice": True, "one_use_per_shot": True, "revisit_gap": matcher.REVISIT_GAP,
                       "hold_max": matcher.HOLD_MAX, "max_showings": matcher.MAX_SHOWINGS,
                       "far_repeat": matcher.FAR_REPEAT, "split_window": matcher.SPLIT_WINDOW,
-                      "face_shown": ingest.FACE_SHOWN},
+                      "face_shown": ingest.FACE_SHOWN, "max_aerial_run": matcher.MAX_AERIAL_RUN,
+                      "aerial_seconds": matcher.AERIAL_SECONDS, "max_water_run": matcher.MAX_WATER_RUN,
+                      "spec_relief": matcher.SPEC_RELIEF},
             "sources": [_entry(source, framings[source.id], kinds[source.id], stills_of.get(source.id), looks.get(source.id),
                                ingested.get(source.id))
                         for source in sources],
@@ -1691,6 +1855,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         plan["warnings"] += apply_overrides(run_dir, plan)
         plan["warnings"] += apply_motions(run_dir, plan)
         still_motions(run_dir, plan, stills_of)
+        # After the hand edits: the sizes of the slices the film will show.
+        plan["variety"] = variety(plan, {source.id: source for source in sources},
+                                  [span for scene in scenes for span in scene.spec])
         plan["flow"] = continuity.analyse(plan, {source.id: source.cuts for source in sources})["summary"]
         if planopts.changed(options):
             # The options this plan was made with (#1202): a project without any gets the same plan as before.

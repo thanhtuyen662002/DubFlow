@@ -20,7 +20,7 @@ import stat
 import subprocess
 from typing import Any, Callable
 
-from . import archives, capcut_draft, clean, matcher, planopts, risks, roughcut, visual
+from . import archives, capcut_draft, clean, matcher, planopts, risks, roughcut, sheets, visual
 from . import script as docu_script
 from .project import DocuError, load_spec, script_path, spec_path, work_dir, write_json
 from .script import CHAPTERS
@@ -790,6 +790,25 @@ def frame(run: Path, install: Install, seconds: float, source_id: str | None) ->
     if result.returncode or not result.stdout.startswith(b"\x89PNG"):
         raise DocuError("Không lấy được khung hình ở thời điểm đó")
     return result.stdout
+
+
+def source_sheet(run: Path, install: Install, source_id: Any, page: Any = 1) -> tuple[dict[str, Any], bytes]:
+    """A contact sheet of one page of a source's shots (#1254): each shot's middle frame captioned with its number,
+    source times and tagged size, to tag sizes from (``set_shot_sizes``); (what is on it, the JPEG)."""
+    info = visual.shot_sheet(run, source_id, 1 if page is None else page)
+    folder = work_dir(run) / "sheets" / "shots"
+    stem = f"{source_id}_p{info['page']:03d}"
+    items = [sheets.Item(item["frame"], f"#{item['shot']} {item['start']:.1f}–{item['end']:.1f}s "
+                                        f"{item['size'] or '?'}") for item in info["items"]]
+    made = sheets.build(install.ffmpeg, Path(info.pop("video")), items, folder, stem, cols=visual.SHEET_COLS,
+                        rows=visual.SHEET_ROWS, tile=visual.SHEET_TILE)
+    if not made:
+        raise DocuError("Không tạo được bảng cảnh của nguồn này")
+    data = Path(made[0]).read_bytes()
+    for path in made:
+        Path(path).unlink(missing_ok=True)
+    info["sizes"] = list(matcher.SIZES)
+    return info, data
 
 
 def png_base64(data: bytes) -> str:
