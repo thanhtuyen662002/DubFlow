@@ -343,8 +343,10 @@ TOOLS = [
     _tool("set_scene_graphic", "Change or remove (graphic null) one scene's on_screen_graphic: METRIC_CALLOUT, LOWER_THIRD, "
           "LABEL, CHART, ROUTE or STEP, in get_script_brief's format (#1202). Checked like save_script: figures the sources do "
           "not support flag the scene for review, chart or route data that cannot be drawn becomes a number card. The narration "
-          "stays valid (a graphic is not spoken). Number cards, lower-thirds and STEP banners change at the next render; the "
-          "plan is marked for plan_visuals (replan_needed) so maps, routes and data slides follow (replan true: at once).",
+          "stays valid (a graphic is not spoken). Number cards, lower-thirds and STEP banners change at the next render. When "
+          "the edit cannot move anything the plan places (a data slide keeps its kind, a route stays drawable or not), the "
+          "scene's planned slide or route takes the new words at once and every hand cut stays (replan_needed false); else "
+          "the plan is marked for plan_visuals (replan_needed true) so maps, routes and data slides follow (replan true: at once).",
           {"project": _PROJECT, "scene_id": {"type": "string"}, "graphic": _GRAPHIC,
            "replan": {"type": "boolean", "description": "Re-plan now (default false)"}}, ["project", "scene_id", "graphic"]),
     _tool("set_source_subject", "Say by hand what a source shows, for the next plan_visuals: names (e.g. [\"Beipanjiang\"] for "
