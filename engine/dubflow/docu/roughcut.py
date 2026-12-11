@@ -1052,7 +1052,7 @@ def _insert_parts(run_dir: Path, work: Path, plan: dict[str, Any], timeline: dic
         else:
             framing = cover_framing(framings.get(source_id, {}), None, preset)
             graph = video_filter(width, height, framing, frames=count, ken_burns=True, zoom_push=cta.PUSH, labels=ass, matrix=matrix,
-                                 reused=1 if picture.get("tier") == "repeat" else 0)
+                                 reused=1 if picture.get("tier") in ("repeat", "rescue") else 0)
         seek = _insert_seek(picture, slices, frames, index, count)
         stat = video.stat()
         key = {"recipe": RECIPE, "cta": cta.PICTURE_RECIPE, "video": [str(video), stat.st_size, stat.st_mtime_ns],

@@ -16,7 +16,9 @@ chapters, the edit draft, check_film) is shifted here with ``shift`` / ``film_ti
   which holds the keys (``python -m engine.dubflow.docu cta-voice``); its loudness is brought to the narration's.
 * Picture: never a freeze or black. In order: the previous slice's shot continued past its end (same crop, the push
   going on from where it was), the next scene's first shot started earlier (held still into it), a clean window of a
-  source of that chapter, of the film; never footage another slice shows (``REUSE_MARGIN`` s either side).
+  source of that chapter, of the film; never footage another slice shows (``REUSE_MARGIN`` s either side). Every tier
+  keeps the clean film's rules like any slice (#1243, ``picture_rules``): never a face, a presenter or an interview,
+  a banned stretch, a mark or text read there; ``check_film`` judges the placed pictures the same way.
 * Graphic (ASS, like the HUD), minimal and on screen only while the line plays (#1227): a small pill button in the lower
   left that a cursor presses, SUBSCRIBE turning to a grey SUBSCRIBED; at the end a small comment chip ("Tell us in the
   comments") over it. Drawn only when the render's graphics are on; a clean render keeps the insert, its picture and
@@ -819,9 +821,32 @@ def layout(run_dir: Path, plan: dict[str, Any], timeline: dict[str, Any], option
 
 
 # ---------------------------------------------------------------------------------------------------------- picture
+# The insert's picture keeps the clean film's hard rules (ADR-0076) like any slice, as a scene that asks for neither
+# people nor an interview (#1243): no face filling the picture, no presenter or interviewee, no banned stretch, no mark,
+# no NonCommercial footage, no text a check read there (``blocked``), no shot cut inside. A last-resort ``rescue``
+# picture may break the others, never these.
+RESCUE_NEVER = frozenset({"face", "presenter", "nc"})
+
+
+def _no_faults(_source: str, _start: float, _end: float, _crop: list[float] | None) -> list[str]:
+    return []
+
+
+def _nothing(_source: str, _crop: list[float] | None) -> list[tuple[float, float]]:
+    return []
+
+
+def _known(_source: str) -> bool:
+    return True
+
+
 @dataclass
 class Footage:
-    """What ``pick_picture`` may know of the sources: clean windows, shot cuts and lengths, the ones it may not use."""
+    """What ``pick_picture`` may know of the sources: clean windows, shot cuts and lengths, the ones it may not use, and
+    what the clean film's rules say of a picture (#1243): ``faults(source, start, end, crop)``, the reasons it breaks
+    one (``picture_rules``); ``avoid(source, crop)``, the stretches no picture of that source framed by that crop may
+    show; ``known(source)``, whether its faces were scanned or marked by hand (a source never scanned may show anyone,
+    so it comes last)."""
     windows: Callable[[str], list[list[float]]]
     cuts: Callable[[str], list[float]]
     durations: dict[str, float]
@@ -830,6 +855,9 @@ class Footage:
     push: float = 0.04
     ken_burns_shot: float = 6.0
     ken_burns_slice: float = 4.5
+    faults: Callable[[str, float, float, list[float] | None], list[str]] = _no_faults
+    avoid: Callable[[str, list[float] | None], list[tuple[float, float]]] = _nothing
+    known: Callable[[str], bool] = _known
 
 
 def _used(plan: dict[str, Any]) -> dict[str, list[tuple[float, float]]]:
@@ -844,13 +872,18 @@ def _used(plan: dict[str, Any]) -> dict[str, list[tuple[float, float]]]:
     return used
 
 
-def _plain(piece: dict[str, Any] | None, footage: Footage) -> bool:
-    """A footage slice another shot may continue: no generated picture, still or screen, no repeat, motion or pace."""
+def _continuable(piece: dict[str, Any] | None, footage: Footage) -> bool:
+    """A footage slice the insert may go on from (or lead into): no generated picture, still or screen, no motion or
+    pace of its own. A repeat (``reused``) only when it is drawn through a crop (any slice with one, every slice of the
+    clean framing): it then looks like any slice; the other framings draw it with an alternate crop and a pull-out the
+    insert would jump from (#1243)."""
     if not piece or piece.get("kind") or not piece.get("source_id") or str(piece["source_id"]) in footage.unusable:
         return False
     speed = piece.get("speed")
     paced = isinstance(speed, (int, float)) and not isinstance(speed, bool) and abs(float(speed) - 1.0) > 1e-6
-    return not (piece.get("reused") or isinstance(piece.get("motion"), dict) or paced)
+    if isinstance(piece.get("motion"), dict) or paced:
+        return False
+    return not piece.get("reused") or _crop_ok(piece.get("crop")) is not None or footage.clean
 
 
 def _shot(cuts: Sequence[float], at: float) -> tuple[float, float]:
@@ -860,11 +893,25 @@ def _shot(cuts: Sequence[float], at: float) -> tuple[float, float]:
     return start, later[0] if later else math.inf
 
 
-def _window_of(windows: Sequence[Sequence[float]], a: float, b: float) -> list[float] | None:
+def _inside(inner: Sequence[float], outer: Sequence[float]) -> bool:
+    """Whether crop ``inner`` [x, y, size] lies within crop ``outer`` (both of the source's 16:9 base)."""
+    x, y, size = (float(part) for part in inner)
+    ox, oy, osize = (float(part) for part in outer)
+    return ox - 1e-3 <= x and oy - 1e-3 <= y and x + size <= ox + osize + 1e-3 and y + size <= oy + osize + 1e-3
+
+
+def _framed(windows: Sequence[Sequence[float]], a: float, b: float, crop: list[float] | None, clean: bool) -> bool:
+    """Whether [a, b] of a source may be shown through ``crop``: inside one clean window whose own crop holds it (the
+    text scan cleared that crop there; #1243: any window, not only the one the slice was cut from), and in the clean
+    framing only through a crop. A source without windows only outside the clean framing."""
+    if not windows:
+        return not clean
+    if crop is None and clean:
+        return False
     for window in windows:
-        if window[0] - 0.02 <= a and b <= window[1] + 0.02:
-            return [float(part) for part in window]
-    return None
+        if window[0] - 0.02 <= a and b <= window[1] + 0.02 and (crop is None or len(window) < 6 or _inside(crop, window[3:6])):
+            return True
+    return False
 
 
 def _clear(used: Sequence[tuple[float, float]], a: float, b: float, *, before: bool = True, after: bool = True) -> bool:
@@ -888,7 +935,9 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
                  taken: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
     """The footage under one insert: ``{tier, source_id, start, end, crop, zoom: [from, to], note}``. Never footage
     another slice shows, nor another insert (``taken``: the pictures already chosen); never a freeze or black
-    (``DocuError`` when the film has no footage at all)."""
+    (``DocuError`` when the film has no footage at all). Every tier keeps the clean film's rules (``footage.faults``,
+    #1243): no face, presenter or interview, no banned stretch, mark or text read there. Only when no footage keeps
+    them all does a ``rescue`` repeat break one (``risks``, and a warning on the insert), and never ``RESCUE_NEVER``."""
     seconds = insert.seconds
     pieces = _footage(plan)
     used = _used(plan)
@@ -900,16 +949,14 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
                  if frame < insert.frame and (index + 1 == len(bounds) or bounds[index + 1][0] >= insert.frame)), None)
     nxt = next((piece for frame, piece in bounds if frame == insert.frame), None) if insert.kind != "end" else None
     # 1. The previous slice's shot, on past its end: the same crop, its push going on.
-    if _plain(prev, footage):
+    if _continuable(prev, footage):
         source = str(prev["source_id"])
         a, b = float(prev["end"]), float(prev["end"]) + seconds
         shot_start, shot_end = _shot(footage.cuts(source), float(prev["start"]))
-        windows = footage.windows(source)
         crop = _crop_ok(prev.get("crop"))
         fits = b <= min(shot_end - SHOT_MARGIN, footage.durations.get(source, math.inf) - 0.05)
-        framed = (_window_of(windows, float(prev["start"]), b) is not None and (crop is not None or not footage.clean)) if windows \
-            else not footage.clean
-        if fits and framed and _clear(used.get(source, []), a, b, before=False):
+        if (fits and _framed(footage.windows(source), a, b, crop, footage.clean) and _clear(used.get(source, []), a, b, before=False)
+                and not footage.faults(source, a, b, crop)):
             frames = max(1, round(_length(prev) * FPS))
             moving = shot_end - shot_start >= footage.ken_burns_shot or _length(prev) >= footage.ken_burns_slice
             z0 = 1.0 + footage.push if moving and footage.push > 0 else 1.0
@@ -918,19 +965,26 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
             return {"tier": "continue", "source_id": source, "start": round(a, 3), "end": round(b, 3), "crop": crop,
                     "zoom": [round(z0, 4), round(z1, 4)], "note": f"nối tiếp cú máy của {prev['scene_id']}#{prev['index']}"}
     # 2. The next scene's first shot, started earlier and held still into it.
-    if _plain(nxt, footage):
+    if _continuable(nxt, footage):
         source = str(nxt["source_id"])
         a, b = float(nxt["start"]) - seconds, float(nxt["start"])
         shot_start, _shot_end = _shot(footage.cuts(source), b)
-        windows = footage.windows(source)
         crop = _crop_ok(nxt.get("crop"))
         fits = a >= shot_start + (SHOT_MARGIN if shot_start > 0 else 0.0) and a >= 0
-        framed = (_window_of(windows, a, float(nxt["end"])) is not None and (crop is not None or not footage.clean)) if windows \
-            else not footage.clean
-        if fits and framed and _clear(used.get(source, []), a, b, after=False):
+        if (fits and _framed(footage.windows(source), a, b, crop, footage.clean) and _clear(used.get(source, []), a, b, after=False)
+                and not footage.faults(source, a, b, crop)):
             return {"tier": "lead_in", "source_id": source, "start": round(a, 3), "end": round(b, 3), "crop": crop,
                     "zoom": [1.0, 1.0], "note": f"mở sớm cú máy đầu của {nxt['scene_id']}"}
-    # 3./4. A clean window no slice shows: a source of this chapter first, then any source of the film.
+    # Below, never the shot of the slice either side either: cutting back into it would be a jump cut.
+    beside: dict[str, list[tuple[float, float]]] = {}
+    for piece in (prev, nxt):
+        if piece and not piece.get("kind") and piece.get("source_id"):
+            beside.setdefault(str(piece["source_id"]), []).append(_shot(footage.cuts(str(piece["source_id"])), float(piece["start"])))
+
+    def avoid(source: str, crop: list[float] | None) -> list[tuple[float, float]]:
+        return [*footage.avoid(source, crop), *beside.get(source, [])]
+    # 3./4. A clean window no slice shows: a source of this chapter first, then any source of the film. Within each,
+    # the sources whose faces were scanned come first; a window's stretches that break a rule are skipped.
     near = [piece for piece in pieces if not piece.get("kind") and piece.get("source_id")]
     chapter_sources: list[str] = []
     if timeline is not None and insert.chapter:
@@ -944,46 +998,83 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
         if str(piece["source_id"]) not in all_sources:
             all_sources.append(str(piece["source_id"]))
     for tier, sources in (("chapter", chapter_sources), ("film", [item for item in all_sources if item not in chapter_sources])):
-        best: tuple[float, float, str, list[float]] | None = None
-        for source in sources:
+        best: tuple[float, float, str, list[float] | None] | None = None
+        for source in sorted(sources, key=lambda item: not footage.known(item)):
             if source in footage.unusable:
                 continue
             for window in footage.windows(source):
                 wa, wb = float(window[0]), float(window[1])
-                start = _free_start(used.get(source, []), wa, wb, seconds)
-                if start is None:
+                crop = _crop_ok(window[3:6])
+                start = _free_start(used.get(source, []), wa, wb, seconds, avoid(source, crop))
+                if start is None or footage.faults(source, start, start + seconds, crop):
                     continue
                 zoom = float(window[2]) if len(window) > 2 else 1.0
                 if best is None or zoom < best[0] - 1e-6:
-                    best = (zoom, start, source, [float(part) for part in window[3:6]])
+                    best = (zoom, start, source, crop)
             if best is not None and best[0] <= 1.08 + 1e-6:
                 break
         if best is not None:
             zoom, start, source, crop = best
             return {"tier": tier, "source_id": source, "start": round(start, 3), "end": round(start + seconds, 3), "crop": crop,
                     "zoom": [1.0, 1.0 + PUSH], "note": "cửa sổ sạch chưa dùng của " + ("chương này" if tier == "chapter" else "phim")}
-    # 5. Last resort: the footage shown farthest from here, framed tighter with a slow pull-out (never a freeze).
+    # 5. Last resort: the footage shown farthest from here, framed tighter with a slow pull-out (never a freeze), from
+    # its slice's start or the first moment within the slice that keeps the rules (what the plan showed, checked).
     far = sorted((piece for piece in near if str(piece["source_id"]) not in footage.unusable),
                  key=lambda item: -abs(float(item.get("at") or 0.0) - insert.at))
     for piece in far:
         source = str(piece["source_id"])
         a = float(piece["start"])
+        crop = _crop_ok(piece.get("crop"))
         _shot_start, shot_end = _shot(footage.cuts(source), a)
-        if a + seconds <= min(shot_end, footage.durations.get(source, math.inf)):
-            return {"tier": "repeat", "source_id": source, "start": round(a, 3), "end": round(a + seconds, 3),
-                    "crop": _crop_ok(piece.get("crop")), "zoom": list(REPEAT_PULL),
+        start = _free_start((), a, min(shot_end - SHOT_MARGIN, footage.durations.get(source, math.inf)), seconds,
+                            avoid(source, crop))
+        if start is not None and start <= float(piece["end"]) + 1e-6 and not footage.faults(source, start, start + seconds, crop):
+            return {"tier": "repeat", "source_id": source, "start": round(start, 3), "end": round(start + seconds, 3),
+                    "crop": crop, "zoom": list(REPEAT_PULL),
                     "note": f"không còn cảnh sạch chưa dùng: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s, khung chặt hơn"}
+    # 6. Then the same from the slice's start, the shot either side allowed (a jump cut, as before #1243); and when
+    # nothing keeps every rule, the farthest footage that shows no person and is not NonCommercial, its faults said.
+    people = False
+    for relaxed in (False, True):
+        for piece in far:
+            source = str(piece["source_id"])
+            a = float(piece["start"])
+            crop = _crop_ok(piece.get("crop"))
+            _shot_start, shot_end = _shot(footage.cuts(source), a)
+            if a + seconds > min(shot_end, footage.durations.get(source, math.inf)):
+                continue
+            reasons = footage.faults(source, a, a + seconds, crop)
+            never = any(reason.split(":")[0] in RESCUE_NEVER for reason in reasons)
+            people = people or never
+            if never or (reasons and not relaxed):
+                continue
+            if not reasons:
+                return {"tier": "repeat", "source_id": source, "start": round(a, 3), "end": round(a + seconds, 3), "crop": crop,
+                        "zoom": list(REPEAT_PULL),
+                        "note": f"không còn cảnh sạch chưa dùng: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s, khung chặt hơn"}
+            insert.warnings.append(f"{KIND_VI[insert.kind]}: không còn cảnh nào giữ đủ luật khung sạch; dùng lại {source} "
+                                   f"{a:.1f}-{a + seconds:.1f} s ({', '.join(reasons)}): thêm nguồn hoặc đổi after_scene")
+            return {"tier": "rescue", "source_id": source, "start": round(a, 3), "end": round(a + seconds, 3), "crop": crop,
+                    "zoom": list(REPEAT_PULL), "risks": reasons,
+                    "note": f"không còn cảnh nào giữ đủ luật: lặp lại cảnh ở {float(piece.get('at') or 0.0):.0f} s ({', '.join(reasons)})"}
+    if people:
+        raise DocuError(f"Không có cảnh quay nào đủ dài cho {KIND_VI[insert.kind]} mà không có người (mặt, người dẫn, phỏng vấn) "
+                        "và được dùng thương mại: "
+                        "thêm nguồn cảnh quay (add_sources) hoặc tắt CTA này bằng set_cta")
     raise DocuError("Không có cảnh quay nào đủ dài cho phần chèn CTA (phim chỉ có ảnh tĩnh, bản đồ hoặc đồ họa)")
 
 
-def _free_start(used: Sequence[tuple[float, float]], a: float, b: float, length: float) -> float | None:
-    """The earliest start in [a, b - length] whose span keeps ``REUSE_MARGIN`` from every used range."""
+def _free_start(used: Iterable[tuple[float, float]], a: float, b: float, length: float,
+                avoid: Iterable[tuple[float, float]] = ()) -> float | None:
+    """The earliest start in [a, b - length] whose span keeps ``REUSE_MARGIN`` from every used range and does not
+    touch any ``avoid`` stretch (a face, a presenter, a banned stretch, a shot cut: ``Footage.avoid``)."""
+    spans = sorted([(float(s) - REUSE_MARGIN, float(e) + REUSE_MARGIN) for s, e in used] + [(float(s), float(e)) for s, e in avoid])
     start = a
-    for s, e in sorted(used):
-        if start + length <= s - REUSE_MARGIN:
+    for s, e in spans:
+        if start + length <= s:
             break
-        if e + REUSE_MARGIN > start:
-            start = max(start, e + REUSE_MARGIN)
+        if e > start:
+            start = max(start, e)
     return round(start, 3) if start + length <= b + 1e-6 else None
 
 
@@ -1006,8 +1097,111 @@ def footage_of(run_dir: Path, plan: dict[str, Any], *, still_ids: Iterable[str] 
             cuts[source_id] = visual._source_cuts(run_dir, source_id)
         return cuts[source_id]
     clean = (plan.get("cinematic_framing_preset") or "") == "clean"
+    faults, avoid, known = picture_rules(run_dir, plan, cuts_of)
     return Footage(windows_of, cuts_of, durations, frozenset(still_ids) | frozenset(screen_ids), clean, push, ken_burns_shot,
-                   ken_burns_slice)
+                   ken_burns_slice, faults, avoid, known)
+
+
+def _hits(spans: Iterable[Sequence[Any]], start: float, end: float) -> bool:
+    from .risks import EPSILON
+    return any(start < float(span[1]) - EPSILON and end > float(span[0]) + EPSILON for span in spans)
+
+
+def picture_rules(run_dir: Path, plan: dict[str, Any], cuts_of: Callable[[str], list[float]]
+                  ) -> tuple[Callable[[str, float, float, list[float] | None], list[str]],
+                             Callable[[str, list[float] | None], list[tuple[float, float]]], Callable[[str], bool]]:
+    """(``faults``, ``avoid``, ``known``) of ``Footage`` for a project (#1243): what the clean film's rules (ADR-0076)
+    say of a picture of a source framed by a crop, as ``risks.slice_reasons`` says it of a slice of a scene that asks
+    for neither people nor an interview, plus ``blocked`` (text ``verify_clean_plan`` read there).
+
+    Faces are judged through the picture's own crop from the source's face scan (one sample a second across the
+    span, ``ingest.faces_in_view``), else from the plan's; presenters and interviewees are the hand marks
+    (``set_source_subject people``) where there are any, else the plan's and the face scan's. Banned stretches, marks
+    and the licence come from the plan's ingest entry and the project."""
+    from . import faces, ingest, matcher, risks, visual
+    from .project import context_path, load_spec, spec_path
+
+    entries = {item["id"]: item for item in plan.get("sources", []) if isinstance(item, dict) and isinstance(item.get("id"), str)}
+    preset = str(plan.get("cinematic_framing_preset") or "")
+    hand = visual.load_subjects(run_dir)
+    blocks = visual.load_blocks(run_dir)
+    try:
+        nc = visual.nc_ids(load_spec(spec_path(run_dir)))
+    except (OSError, ValueError, KeyError, TypeError, DocuError):
+        nc = set()
+    scans: dict[str, dict[str, Any] | None] = {}
+    judged: dict[tuple[str, tuple[float, ...] | None], dict[str, Any]] = {}
+
+    def scan_of(source_id: str) -> dict[str, Any] | None:
+        if source_id not in scans:
+            scans[source_id] = faces.load(context_path(run_dir, source_id).with_name(visual.FACE_SCAN))
+        return scans[source_id]
+
+    def entry_of(source_id: str, crop: list[float] | None) -> dict[str, Any]:
+        key = (source_id, tuple(crop) if crop is not None else None)
+        if key not in judged:
+            entry = dict(entries.get(source_id) or {})
+            found = dict(entry["ingest"]) if isinstance(entry.get("ingest"), dict) else {}
+            scan = scan_of(source_id)
+            if scan is not None:
+                found["faces"] = [list(span) for span in ingest.faces_in_view(scan, [[0.0, math.inf, 1.0, *(crop or (0.0, 0.0, 1.0))]])]
+            marked = (hand.get(source_id) or {}).get("people")
+            if isinstance(marked, list):
+                people = [[float(a), float(b)] for a, b in marked]
+            else:
+                people = [[float(a), float(b)] for a, b in entry.get("people") or []] + [list(span) for span in faces.person_spans(scan)]
+            entry.update(ingest=found, people=people)
+            judged[key] = entry
+        return judged[key]
+
+    def faults(source_id: str, start: float, end: float, crop: list[float] | None) -> list[str]:
+        piece = {"source_id": source_id, "start": start, "end": end, "crop": crop}
+        reasons = risks.slice_reasons(piece, entry_of(source_id, crop), {}, preset=preset, cuts=cuts_of(source_id),
+                                      nc=source_id in nc)
+        if _hits(blocks.get(source_id, []), start, end):
+            reasons.append("blocked")
+        return reasons
+
+    def avoid(source_id: str, crop: list[float] | None) -> list[tuple[float, float]]:
+        entry = entry_of(source_id, crop)
+        found = entry["ingest"]
+        spans = [(float(span[0]), float(span[1])) for span in found.get("banned") or []]
+        spans += [(float(a), float(b)) for a, b in found.get("faces") or []]
+        spans += [(float(a), float(b)) for a, b in entry["people"]]
+        spans += [(float(a), float(b)) for a, b in blocks.get(source_id, [])]
+        spans += [(cut - matcher.SHOT_MARGIN, cut + matcher.SHOT_MARGIN) for cut in cuts_of(source_id)]
+        return spans
+
+    def known(source_id: str) -> bool:
+        return (scan_of(source_id) is not None or isinstance((hand.get(source_id) or {}).get("people"), list)
+                or "people" in (entries.get(source_id) or {}) or "faces" in ((entries.get(source_id) or {}).get("ingest") or {}))
+    return faults, avoid, known
+
+
+def picture_checks(run_dir: Path, plan: dict[str, Any], inserts: Sequence[Insert | dict[str, Any]]) -> list[dict[str, Any]]:
+    """What each insert a render placed shows, judged by the rules any slice is judged by (#1243, ``picture_rules``):
+    ``[{kind, film_start, film_end, tier, source_id, start, end, reasons}]``, ``reasons`` empty when it keeps them.
+    For ``check_film``: a picture with reasons is a finding, the film is not clean."""
+    from . import visual
+
+    if not inserts or not plan:
+        return []
+    faults, _avoid, _known = picture_rules(run_dir, plan, lambda source_id: visual._source_cuts(run_dir, source_id))
+    spans = {kind: (start, end) for kind, start, end in film_spans(inserts)}
+    found: list[dict[str, Any]] = []
+    for item in inserts:
+        kind = _field(item, "kind")
+        picture = _field(item, "picture") or {}
+        source_id = picture.get("source_id")
+        if not isinstance(source_id, str) or not source_id or not all(isinstance(picture.get(key), (int, float)) for key in ("start", "end")):
+            continue
+        start, end = float(picture["start"]), float(picture["end"])
+        film_start, film_end = spans.get(kind, (None, None))
+        found.append({"kind": kind, "film_start": round(film_start, 3) if film_start is not None else None,
+                      "film_end": round(film_end, 3) if film_end is not None else None, "tier": picture.get("tier"),
+                      "source_id": source_id, "start": round(start, 3), "end": round(end, 3),
+                      "reasons": faults(source_id, start, end, _crop_ok(picture.get("crop")))})
+    return found
 
 
 # ------------------------------------------------------------------------------------------------------ film times

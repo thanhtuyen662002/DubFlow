@@ -73,6 +73,27 @@ narration.
      - `repeat` (last resort): the footage shown farthest away, framed tighter with a slow pull.
    - It is never footage another slice or the other insert shows (1 s margin either side). It is never a still, a
      screen recording, a map or a slide.
+   - **Amended by #1243: every tier keeps the clean film's rules (ADR-0076) like any slice**, judged as a scene that
+     asks for neither people nor an interview. The 1.2.32 ITER film showed a seated interview under its end CTA: the
+     clean windows tiers 3 and 4 search are only clean of text, and they also cover interviews.
+     - `cta.picture_rules` gives the reasons a picture breaks a rule: `risks.slice_reasons` (face, presenter, banned,
+       mark, nc, no_crop, crossed) plus `blocked` (text `verify_clean_plan` read there).
+     - Faces are judged through the picture's own crop from the source's face scan, one sample a second across the
+       span (`ingest.faces_in_view`). Presenters and interviewees are the hand marks, else the plan's and the face
+       scan's. Banned stretches, marks and the licence come from the plan's ingest entry.
+     - `chapter`, `film` and `repeat` search past every stretch a rule forbids to the first span that keeps them
+       all, then check it again. The forbidden stretches are faces in view, presenters, banned stretches, blocks,
+       0.12 s around each shot cut, and the shot of the slice either side (cutting back into it is a jump cut).
+       Sources whose faces were scanned or marked come first. A `repeat` starts within its slice, at the latest at
+       its end: that footage was checked.
+     - After those comes a plain `repeat` from a slice's start, where the shot either side is allowed again.
+     - `continue` and `lead_in` are checked the same way and fall through when they fail.
+     - `continue` (and `lead_in`) now also go on from a repeat (`reused`) when it is drawn through a crop: every
+       slice of the clean framing is, and then a repeat looks like any slice. The continued footage only has to lie
+       in a clean window whose crop holds the slice's crop, not the window the slice was cut from.
+     - `rescue` (only when nothing else keeps every rule): the farthest footage that shows no face or presenter and
+       is not NonCommercial. The picture carries `risks` and the insert a warning. When even that fails, the render
+       stops with a message to add sources or drop that CTA.
 6. **The button is ASS, drawn on the insert only, minimal and only while the line plays** (#1227).
    - 1920×1080, lower left: x ≥ 96, never past the centre, bottom 78 px above the frame or any letterbox bar, higher
      above burned captions. It fades and rises 18 px into place, 0.1 s into the insert, and fades out 0.1 s before
@@ -100,7 +121,9 @@ narration.
    - `check_film`:
      - reads the render's plan with the inserts as slices of kind `cta`;
      - takes the card's words as the film's own text;
-     - its continuity checks judge the footage either side as if the insert were not there.
+     - its continuity checks judge the footage either side as if the insert were not there;
+     - (#1243) `cta_pictures` judges each insert's picture by the same rules (`cta.picture_checks`). A picture with
+       reasons is counted in `summary.cta_pictures`, and the film is not clean.
 8. **Records.**
    - Every render writes `.dubflow-work/render/cta.json`: the inserts, their picture, the film spans, `graphics` and
      the language.
