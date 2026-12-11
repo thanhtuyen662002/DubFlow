@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1243
 Lease-Owner: Claude/issue-1243-cta-no-heads
-Lease-Heartbeat: 2026-12-11T14:34:03Z
-Tested-Base-SHA: 54343f360ff650034c1cc1c6e6fb6841184e7954
+Lease-Heartbeat: 2026-12-11T14:42:45Z
+Tested-Base-SHA: d5845bf63f743842a0a730d45213d157f06c72b3
 Conflict-Domains: docu-cta, docu-clean
 Expected-Paths:
 - .claims/issue-1243-cta-no-heads.md
