@@ -444,10 +444,15 @@ class HandPickTests(unittest.TestCase):
             plan = json.loads((run / visual.PLAN).read_text(encoding="utf-8"))
             plan["cinematic_framing_preset"] = "clean"
             write_json(run / visual.PLAN, plan)
-            # No scan of src_02: no crop is known to clear its text, so the slice shows the full frame.
-            result = mcp_tools.replace_clip(run, "sc_003", 0, "src_02", 2.0)
+            # No scan of src_02: no crop is known to clear its text, so the slice would show the full frame. A hard rule of
+            # the clean film (ADR-0076): refused unless forced, and forced it still says so.
+            refused = mcp_tools.replace_clip(run, "sc_003", 0, "src_02", 2.0)
+            self.assertFalse(refused["applied"])
+            self.assertIn("no_crop", refused["problems"][0]["reasons"])
+            result = mcp_tools.replace_clip(run, "sc_003", 0, "src_02", 2.0, force=True)
             self.assertNotIn("crop", result["slice"])
             self.assertIn("warning", result)
+            self.assertIn("no_crop", result["risks"][0]["reasons"])
             given = mcp_tools.replace_clip(run, "sc_003", 0, "src_02", 2.0, {"x": 0.0, "y": 0.0, "size": 0.9})
             self.assertNotIn("warning", given)
 

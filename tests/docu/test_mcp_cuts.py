@@ -170,7 +170,8 @@ class ResetAndCoverTests(unittest.TestCase):
     def test_reset_forgets_hand_cuts_then_plans_again(self):
         mcp_tools.edit_scene_cuts(self.run, [{"scene_id": "sc_001", "cuts": [{"source_id": "src_02", "start": 1}]},
                                              {"scene_id": "sc_003", "cuts": [{"source_id": "src_01", "start": 2}]}])
-        mcp_tools.replace_clip(self.run, "sc_002", 0, "src_02", 4.0)
+        # Footage sc_001's cut shows (a repeat within 150 s, ADR-0076): kept only because it is forced.
+        mcp_tools.replace_clip(self.run, "sc_002", 0, "src_02", 4.0, force=True)
         planned = []
         result = mcp_tools.reset_scene_cuts(self.run, ["sc_001", "sc_002"], replan=lambda run: planned.append(run) or {"state": "COMPLETED"})
         self.assertEqual((result["reset"], planned), (2, [self.run]))

@@ -220,23 +220,30 @@ def verify_and_fix(run: Path, *, ffmpeg: Path, readers: Readers, probe: Callable
     ``rounds`` times. ``repair(run, [{scene_id, index}])`` replaces each with clean footage of the same length that no
     other slice shows (with a margin), keeps the rest of the plan as it is, and returns its status with ``repair``:
     ``{replaced: [...], kept: [...]}``. A slice ``repair`` cannot replace is kept and reported (``kept``), never put
-    on footage another slice shows. Hand-picked slices are only reported: they are the user's call."""
+    on footage another slice shows. Hand-picked slices are only reported: they are the user's call.
+
+    The automatic slices that break a hard rule of the clean film (``risks``, ADR-0076: non-commercial footage, a
+    banned stretch, a face, a full frame, an A/B/A split…) are replaced in the same rounds, each tried once."""
     from .visual import load_blocks, save_blocks
 
     history: list[int] = []
     replaced: list[dict[str, Any]] = []
     kept: dict[tuple[str, int], dict[str, Any]] = {}
+    tried: set[tuple[str, int]] = set()
     result = verify_plan(run, ffmpeg=ffmpeg, readers=readers, probe=probe, cancelled=cancelled)
     history.append(len(result["dirty"]))
     for _ in range(max(0, rounds) if fix else 0):
         automatic = [item for item in result["dirty"] if not item["hand_picked"] and (item["scene_id"], item["index"]) not in kept]
-        if not automatic:
+        named = {(item["scene_id"], item["index"]) for item in automatic}
+        risky = [item for item in _risky(run) if (item["scene_id"], item["index"]) not in named | tried | set(kept)]
+        if not automatic and not risky:
             break
+        tried |= {(item["scene_id"], item["index"]) for item in risky}
         blocks = load_blocks(run)
         for item in automatic:
             blocks.setdefault(item["source_id"], []).extend(item["text_spans"])
         save_blocks(run, blocks)
-        status = repair(run, [{"scene_id": item["scene_id"], "index": item["index"]} for item in automatic])
+        status = repair(run, [{"scene_id": item["scene_id"], "index": item["index"]} for item in automatic + risky])
         if status.get("state") != "COMPLETED":
             raise DocuError(f"Không thay được các lát cắt còn chữ: {status.get('message')}")
         done = status.get("repair") or {}
@@ -249,4 +256,21 @@ def verify_and_fix(run: Path, *, ffmpeg: Path, readers: Readers, probe: Callable
     result["rounds"] = history
     result["replaced"] = replaced
     result["kept"] = [item for key, item in kept.items() if key in still]
+    left = _risky(run, automatic=False)
+    if left:
+        # What still breaks a hard rule after the repairs (ADR-0076): hand picks, and slices nothing clean fits.
+        result["risky"] = left
     return result
+
+
+def _risky(run: Path, automatic: bool = True) -> list[dict[str, Any]]:
+    """The plan's slices that break a hard rule (``risks``): the automatic ones (a repair may replace them), or all."""
+    from . import risks
+    from .visual import nc_ids
+
+    try:
+        plan = json.loads((run / "visual_plan.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    report = risks.assess(plan, run=run, nc=nc_ids(load_spec(spec_path(run))))
+    return [item for item in report["slices"] if not (automatic and item["hand_picked"])]

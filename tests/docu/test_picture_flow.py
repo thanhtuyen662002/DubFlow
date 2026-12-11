@@ -119,7 +119,10 @@ class SubjectAndLookTests(unittest.TestCase):
         scene = matcher.Scene("sc_001", 0.0, 8.0, (matcher.Ref("src_01", 0.0, 20.0),))
         pieces = _flat(matcher.plan([scene], [host]))
         self.assertTrue(all(piece.start >= 30.0 for piece in pieces), [(p.start, p.end) for p in pieces])
-        interview = matcher.Scene("sc_001", 0.0, 8.0, (matcher.Ref("src_01", 0.0, 20.0),), people_ok=True)
+        # Workers or engineers asked for (ADR-0076): still no presenter.
+        crew = matcher.Scene("sc_001", 0.0, 8.0, (matcher.Ref("src_01", 0.0, 20.0),), people_ok=True)
+        self.assertTrue(all(piece.start >= 30.0 for piece in _flat(matcher.plan([crew], [host]))))
+        interview = matcher.Scene("sc_001", 0.0, 8.0, (matcher.Ref("src_01", 0.0, 20.0),), people_ok=True, heads_ok=True)
         self.assertLess(_flat(matcher.plan([interview], [host]))[0].start, 20.0)
 
     def test_soft_filler_waits_and_soft_citations_rank_after_sharp_ones(self):

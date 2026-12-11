@@ -34,7 +34,7 @@ OUTPUT_WIDTH = 1920
 SCAN_FPS = 2.0
 SCAN_WIDTH = 960
 SCAN_RECIPE = "clean-scan-v1"
-WINDOWS_RECIPE = "clean-windows-v3"
+WINDOWS_RECIPE = "clean-windows-v4"
 STEP = 0.01          # crop positions are searched on this grid (frame fractions)
 MARGIN = 0.012       # a crop keeps this far from any text box
 PAD = 0.5            # text this close before or after a stretch still counts against it
@@ -305,16 +305,18 @@ def _shot_pictures(scan: dict[str, Any], shots: Sequence[tuple[float, float]]) -
 
 
 def runs(scan: dict[str, Any], cuts: Sequence[float], duration: float, zmax: float = ZMAX,
-         minimum: float = MIN_RUN, blocked: Sequence[Sequence[float]] = ()) -> list[list[float]]:
+         minimum: float = MIN_RUN, blocked: Sequence[Sequence[float]] = (),
+         marks: Sequence[Box] = ()) -> list[list[float]]:
     """Clean windows ``[start, end, zoom, x, y, size]``: for each shot, stretches where one fixed crop (at most
-    ``zmax``) shows no text, no logo-like region, no recurring tag and none of the shot's bars. A recurring tag no crop
-    can keep out cuts the windows around its appearances instead. ``blocked`` spans (text read inside a window after
-    the plan, ``verify``) are left out."""
+    ``zmax``) shows no text, no logo-like region, no recurring tag, no mark of the ingest scan (``marks``, frame boxes,
+    ADR-0076) and none of the shot's bars. A recurring tag no crop can keep out cuts the windows around its appearances
+    instead. ``blocked`` spans (text read inside a window after the plan, ``verify``; a flash, a fade or a transition
+    the ingest scan banned) are left out."""
     samples = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
     width, height = scan.get("frame") or (16, 9)
     rect = base_rect(float(width) / float(height))
     times = [t for t, _ in samples]
-    logos = persistent(samples)
+    logos = persistent(samples) + [list(box) for box in marks]
     tags = recurring(samples)
     shots = _shots(cuts, duration)
     bars = [bar_boxes(box) for box in _shot_pictures(scan, shots)]
@@ -390,17 +392,17 @@ def tiers(windows: Sequence[Sequence[float]]) -> dict[str, float]:
 
 
 def crop_for_span(scan: dict[str, Any], cuts: Sequence[float], duration: float, start: float, end: float,
-                  zmax: float = ZMAX) -> list[float] | None:
+                  zmax: float = ZMAX, marks: Sequence[Box] = ()) -> list[float] | None:
     """The least zoomed crop ``[x, y, size]`` that keeps every text box seen over [start, end] (give or take ``PAD``),
-    the source's logo-like regions and recurring tags and the bars of the shots it spans out of the picture; None when
-    none within ``zmax`` does (the stretch is not clean), or when the stretch is near an appearance of a recurring tag
-    no crop can keep out."""
+    the source's logo-like regions, recurring tags and ingest marks (``marks``) and the bars of the shots it spans out
+    of the picture; None when none within ``zmax`` does (the stretch is not clean), or when the stretch is near an
+    appearance of a recurring tag no crop can keep out."""
     samples = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
     width, height = scan.get("frame") or (16, 9)
     rect = base_rect(float(width) / float(height))
     shots = _shots(cuts, duration)
     pictures = _shot_pictures(scan, shots)
-    boxes = [box for box in persistent(samples)]
+    boxes = [box for box in persistent(samples)] + [list(box) for box in marks]
     for (a, b), picture in zip(shots, pictures):
         if a < end and b > start:
             boxes += bar_boxes(picture)
@@ -570,7 +572,7 @@ def scan(video: Path, *, ffmpeg: Path, scanner: Callable[[], Any], cache: Path, 
 
 
 def windows_key(identity: dict[str, Any], cuts: Sequence[float], duration: float, zmax: float,
-                blocked: Sequence[Sequence[float]]) -> str:
+                blocked: Sequence[Sequence[float]], marks: Sequence[Box] = ()) -> str:
     raw = json.dumps({"recipe": WINDOWS_RECIPE, "scan": identity, "cuts": list(cuts), "duration": duration, "zmax": zmax,
-                      "blocked": [list(item) for item in blocked]}, sort_keys=True)
+                      "blocked": [list(item)[:2] for item in blocked], "marks": [list(box) for box in marks]}, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()

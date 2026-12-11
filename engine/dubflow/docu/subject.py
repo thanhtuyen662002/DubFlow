@@ -63,6 +63,10 @@ why will with within without would yet you your worse feet foot miles mile tons 
 PERSON = re.compile(r"\b(interview\w*|portrait|presenter|host|anchor|spokes\w*|scientists?|researchers?|professors?|experts?|"
                     r"face|faces|talking|speaking|speech|narrator|reporter|journalist|engineers?|workers?|technicians?|crew)\b",
                     re.I)
+# Tags that ask for one person filling the picture (ADR-0076): only these scenes may show a presenter or an interviewee.
+# Workers, engineers or a crew (``PERSON``) may show faces in the picture, never a talking head.
+HEADS = re.compile(r"\b(interview\w*|portrait|presenter|host|anchor|spokes\w*|face|faces|talking|speaking|speech|narrator|"
+                   r"reporter|journalist)\b", re.I)
 
 
 def sentences(text: str) -> list[str]:
@@ -151,6 +155,7 @@ class Subjects:
     scene_names: dict[str, frozenset[str]] = field(default_factory=dict)
     similarity: dict[tuple[str, str], int] = field(default_factory=dict)
     people: dict[str, bool] = field(default_factory=dict)
+    heads: dict[str, bool] = field(default_factory=dict)
     main: tuple[str, ...] = ()
     main_names: frozenset[str] = frozenset()
 
@@ -177,6 +182,7 @@ def analyse(scenes: Sequence[SceneText], titles: dict[str, str], *, topic: str =
     for scene in scenes:
         result.scene_names[scene.scene_id] = names_in(scene.narration + " " + " ".join(scene.tags), vocabulary)
         result.people[scene.scene_id] = any(PERSON.search(tag) for tag in scene.tags)
+        result.heads[scene.scene_id] = any(HEADS.search(tag) for tag in scene.tags)
     total = max(1, len(scenes))
     frequency: dict[str, int] = {}
     for found in result.scene_names.values():

@@ -295,10 +295,15 @@ TOOLS = [
           "more for every full 75 s after that, at most 10, at most half in one act. Smooth and "
           "subject-true: every camera shot is shown once (never A/B/A, never a jump inside one shot), footage of another "
           "named subject only in the scenes that name it (a scene citing it without naming it loses that citation), presenter "
-          "stretches only where a scene asks for a person, soft/upscaled/blocky stretches after sharp ones (measured from the "
-          "pixels, cached; a minute or two per source the first time). Each slice says what it needed (flags: soft, short, "
-          "revisit, off_subject, person); when the pool runs short the warnings ask for more sources (add_sources). "
-          "The plan's flow gives A/B/A splits, jump cuts, short slices and repeats; subjects gives each source's subject. "
+          "stretches only where a scene asks for an interview, soft/upscaled/blocky stretches after sharp ones (measured from the "
+          "pixels, cached; a minute or two per source the first time). Hard rules from each source's ingest scan "
+          "(scan_sources, made here when missing): no non-commercial (NC) source, no flash, fade, transition, jump or stepped "
+          "time-lapse, no logo or watermark in a crop (marks), no face filling a tenth of the picture unless the scene asks for "
+          "people, a shot on screen at most twice (the second time 150 s or more after its footage was shown, never within "
+          "36 s: no A/B/A). Each slice says what it needed (flags: soft, short, revisit, off_subject, person, banned, rescue; "
+          "the last three only when nothing clean was left); when the pool runs short the warnings ask for more sources "
+          "(add_sources). The plan's flow gives A/B/A splits, jump cuts, short slices and repeats; subjects gives each "
+          "source's subject; inspect_timeline_state's risks lists every slice that breaks a hard rule. "
           "A still source fills its slices from its original picture with a Ken Burns motion (motion on the slice; "
           "set_slice_motion changes it). A screen source is shown whole, never cropped or covered; a scene citing its steps plays "
           "the cited ranges in order as one piece, at 0.5-3x to fit the narration (speed and step on the slice), and the "
@@ -355,17 +360,23 @@ TOOLS = [
           "labels, plan warnings (e.g. burned-in captions), review flags, pacing and the rough cut / CapCut state. sources lists "
           "every project source with its creator and licence (noncommercial true when the licence forbids commercial use; "
           "in_plan false for one added after the plan); nc_sources lists those the plan shows, with the slices "
-          "(scene_id:index) that show them. unplaced_graphics: "
+          "(scene_id:index) that show them. risks: how many slices break a hard rule of the clean film and why (nc, banned "
+          "with its kind, face, presenter, no_crop, mark, crossed, split, jump_cut, repeat, off_subject), each slice at risk "
+          "with its reasons (also on the slice). unplaced_graphics: "
           "planned maps and data slides no slice draws (e.g. a cut edit took them out); they are not in the film, and a "
           "data slide's scene shows its number card instead.",
           {"project": _PROJECT}, ["project"], read_only=True),
     _tool("replace_timeline_clip", "Point one B-roll slice of a scene at other footage (another source or time). The slice keeps its "
           "length, set by the narration. The choice survives a new plan (pacing, framing). A source added after the plan "
           "(add_sources) works too: its plan entry is added (sources_added) and nothing else changes; in the clean framing "
-          "run find_clean_windows on it first. Re-render to see it.",
+          "run find_clean_windows on it first. A pick that breaks a hard rule of the clean film (non-commercial footage, a "
+          "banned flash/fade/transition, a face or presenter the scene does not ask for, a full frame or a logo in the crop, "
+          "a cut, an A/B/A split, a jump cut, a repeat within 150 s) is refused (applied false) with its problems and up to "
+          "5 clean alternatives that fit; force true keeps it anyway (listed in risks). Re-render to see it.",
           {"project": _PROJECT, "scene_id": {"type": "string"}, "clip_index": {"type": "integer", "minimum": 0},
            "new_source_id": {"type": "string", "description": "src_01…"},
-           "start_time": {"type": "number", "minimum": 0, "description": "Seconds into the source"}, "crop": _CROP},
+           "start_time": {"type": "number", "minimum": 0, "description": "Seconds into the source"}, "crop": _CROP,
+           "force": {"type": "boolean", "description": "Keep a pick that breaks a hard rule"}},
           ["project", "scene_id", "clip_index", "new_source_id", "start_time"]),
     _tool("edit_scene_cuts", "Cut one or more scenes freely, not limited to the planned slices, as the editor's cut view does: any "
           "number of cuts (each at least 0.5 s), any length, any source and start, each with its own cover if needed; a cut "
@@ -513,6 +524,15 @@ TOOLS = [
           "listed last and plan_visuals uses them after every sharp one). sheet true also draws each window on its frame "
           "(contact sheets under the project's qa folder).",
           {"project": _PROJECT, "source_id": _CUT_SOURCE, "sheet": {"type": "boolean"}}, ["project", "source_id"]),
+    _tool("scan_sources", "The ingest scan of the project's video sources (all, or source_ids), made once per source and cached, "
+          "which plan_visuals, verify_clean_plan and replace_timeline_clip keep to as hard rules: shot cuts; every frame's "
+          "flashes, dips, fades to black or white, transitions inside a shot, jumps and stepped time-lapse (banned: no slice "
+          "shows them); logos and watermarks that stay put while the picture changes, drawn ones too (marks: every crop "
+          "keeps them out); faces (a face filling a tenth of the picture is only for scenes that ask for people); the "
+          "licence (NC sources never enter a plan). About a minute per hour of 1080p footage; plan_visuals makes any scan "
+          "that is missing. Returns per source: banned seconds by kind, marks, face and presenter seconds, nc, and in the "
+          "clean framing its clean seconds under these rules (needs find_clean_windows or a plan's text scan first).",
+          {"project": _PROJECT, "source_ids": {"type": "array", "items": _CUT_SOURCE, "maxItems": 200}}, ["project"]),
     _tool("check_clean_window", "Read the text a crop window of a source really shows, 4 frames a second at the source's own "
           "resolution (detector and recogniser): faint credits, disclaimers, sliding titles, labels and subtitles that start "
           "mid-shot. Returns what was read and when, and the clean stretches. At most 120 s per call.",
@@ -524,7 +544,10 @@ TOOLS = [
           "slices that read text are replaced, each with clean footage of the same length that no other slice shows (1 s "
           "margin), up to rounds times; the rest of the plan stays as it is. A slice with no unused clean footage left is "
           "kept and listed in kept (never put on footage already shown: add sources or pick by hand); replaced lists each "
-          "change. Hand-picked slices are only reported. Can take many minutes on a long film.",
+          "change. With fix, automatic slices that break a hard rule (inspect_timeline_state risks: NC, banned, face, full "
+          "frame, mark, split…) are replaced in the same rounds; when footage another slice shows is all that is left, one "
+          "far repeat (150 s away) is used rather than keeping a dirty slice; risky lists what still breaks one. "
+          "Hand-picked slices are only reported. Can take many minutes on a long film.",
           {"project": _PROJECT, "fix": {"type": "boolean"}, "rounds": {"type": "integer", "minimum": 0, "maximum": 5}}, ["project"]),
     _tool("check_film", "Check a render frame by frame before anyone sees it: flash frames (cuts under 0.45 s apart; 3 or more "
           "such short shots back to back are a timelapse's or hyperlapse's steps, reported apart and not a fault), text on any "
@@ -839,7 +862,13 @@ class Server:
         scanner, identity = self._scanner()
         from engine.dubflow.docu import look
         return visual.run(run, spec, ffmpeg=self.install.ffmpeg, scanner=scanner, ocr_identity=identity,
-                          looker=look.looker(self.install.ffmpeg), facer=self._facer(), repair=repair)
+                          looker=look.looker(self.install.ffmpeg), facer=self._facer(), repair=repair,
+                          framer=self._framer())
+
+    def _framer(self) -> Any:
+        """The frame scanner of the ingest scan (ADR-0076)."""
+        from engine.dubflow.docu import ingest
+        return ingest.framer(self.install.ffmpeg)
 
     def _facer(self) -> Any:
         """The face scanner (ADR-0064), its model downloaded and loaded on first use; None without its profile."""
@@ -999,7 +1028,7 @@ class Server:
             return _text(mcp_tools.inspect(run))
         if name == "replace_timeline_clip":
             return _text(mcp_tools.replace_clip(run, args.get("scene_id"), args.get("clip_index"), args.get("new_source_id"),
-                                                args.get("start_time"), args.get("crop")))
+                                                args.get("start_time"), args.get("crop"), force=args.get("force") is True))
         if name == "edit_scene_cuts":
             return _text(mcp_tools.edit_scene_cuts(run, args.get("scenes")))
         if name == "edit_timeline_cuts":
@@ -1068,7 +1097,12 @@ class Server:
                 raise DocuError("Thiếu model dò chữ (OCR) của DubFlow; hãy cài lại DubFlow")
             from engine.dubflow.docu import look
             return _text(clean_tools.find_windows(run, args.get("source_id"), ffmpeg=install.ffmpeg, scanner=scanner, identity=identity,
-                                                  sheet=bool(args.get("sheet")), looker=look.looker(install.ffmpeg)))
+                                                  sheet=bool(args.get("sheet")), looker=look.looker(install.ffmpeg),
+                                                  framer=self._framer()))
+        if name == "scan_sources":
+            scanner, identity = self._scanner()
+            return _text(visual.scan_sources(run, args.get("source_ids"), ffmpeg=install.ffmpeg, framer=self._framer(),
+                                             facer=self._facer(), scanner=scanner, ocr_identity=identity))
         if name == "check_clean_window":
             return _text(clean_tools.check_window(run, args.get("source_id"), args.get("start"), args.get("end"), args.get("crop"),
                                                   ffmpeg=install.ffmpeg, readers=self._readers(), probe=self._probe))
