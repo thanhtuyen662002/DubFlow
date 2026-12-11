@@ -620,7 +620,9 @@ export function parseCapcut(value: unknown): CapcutExport | null {
     ? { folder: info.folder, name: info.name, clips: Number(info.clips) || 0, duration: Number(info.duration) || 0, captions: string(info.captions) } : null;
 }
 
-export type McpCall = { tool: string; label: string; project: string | null; started: string; finished?: string; state?: "done" | "failed"; message: string };
+/** One MCP call; `client` is the agent that sent it ("Claude", "Codex"), absent from servers before 1.2.32. */
+export type McpCall = { tool: string; label: string; project: string | null; started: string; finished?: string; state?: "done" | "failed"; message: string;
+  client?: string };
 export type McpActivity = { updated: string; current: McpCall | null; recent: McpCall[] };
 
 /** ``control/mcp-activity.json`` from the MCP server: the call running now and the last ones. */
@@ -632,7 +634,8 @@ export function parseMcpActivity(value: unknown): McpActivity | null {
     if (!entry || typeof entry.tool !== "string" || typeof entry.label !== "string") return null;
     return { tool: entry.tool, label: entry.label, project: typeof entry.project === "string" ? entry.project : null,
       started: typeof entry.started === "string" ? entry.started : "", finished: typeof entry.finished === "string" ? entry.finished : undefined,
-      state: entry.state === "failed" ? "failed" : entry.state === "done" ? "done" : undefined, message: typeof entry.message === "string" ? entry.message : "" };
+      state: entry.state === "failed" ? "failed" : entry.state === "done" ? "done" : undefined, message: typeof entry.message === "string" ? entry.message : "",
+      ...(typeof entry.client === "string" && entry.client.trim() ? { client: entry.client.trim().slice(0, 40) } : {}) };
   };
   const recent = Array.isArray(info.recent) ? info.recent.map(call).filter((item): item is McpCall => item !== null).slice(0, 30) : [];
   return { updated: info.updated, current: call(info.current), recent };

@@ -24,7 +24,7 @@ type Settings = {
   /** Open the rough cut in the editor; `seed` fills its first draft. */
   edit?(video: { outputPath: string; displayName: string }, seed: (edit: Edit) => Edit): void;
   /** Claude's call running now (label and tool), or null: the app shows where it works (Issue #1004). */
-  mcpBusy?(label: string | null, tool?: string | null): void;
+  mcpBusy?(label: string | null, tool?: string | null, client?: string): void;
   /** The Vibi.pro voice studio (#632): narration in an ElevenLabs or MiniMax voice. */
   vibi?: VibiStudio;
 };
@@ -91,7 +91,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
           <button id="docu-tab-setup-btn" type="button" role="tab" data-tab="setup" aria-controls="docu-tab-setup" aria-selected="true">Dự án</button>
           <button id="docu-tab-script-btn" type="button" role="tab" data-tab="script" aria-controls="docu-tab-script" aria-selected="false">Kịch bản</button>
           <button id="docu-tab-produce-btn" type="button" role="tab" data-tab="produce" aria-controls="docu-tab-produce" aria-selected="false">Dựng phim</button>
-          <button id="docu-tab-claude-btn" type="button" role="tab" data-tab="claude" aria-controls="docu-tab-claude" aria-selected="false">Claude</button>
+          <button id="docu-tab-claude-btn" type="button" role="tab" data-tab="claude" aria-controls="docu-tab-claude" aria-selected="false">Agent</button>
         </div>
         <div id="docu-tab-setup" class="tab-panel" role="tabpanel" aria-labelledby="docu-tab-setup-btn">
           <div class="tab-scroll">
@@ -233,15 +233,15 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
         </div>
         <div id="docu-tab-claude" class="tab-panel" role="tabpanel" aria-labelledby="docu-tab-claude-btn" hidden>
           <div class="tab-scroll">
-            <section id="docu-mcp-activity" class="docu-card docu-mcp-activity" aria-label="Claude đang làm qua MCP">
-              <div class="docu-mcp-head"><h3>Claude đang làm gì</h3><label class="docu-mcp-follow"><input id="docu-mcp-follow" type="checkbox" checked /> Theo dõi</label></div>
-              <p id="docu-mcp-current" class="docu-mcp-current" role="status" aria-live="polite">Chưa có hoạt động nào từ Claude.</p>
+            <section id="docu-mcp-activity" class="docu-card docu-mcp-activity" aria-label="Agent đang làm qua MCP">
+              <div class="docu-mcp-head"><h3>Agent đang làm gì</h3><label class="docu-mcp-follow"><input id="docu-mcp-follow" type="checkbox" checked /> Theo dõi</label></div>
+              <p id="docu-mcp-current" class="docu-mcp-current" role="status" aria-live="polite">Chưa có hoạt động nào từ agent.</p>
               <button id="docu-mcp-open" class="btn" type="button" hidden>Mở dự án đang làm</button>
               <ol id="docu-mcp-recent" class="docu-mcp-recent"></ol>
             </section>
             <section class="docu-card docu-narration docu-mcp" aria-labelledby="docu-mcp-title">
-              <h3 id="docu-mcp-title">Kết nối Claude (MCP)</h3>
-              <p class="hint">Cho Claude xem và chỉnh dự án: đọc dòng thời gian, đổi lát cắt, đặt nhãn tiếng Anh, chỉnh nhịp, xem khung hình, dựng lại và xuất CapCut. Sau mỗi lần cập nhật DubFlow, hãy thêm lại lệnh này.</p>
+              <h3 id="docu-mcp-title">Kết nối Claude hoặc Codex (MCP)</h3>
+              <p class="hint">Cho Claude hoặc Codex xem và chỉnh dự án: đọc dòng thời gian, đổi lát cắt, đặt nhãn tiếng Anh, chỉnh nhịp, xem khung hình, dựng lại và xuất CapCut. Codex (ứng dụng ChatGPT, Codex CLI): Cài đặt › Agent AI (MCP) › Thêm vào Codex. Sau mỗi lần cập nhật DubFlow, hãy thêm lại.</p>
               <label>Claude Code<textarea id="docu-mcp-code" rows="3" readonly></textarea></label>
               <button id="docu-mcp-copy-code" class="btn" type="button">Sao chép lệnh</button>
               <label>Claude Desktop (claude_desktop_config.json)<textarea id="docu-mcp-desktop" rows="6" readonly></textarea></label>
@@ -929,7 +929,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     } catch (error) { $("#docu-setup-state").textContent = error instanceof Error ? error.message : String(error); }
   }
 
-  // ---- What Claude does over MCP, live (the MCP server writes control/mcp-activity.json) ----
+  // ---- What the agent (Claude, Codex) does over MCP, live (the MCP server writes control/mcp-activity.json) ----
   let mcpSeen = "";
   const MCP_PROGRESS: Record<string, string> = { narrate: "docu_narration_status", plan_visuals: "docu_plan_status", render_rough_cut: "docu_render_status",
     adjust_pacing_and_transitions: "docu_plan_status" };
@@ -947,9 +947,9 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     let activity: McpActivity | null = null;
     try { activity = parseMcpActivity(await invoke("docu_mcp_activity")); } catch { return; }
     const current = activity?.current ?? null;
-    settings.mcpBusy?.(current ? current.label : null, current?.tool ?? null);
+    settings.mcpBusy?.(current ? current.label : null, current?.tool ?? null, current?.client ?? "");
     $("#docu-mcp-chip").hidden = !current;
-    $("#docu-mcp-chip-text").textContent = current ? `Claude đang làm: ${said(current.label)}` : "";
+    $("#docu-mcp-chip-text").textContent = current ? `${current.client || "Agent"} đang làm: ${said(current.label)}` : "";
     if (!activity) return;
     let progress = "";
     const command = current?.project ? MCP_PROGRESS[current.tool] : undefined;
@@ -960,7 +960,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
         if (status?.total) progress = ` · ${status.message ?? ""} (${status.done ?? 0}/${status.total})`;
       } catch { /* the project may not be readable yet */ }
     }
-    $("#docu-mcp-current").textContent = current ? `Đang làm: ${said(current.label)}${progress}` : "Không làm gì lúc này.";
+    $("#docu-mcp-current").textContent = current ? `${current.client ? `${current.client} đang làm` : "Đang làm"}: ${said(current.label)}${progress}` : "Không làm gì lúc này.";
     $("#docu-mcp-current").classList.toggle("busy", Boolean(current));
     const target = current?.project ?? activity.recent[0]?.project ?? null;
     $("#docu-mcp-open").hidden = !target || sameDir(target, selected?.dir);
