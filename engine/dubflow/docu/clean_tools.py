@@ -21,12 +21,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
-from . import (archives, clean, cta, filmqa, ingest, look, overlays, owntext, roughcut, sheets, shots, textcheck,
-               visual)
+from . import (archives, automix, clean, cta, filmqa, ingest, look, overlays, owntext, risks, roughcut, sheets, shots,
+               textcheck, variety, visual)
 from .project import DocuError, captions_name, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
 RENDERS = "renders"
@@ -525,6 +526,47 @@ def own_text(run: Path, film: Path, *, plan: dict[str, Any], inserts: Sequence[d
     return own
 
 
+def _mix_cues(run: Path, film: Path) -> list[float] | None:
+    """The film times of the render's sound effects (transition and UI cues of its audio mix report); None without a
+    report that lists them."""
+    receipt = _receipt(film)
+    report = receipt.get("audio_mix") if receipt else None
+    for path in () if isinstance(report, dict) else (work_dir(run) / "render" / automix.REPORT, run / "render" / automix.REPORT):
+        report = _json(path)
+        if isinstance(report, dict):
+            break
+    if not isinstance(report, dict) or not any(isinstance(report.get(bus), list) for bus in ("transitions", "ui")):
+        return None
+    return sorted(float(cue["at"]) for bus in ("transitions", "ui") for cue in report.get(bus) or []
+                  if isinstance(cue, dict) and isinstance(cue.get("at"), (int, float)) and not isinstance(cue.get("at"), bool))
+
+
+def film_variety(run: Path, film: Path, *, raw: dict[str, Any], inserts: Sequence[dict[str, Any]], plan: dict[str, Any],
+                 own: dict[str, Any], cuts: dict[str, list[float]], ffmpeg: Path) -> dict[str, Any]:
+    """check_film's variety check (#1259): ``variety.analyse`` of the film's plan (``plan``, CTA inserts in) with the
+    project's shot sizes and marks, the look scans' layouts, the narration as the film plays it and its measured
+    pauses (neither when the timeline changed since the plan), what the film drew (``own``) and its mix's sound
+    effects."""
+    path = run / "master_audio_timeline.json"
+    timeline = _json(path)
+    if isinstance(timeline, dict) and raw.get("timeline_sha256") and \
+            raw["timeline_sha256"] != hashlib.sha256(path.read_bytes()).hexdigest():
+        timeline = None
+    pauses = None
+    if isinstance(timeline, dict) and (run / "narration.wav").is_file():
+        try:
+            pauses = variety.film_pauses(variety.narration_silences(ffmpeg, run / "narration.wav"),
+                                         cta.shifts_of(inserts, audio=True))
+        except (OSError, subprocess.SubprocessError):
+            pauses = None
+    ids = [source["id"] for source in plan.get("sources", []) if isinstance(source, dict) and isinstance(source.get("id"), str)]
+    return variety.analyse(plan, sizes=visual.load_shot_sizes(run), marks=visual.load_shot_marks(run),
+                           layouts=risks._layouts(run, ids), cuts=cuts,
+                           timeline=cta.film_timeline(timeline, inserts) if isinstance(timeline, dict) else None,
+                           drawn=own.get("items"), cues=_mix_cues(run, film), language=str(own.get("language") or "en"),
+                           pauses=pauses)
+
+
 def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any = None, only_changed: Any = False,
                slices: Any = None, baseline: Any = None, language: Any = None, ffmpeg: Path, ffprobe: Path,
                readers: textcheck.Readers | None, cancelled: Callable[[], bool] = lambda: False,
@@ -559,9 +601,13 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
                                               reads=readers is not None)
     elif only_changed is True or named:
         partial, full_because = plan_partial(run, plan, basis, chosen, duration, named, reads=readers is not None)
+    cuts = _cuts(run, plan)
+    # The variety check (#1259) reads the plan, like continuity: always the whole film's.
+    found = (film_variety(run, film, raw=raw, inserts=inserts, plan=plan, own=own, cuts=cuts, ffmpeg=ffmpeg)
+             if "variety" in chosen and plan else None)
     result = filmqa.check(film, ffmpeg=ffmpeg, duration=duration, readers=readers, out=out, skip=_skip(run, film, duration),
                           checks=chosen, every=float(every or filmqa.READ_EVERY), intended=intended, cancelled=cancelled,
-                          plan=plan or None, cuts=_cuts(run, plan), partial=partial, basis=basis, own=own)
+                          plan=plan or None, cuts=cuts, partial=partial, basis=basis, own=own, variety=found)
     flow = result.get("continuity") or {}
     summary = dict(result["summary"])
     # Footage whose licence forbids commercial use (#1229): the film is not clean while any slice shows it.
@@ -601,6 +647,7 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
             "blur": (result.get("blur") or {}).get("intervals", [])[:60],
             "soft_slices": (result.get("blur") or {}).get("slices", [])[:60],
             "continuity": {key: flow.get(key, [])[:60] for key in ("splits", "jump_cuts", "short", "repeats")} if flow else {},
+            **({"variety": {**{key: found[key][:60] for key in variety.KEYS}, "numbers": found["numbers"]}} if found else {}),
             "language": result.get("language"), **({"english_text": english[:60]} if english is not None else {}),
             **({"cta_pictures": pictures} if pictures else {}),
             "report": str(out / "check.json"), "sheets": result["sheets"], **scope,
@@ -617,6 +664,12 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
                      "blur: blocky là khối nén 8 px do bản dựng (dựng lại lát đó), soft là khung/lát nhòe hơn chuẩn của "
                      "lát/phim (đổi cảnh). continuity: splits (A/B/A một cú máy), jump_cuts (nhảy trong một cú máy), short "
                      "(lát quá ngắn), repeats (cú máy chiếu lại) — lập lại kế hoạch hoặc thêm nguồn. "
+                     "variety: aerial_runs (chuỗi cảnh flycam quá 12 s hoặc quá 3 cú), water_runs (quá 2 cú flycam toàn "
+                     "nước), bare_spec (câu nhiều số liệu quá 6 s không có cảnh trung/cận, thẻ số hay slide), look_alike "
+                     "(cảnh trông như cảnh đã chiếu trong 60 s), bare_pauses (khoảng lặng quá 0,6 s trên chỗ nối hai "
+                     "cảnh flycam trần), insets/fog (đoạn nguồn gắn nhãn inset, fog), aerial_share (flycam quá 50 % "
+                     "phim hoặc 60 % một chương); cảnh chưa gắn cỡ (numbers.untagged) không được đoán: gắn bằng "
+                     "set_shot_sizes. "
                      "Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại"
                      + (". summary.nc_sources: lát dùng nguồn có giấy phép cấm dùng thương mại (NonCommercial); kênh có "
                         "kiếm tiền thì phải thay hết (plan_visuals {replace}, replace_timeline_clip)" if licensed else "")

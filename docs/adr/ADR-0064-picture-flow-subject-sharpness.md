@@ -195,3 +195,41 @@ A shot is a stretch between two scdet cuts. Two different shots can still show t
 - **Takes.** The take a run of slices carries on is not a repeat of itself: a slice starting `TAKE_GAP` (−0.6 to 1.2 s of source) after the one before it, in the same source, continues the take, across a cut too.
 - **Risk report.** `risks` reads the layouts and names a slice `look_alike` when it shows the picture of another shot of its source less than `REVISIT_GAP` after that shot left the screen. `verify_clean_plan` then replaces it like any other reason.
 - A source without a layout plans as before.
+
+## Amendment (#1259): the variety check
+
+`check_film` gains a seventh check, `variety` (`docu/variety.py`). Like continuity, it reads the plan the film was rendered from, so it always covers the whole film, partial and baseline checks included. It also reads the narration as the film plays it, `set_shot_sizes`' sizes and marks, the look scans' layouts, the film's own drawn words (`owntext.items`) and the mix report's sound effects.
+
+Findings, each making the film not clean:
+- **`aerial_runs`**: aerial shots in a row lasting over `AERIAL_SECONDS` (12 s) or more than `MAX_AERIAL_RUN` (3) shots. A slice that continues the one before it (same source, `JOIN`) is the same shot.
+- **`water_runs`**: more than `MAX_WATER_RUN` (2) water-only aerials in a row.
+- **`bare_spec`**: a spec sentence with a stretch over `SPEC_RELIEF` (6 s) of known non-relief footage. Relief is any of:
+  - a medium or close shot;
+  - a map or data slide;
+  - a number card, hero card or step banner the film drew.
+- **`look_alike`**: `risks.look_alike` over the whole film.
+- **`bare_pauses`**: a narration pause over 0.6 s whose cut joins two aerial shots, with nothing drawn over the pause (card, lower third, step, label, map, slide) and no sound effect from 0.5 s before it.
+  - Pauses are measured on `narration.wav` with FFmpeg `silencedetect` at −40 dB for 0.6 s, then moved to film times past the CTA inserts.
+  - A voice clip's own silent edges lengthen the timeline's gaps: on film 06 the timeline shows 3 gaps over 0.6 s while the narration has 62.
+  - Without the narration file, the timeline's gaps are used.
+- **`insets`**: footage marked `inset` (a burned-in inset, picture in picture or map strip at the frame edge).
+- **`fog`**: footage marked `fog` (a grey cloud or fog fly-through) held over 1 s.
+- **`aerial_share`**: aerial footage over 50 % of the film's picture time or 60 % of a chapter's.
+
+Marks are new tags in `set_shot_sizes` (`marks: [{start, end, mark}]`, `matcher.MARKS`), stored next to the sizes in `shot_sizes.json`. No detector finds insets or fog yet, so the check reports only what is marked. Footage without a size is never guessed:
+- it ends a run and a bare stretch;
+- it is neither aerial nor relief;
+- `numbers.untagged` gives its seconds, share and sources.
+
+Spec, pause and chapter checks need the timeline the plan was made from; when it changed, they are skipped (`numbers.timeline: false`).
+
+Check on film 06 (Pinglu Canal, `final-full`), with the feedback analysis's hand classes of its 341 slices as sizes. Each pair is analysis → check:
+
+| Measure | Analysis | Check |
+|---|---|---|
+| Longest aerial runs (s) | 85.01 / 65.27 / 51.45 / 44.15 | the same, at the same times |
+| Spec sentences | 38 | 38 |
+| Spec sentences with > 6 s and no relief | 27 | 28 |
+| Long pauses | 4.0 per minute, 45 s | 3.91 per minute, 44.7 s |
+| Long pauses on bare aerial cuts | 38 | 34 |
+| Aerial share | 78 % | 77 % |

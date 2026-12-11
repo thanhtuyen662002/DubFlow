@@ -147,6 +147,9 @@ SPLIT_WINDOW = 36.0
 # ground (interiors, caverns, archive), medium, close-up or detail.
 SIZES = ("aerial", "aerial_water", "ground_wide", "medium", "close")
 AERIAL = frozenset(("aerial", "aerial_water"))
+# What a shot size does not say (#1259, ``set_shot_sizes`` marks): a burned-in inset, picture in picture or map strip
+# at the frame edge, and a grey cloud or fog fly-through. check_film reports them.
+MARKS = ("inset", "fog")
 # A picture the eye can hold on to over a list of numbers (a generated picture counts too).
 RELIEF = frozenset(("medium", "close"))
 # The most aerial shots in a row, and the longest a run of them may last (feedback on films 01–06: runs of 23–29).
