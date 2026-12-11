@@ -386,7 +386,9 @@ class Planner:
         moods = {chapter.get("chapter_type"): chapter.get("recommended_bgm_mood") for chapter in self.script.get("chapters", [])}
         if chapters and chapters[0].get("chapter_type") == "HOOK":
             if moods.get("HOOK") in HUNTING_MOODS:
-                add("cinematic_braam_dark", 0.0, "transitions", "the hook opens")
+                # On the cut after the cold open (#1257) when the film opens on one.
+                cut = overlays.opening(plan)
+                add("cinematic_braam_dark", cut, "transitions", "the cut after the cold open" if cut else "the hook opens")
             hook_end = float(chapters[0].get("end") or chapters[0].get("slot_end") or 0.0)
             length = self._length("riser_tension_3s")
             if hook_end > length + 1.0:

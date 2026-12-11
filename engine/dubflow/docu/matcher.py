@@ -130,6 +130,8 @@ FLAGS = tuple(FLAG_NOTES)
 DROPPED_NOTE = "Bỏ đoạn gợi ý của nguồn {sources} vì nguồn quay chủ thể khác mà cảnh không nhắc tới"
 CROSSED_NOTE = "Một lát cắt phải vắt qua điểm chuyển cảnh của nguồn vì không còn cú máy nào đủ dài"
 FOOTAGE = "footage"
+# The flag of the cold open's slice (#1257).
+COLD_OPEN = "cold_open"
 # A pan this fast (frame widths per second) has a direction worth keeping.
 PAN = 0.03
 # Source seconds fresh footage keeps away from every other slice of the same source (#1215).
@@ -283,13 +285,15 @@ class Ref:
 
 @dataclass(frozen=True)
 class Insert:
-    """A generated picture (``kind``: map, infographic) ``duration`` long, ``offset`` seconds into the scene's slot."""
+    """A generated picture (``kind``: map, infographic) ``duration`` long, ``offset`` seconds into the scene's slot; or
+    a given take (``FOOTAGE``: the cold open, #1257) of ``source_id`` from ``start``."""
     kind: str
     offset: float
     duration: float
     ref: str = ""
-    # The footage source whose picture the graphic may use as its background.
+    # The footage source whose picture the graphic may use as its background (a take: the source it shows).
     source_id: str = ""
+    start: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -733,7 +737,16 @@ def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene
         slices: list[Slice] = []
         minimum = shortest(scene.max_slice)
         for seg_start, seg_end, insert in _segments(scene):
-            if insert is not None:
+            if insert is not None and insert.kind == FOOTAGE and insert.source_id in every:
+                # The cold open (#1257): the given take, a showing like any other slice.
+                length = round(seg_end - seg_start, 3)
+                piece = Slice(insert.source_id, round(insert.start, 3), round(insert.start + length, 3),
+                              round(seg_start, 3), 0, flags=(COLD_OPEN,))
+                slices.append(piece)
+                used.add(piece.source_id, piece.start, piece.end)
+                flow.add(every[piece.source_id], piece)
+                continue
+            if insert is not None and insert.kind != FOOTAGE:
                 piece = Slice(insert.source_id, 0.0, round(seg_end - seg_start, 3), round(seg_start, 3), 0, kind=insert.kind, ref=insert.ref)
                 slices.append(piece)
                 flow.break_run(seg_end)
@@ -741,7 +754,8 @@ def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene
             at, remaining = seg_start, seg_end - seg_start
             while remaining > EPSILON:
                 choice = None
-                first = not any(piece.kind == FOOTAGE for piece in slices)
+                # The scene's first planned shot (held in the hook); the cold open before it does not count.
+                first = not any(piece.kind == FOOTAGE and COLD_OPEN not in piece.flags for piece in slices)
                 target = _targets(scene, counter, remaining, minimum, first)
                 for rules in PASSES:
                     pool = every if rules.free else usable

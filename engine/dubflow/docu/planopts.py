@@ -21,11 +21,14 @@ STILL_MOTIONS = ("auto",) + motion.PRESETS
 SCREEN_SPEED = (0.5, 3.0)
 SPEED_LIMITS = (0.25, 4.0)
 MAX_ROUTES_LIMIT = 6
+# The cold open (#1257): a take of COLD_OPEN_LENGTH s at 0.0, before the hook's establishing shot.
+COLD_OPEN_LENGTH = (3.0, 5.0)
+COLD_OPEN_MODES = ("off", "auto")
 STILL_AMOUNT_RANGE = (0.02, motion.MAX_AMOUNT)
 
 DEFAULTS: dict[str, Any] = {"fly_in": True, "max_slides": None, "card_slides": True, "max_routes": routemap.MAX_ROUTES,
                             "route_look": "satellite", "still_motion": "auto", "still_amount": motion.STILL_AMOUNT,
-                            "screen_speed": list(SCREEN_SPEED)}
+                            "screen_speed": list(SCREEN_SPEED), "cold_open": "off"}
 
 ABOUT: dict[str, dict[str, Any]] = {
     "fly_in": {"type": "boolean",
@@ -51,6 +54,16 @@ ABOUT: dict[str, dict[str, Any]] = {
                      "minimum": SPEED_LIMITS[0], "maximum": SPEED_LIMITS[1],
                      "about": "[slowest, fastest] a tutorial step plays at to fit its narration: shorter steps hold their "
                               "last frame, longer ones are cut"},
+    "cold_open": {"type": ["string", "object"],
+                  "properties": {"source_id": {"type": "string"}, "start": {"type": "number", "minimum": 0},
+                                 "length": {"type": "number", "minimum": COLD_OPEN_LENGTH[0],
+                                            "maximum": COLD_OPEN_LENGTH[1]}},
+                  "required": ["source_id", "start", "length"], "additionalProperties": False,
+                  "about": "A 3-5 s take played at 0.0, before the hook's held establishing shot; the braam hits on the "
+                           "cut after it, and the hero card and the satellite fly-in come after it. off: none; auto: "
+                           "the hook's cited footage, the clean non-aerial take with the most camera motion (the look "
+                           "scan's motion, the shot sizes of set_shot_sizes), widened to its shot; or {source_id, "
+                           "start, length} in source seconds"},
 }
 
 
@@ -69,6 +82,8 @@ def checked(name: str, value: Any) -> Any:
         if not isinstance(value, bool):
             raise DocuError(f"{name} phải là true hoặc false")
         return value
+    if name == "cold_open":
+        return _cold_open(value)
     if "enum" in about:
         if value not in about["enum"]:
             raise DocuError(f"{name} phải là một trong {', '.join(about['enum'])}")
@@ -87,6 +102,18 @@ def checked(name: str, value: Any) -> Any:
             raise DocuError(f"{name} phải là số nguyên")
         return int(value)
     return round(float(value), 4)
+
+
+def _cold_open(value: Any) -> Any:
+    if value in COLD_OPEN_MODES:
+        return value
+    if (isinstance(value, dict) and set(value) == {"source_id", "start", "length"} and isinstance(value["source_id"], str)
+            and value["source_id"] and _number(value["start"]) and value["start"] >= 0 and _number(value["length"])
+            and COLD_OPEN_LENGTH[0] <= value["length"] <= COLD_OPEN_LENGTH[1]):
+        return {"source_id": value["source_id"], "start": round(float(value["start"]), 3),
+                "length": round(float(value["length"]), 3)}
+    raise DocuError(f"cold_open là off, auto hoặc {{source_id, start, length {COLD_OPEN_LENGTH[0]:g}–"
+                    f"{COLD_OPEN_LENGTH[1]:g} s}}")
 
 
 def load(run_dir: Path) -> dict[str, Any]:

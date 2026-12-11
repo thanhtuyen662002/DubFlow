@@ -341,8 +341,8 @@ def graphic_events(script: dict[str, Any], timeline: dict[str, Any], plan: dict[
     bar = max((roughcut._even(float(item["framing"].get("letterbox") or 0.0) * roughcut.HEIGHT)
                for item in plan.get("sources", []) if isinstance(item.get("framing"), dict) and item["framing"].get("letterbox")), default=0)
     # A scene shown as a data slide a slice still draws gets no card, as in the render (#1173).
-    return overlays.clear_spans(overlays.graphic_events(script, timeline, bar, roughcut.slide_scenes(plan), language),
-                                roughcut.generated_spans(plan))
+    return overlays.clear_spans(overlays.graphic_events(script, timeline, bar, roughcut.slide_scenes(plan), language,
+                                                        overlays.opening(plan)), roughcut.generated_spans(plan))
 
 
 def text_items(events: Sequence[overlays.Event]) -> list[dict[str, Any]]:

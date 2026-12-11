@@ -742,8 +742,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                   default=0)
         drawn = _drawn(plan)
         # A scene shown as a data slide does not also get its number card (Tier-3).
-        events = overlays.clear_spans(overlays.all_events(run_dir, script, timeline, options, bar, slide_scenes(plan), spec.language),
-                                      generated_spans(plan))
+        events = overlays.clear_spans(overlays.all_events(run_dir, script, timeline, options, bar, slide_scenes(plan), spec.language,
+                                                          overlays.opening(plan)), generated_spans(plan))
         scene_of = {id(piece): (scene["scene_id"], index) for scene in plan["scenes"] for index, piece in enumerate(scene["slices"])}
         encoder = encoders[0]
         parts: list[str] = []

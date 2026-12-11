@@ -164,13 +164,23 @@ def step_lines(text: str) -> str:
     return " ".join(words[:best]) + "\n" + " ".join(words[best:])
 
 
+def opening(plan: dict[str, Any] | None) -> float:
+    """When the plan's cold open (#1257) cuts to the film's first planned shot; 0.0 without one."""
+    cold = (plan or {}).get("cold_open")
+    try:
+        return float(cold["length"]) if isinstance(cold, dict) else 0.0
+    except (KeyError, TypeError, ValueError):
+        return 0.0
+
+
 def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, skip: frozenset[str] = frozenset(),
-                   language: str = "en") -> list[Event]:
+                   language: str = "en", opening: float = 0.0) -> list[Event]:
     """The script's on-screen graphics while their scene is narrated; inside the picture when there are letterbox bars.
 
     Scenes in ``skip`` show their figure as a full-screen data slide (Tier-3), so their card is not drawn. A STEP
     (#1201) is a large banner for its whole scene: "STEP n" ("SCHRITT n") over its instruction, numbered in film order
-    unless its value is the number."""
+    unless its value is the number. Nothing starts before ``opening`` (the cold open's cut, #1257): the first scene's
+    cards go on the shot after it."""
     times = {scene["scene_id"]: scene for scene in timeline.get("scenes", [])}
     events: list[Event] = []
     steps = 0
@@ -182,7 +192,7 @@ def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, s
             if not isinstance(graphic, dict) or not timed or (scene.get("scene_id") in skip and graphic.get("type") != "LOWER_THIRD"):
                 continue
             title, value, subtext = (str(graphic.get(key) or "").strip() for key in ("title", "value", "subtext"))
-            begin = float(timed["start"])
+            begin = max(float(timed["start"]), opening)
             stop = float(timed.get("slot_end") or timed["end"])
             if graphic.get("type") == "STEP":
                 steps += 1
@@ -255,9 +265,9 @@ def clear_spans(events: Sequence[Event], spans: Sequence[tuple[float, float]]) -
 
 
 def all_events(run_dir: Path, script: dict[str, Any], timeline: dict[str, Any], options: dict[str, Any], bar: int,
-               skip: frozenset[str] = frozenset(), language: str = "en") -> list[Event]:
+               skip: frozenset[str] = frozenset(), language: str = "en", opening: float = 0.0) -> list[Event]:
     """The cards and, when burned in, the captions of the film's language (``captions_de.srt`` for a German film)."""
-    events = graphic_events(script, timeline, bar, skip, language) if options["graphics"] else []
+    events = graphic_events(script, timeline, bar, skip, language, opening) if options["graphics"] else []
     if options["captions"]:
         try:
             events += caption_events((run_dir / captions_name(language)).read_text(encoding="utf-8"), options.get("caption_size", "normal"))
