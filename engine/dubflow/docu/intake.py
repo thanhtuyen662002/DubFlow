@@ -20,7 +20,7 @@ import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
-from . import archives, context, narration, script, stills, transcribe, units
+from . import archives, context, filmvoice, narration, script, stills, transcribe, units
 from .project import (FRAMING_PRESETS, IMAGE_SUFFIXES, LANGUAGES, MAX_POOL, MAX_SOURCES, MIN_SOURCES, DocuError, load_spec,
                       script_path, spec_path, work_dir, write_json)
 from .script import CHAPTERS
@@ -594,6 +594,9 @@ def narrate(run: Path, *, app_root: Path, model_root: Path, ffmpeg: Path, voice:
         raise DocuError("Phim tiếng Đức cần giọng đọc đám mây đọc được tiếng Đức: gọi narrate với voice_service (ElevenLabs "
                         "hoặc Vibi.pro, language_code de); giọng Kokoro trên máy chỉ đọc tiếng Anh")
     value = script.load_draft(script_path(run))
+    wrong = filmvoice.problem(None, "en", value)  # #1281: a German script and the English voices on this computer
+    if wrong:
+        raise DocuError(wrong)
     profile = app_root / kokoro.PROFILE_PATH
     producer = hashlib.sha256(profile.read_bytes()).hexdigest() if profile.is_file() else ""
 

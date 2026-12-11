@@ -26,7 +26,7 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
-from . import (archives, automix, clean, cta, filmqa, ingest, look, overlays, owntext, risks, roughcut, sheets, shots,
+from . import (archives, automix, clean, cta, filmqa, filmvoice, ingest, look, overlays, owntext, risks, roughcut, sheets, shots,
                textcheck, variety, visual)
 from .project import DocuError, captions_name, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
@@ -620,6 +620,10 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
     faulty = [item for item in pictures if item["reasons"]]
     if faulty:
         summary.update(cta_pictures=len(faulty), clean=False)
+    # The narration's voice (#1281): the wrong language, or not the project profile's voice, leaves the film unclean.
+    voiced = filmvoice.report(run, load_spec(spec_path(run)).language)
+    if voiced["voice_findings"]:
+        summary.update(voice=len(voiced["voice_findings"]), clean=False)
     flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")],
                 **({"inherited": True} if item.get("inherited") else {})}
                for item in result.get("reads", [])]
@@ -650,6 +654,8 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
             **({"variety": {**{key: found[key][:60] for key in variety.KEYS}, "numbers": found["numbers"]}} if found else {}),
             "language": result.get("language"), **({"english_text": english[:60]} if english is not None else {}),
             **({"cta_pictures": pictures} if pictures else {}),
+            "narration_voice": voiced["narration_voice"], "project_voice": voiced["project_voice"],
+            **({"voice_findings": voiced["voice_findings"]} if voiced["voice_findings"] else {}),
             "report": str(out / "check.json"), "sheets": result["sheets"], **scope,
             "note": ("baseline: chỉ đọc lại phần khác bản dựng nền (checked: lát có hình khác, bản đồ, slide số liệu, CTA, "
                      "chỗ nối lệch; chữ của phim như thẻ số, lower third chỉ đọc chữ), phần còn lại mang kết quả của lần "
@@ -673,6 +679,8 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
                      "Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại"
                      + (". summary.nc_sources: lát dùng nguồn có giấy phép cấm dùng thương mại (NonCommercial); kênh có "
                         "kiếm tiền thì phải thay hết (plan_visuals {replace}, replace_timeline_clip)" if licensed else "")
+                     + (". voice_findings: lời đọc sai ngôn ngữ phim hoặc không phải giọng của hồ sơ dự án: narrate lại "
+                        "(profile nếu cần), rồi set_cta và dựng lại" if voiced["voice_findings"] else "")
                      + (". cta_pictures: hình dưới CTA phạm luật như một lát cắt (reasons: face/presenter là người, phỏng "
                         "vấn; banned, mark, blocked, crossed, nc, no_crop): dựng lại để CTA chọn cảnh khác, hoặc đổi lát "
                         "ngay trước CTA (replace_timeline_clip) để CTA nối tiếp cú máy đó" if faulty else ""))}

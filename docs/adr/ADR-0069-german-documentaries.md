@@ -101,6 +101,45 @@ from the timeline, a hand-kept euro rate and DACH landmarks in a profile note. T
    - **Editor and CapCut:** the editor (`edit.rs`) opens the film's captions file (`docu::captions_file`, which reads
      spec.json). The CapCut note names `captions_de.srt` for a German film.
 
+### Amendment (#1281): the project's own voice
+
+An agent narrated the Mega Project's German films DE 06–10 with Warren, the English profile's voice (`language_code`
+en). The app had that profile active, and `narrate` read whichever profile was active. Nothing refused it, because:
+- a German film reads German whatever the voice says;
+- German text passes the English letter check.
+
+The CTA lines are read in the narration's own voice, so they followed it.
+
+- **The project's profile.** A project keeps its own settings profile in `.dubflow-work/film_voice.json`: the profile
+  id and name, its cloud voice as last seen, who bound it, and the voice narrate last handed on. It is set by:
+  - `create_project`: `profile`, default the active profile;
+  - `set_film_language`: `profile`. Without one it keeps the project's profile while that voice speaks the new language,
+    else takes the active profile when its voice does, else keeps the profile and answers `voice_warning`;
+  - `narrate`: `profile`.
+
+  A project made before this has no profile file. Its first narrate binds the active profile.
+- **Narrate reads that profile.**
+  - `tool_voice` reads the project profile's cloud voice switch and settings.
+  - The inbox request names the profile (`profile`, allowed for `docu_narrate` only).
+  - The app reads that profile's stored settings (`profiles.settingsFor`), as it already did for a queued video of another
+    profile, instead of the active one.
+  - A deleted profile is refused until `profile` names another.
+- **The voice must speak the film's language** (`filmvoice.problem`). Narrate refuses when:
+  - a non-English film is given a voice whose own language is another one (an English voice on a German film; an
+    ElevenLabs Multilingual voice reads the text's own language and passes);
+  - the script is plainly in English or German (at least 12 short function words of one language, 4 times as many as
+    of the other) and the voice reads the other one.
+
+  The MCP server checks this before the request reaches the app, and the engine checks it again for a narration the
+  app starts. A German voice on an English project with a German script (#1175) still passes. The page keeps its rule
+  of sending `language_code` de for a German film; the person narrating there sees the voice they chose.
+- **Reports.**
+  - `inspect_timeline_state` and `check_film` give `narration_voice` and `project_voice`. `narration_voice` is the
+    timeline's voice, with a cloud narration's `vibi_voice.json`: name, id, provider, model and language.
+  - They give `voice_findings` when the narration is in English on a German film (or in German on an English one), or
+    is not the project profile's voice.
+  - A finding leaves check_film's summary unclean (`summary.voice`).
+
 ## Compatibility
 
 - No durable schema version changes: `"language"` is an optional key that only a German project has. A German spec
@@ -108,6 +147,8 @@ from the timeline, a hand-kept euro rate and DACH landmarks in a profile note. T
   check and narrate it as English.
 - English projects, briefs, checks, narration cache keys and `captions_en.srt` are byte-for-byte as before.
 - An earlier page sends no `filmLanguage`. `docu_create` reads a missing value as English.
+- `film_voice.json` (#1281) is new and optional; an earlier DubFlow ignores it. An earlier app refuses a narration
+  request that names `profile` (an unknown envelope field) with a reason, so it is never read in the wrong voice.
 
 ## Consequences
 

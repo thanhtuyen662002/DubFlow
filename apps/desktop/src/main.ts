@@ -1452,7 +1452,10 @@ async function takeInbox(): Promise<void> {
     for (const run of parseAgentRuns(taken)) {
       let report: Record<string, unknown>;
       try {
-        const start = runCommand(run, loadVibiChoice(), cpuOnly());
+        // A documentary narration reads with its project's own profile's voice (#1281), never just the active one.
+        const store = profiles && run.profile && run.profile !== profiles.id
+          ? (await profiles.settingsFor(run.profile)).store : window.localStorage;
+        const start = runCommand(run, loadVibiChoice(store), cpuOnly());
         report = "refused" in start ? { state: "REJECTED", message: start.refused }
           : startedReport(run, await invoke<unknown>(start.command, start.args));
       } catch (error) {

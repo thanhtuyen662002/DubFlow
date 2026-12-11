@@ -20,7 +20,7 @@ import stat
 import subprocess
 from typing import Any, Callable
 
-from . import archives, capcut_draft, clean, infographic, matcher, planopts, risks, roughcut, routemap, sheets, visual
+from . import archives, capcut_draft, clean, filmvoice, infographic, matcher, planopts, risks, roughcut, routemap, sheets, visual
 from . import script as docu_script
 from .project import DocuError, load_spec, script_path, spec_path, work_dir, write_json
 from .script import CHAPTERS
@@ -204,6 +204,8 @@ def inspect(run: Path) -> dict[str, Any]:
     return {"project": str(run), "title": script.get("project_title") or spec.title, "framing": spec.cinematic_framing_preset,
             "narration_seconds": timeline.get("duration"),
             **({"narration_pace": timeline["pace"]} if isinstance(timeline.get("pace"), dict) else {}),
+            # #1281: the voice that read the narration beside the project's own profile voice, and what differs.
+            **filmvoice.report(run, spec.language),
             "sources": [{"source_id": item["id"], "duration": item["duration"], "framing": item.get("framing"),
                          **({"kind": item["kind"]} if item.get("kind") else {}),
                          **({"picture_size": item["still"]["size"]} if isinstance(item.get("still"), dict) else {}),
