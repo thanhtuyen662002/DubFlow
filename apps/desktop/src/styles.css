@@ -1971,10 +1971,10 @@ label.cover-docu-row { justify-content: flex-start; cursor: pointer; }
 .agent-mcp-field-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 13px; }
 .agent-mcp-field-actions { display: flex; flex: none; flex-wrap: wrap; gap: 8px; }
 .agent-mcp-field[hidden] { display: none; }
-.agent-mcp-codex-state { margin: 0; color: var(--text-2); font-size: 12.5px; overflow-wrap: anywhere; }
-.agent-mcp-codex-state:empty { display: none; }
-.agent-mcp-codex-state[data-state="current"] { color: var(--ok, oklch(0.72 0.14 150)); }
-.agent-mcp-codex-state[data-state="limited"], .agent-mcp-codex-state[data-state="other"], .agent-mcp-codex-state[data-state="unreadable"] { color: var(--warn); }
+.agent-mcp-client-state { margin: 0; color: var(--text-2); font-size: 12.5px; overflow-wrap: anywhere; }
+.agent-mcp-client-state:empty { display: none; }
+.agent-mcp-client-state[data-state="current"] { color: var(--ok, oklch(0.72 0.14 150)); }
+.agent-mcp-client-state[data-state="limited"], .agent-mcp-client-state[data-state="other"], .agent-mcp-client-state[data-state="unreadable"] { color: var(--warn); }
 .agent-mcp textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--canvas);
   color: var(--text); font: 11.5px/1.4 ui-monospace, Consolas, monospace; resize: vertical; }
 

@@ -210,6 +210,10 @@ const codexMockConfig = [
   'env_vars = ["DUBFLOW_THREADS"]', "startup_timeout_sec = 60", "tool_timeout_sec = 3600", "tool_input_schema_max_bytes = 32768",
   'default_tools_approval_mode = "approve"', "", "[mcp_servers.dubflow.env]", "PYTHONPATH = 'D:\\Tools\\DubFlow\\versions\\1.1.47\\app'", "",
 ].join("\n");
+// … › Antigravity: the entry for ~/.gemini/config/mcp_config.json and its allow rule (not added until "Thêm vào Antigravity").
+let antigravityMockAdded = false;
+const antigravityMockConfig = JSON.stringify({ mcpServers: { dubflow: { command: "D:\\Tools\\DubFlow\\versions\\1.1.47\\runtime\\python.exe",
+  args: ["-B", "-m", "engine.dubflow.mcp"], env: { PYTHONPATH: "D:\\Tools\\DubFlow\\versions\\1.1.47\\app" }, timeoutSeconds: 3600 } } }, null, 2);
 /** Documentaries split into layers in Chỉnh sửa (Issue #525): rendered clean since. */
 const docuSplit = new Set<string>();
 function previewRender(dir: string): Record<string, unknown> {
@@ -653,6 +657,13 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
       version: codexMockAdded ? "1.1.47" : "1.1.46" } } as T;
     case "codex_mcp_install": codexMockAdded = true; return { path: "C:\\Users\\demo\\.codex\\config.toml", backup: "C:\\Users\\demo\\.codex\\config.toml.dubflow-bak", replaced: true,
       codex: { state: "current", path: "C:\\Users\\demo\\.codex\\config.toml", version: "1.1.47" } } as T;
+    case "antigravity_mcp_connection": return { config: antigravityMockConfig,
+      antigravity: antigravityMockAdded ? { state: "current", path: "C:\\Users\\demo\\.gemini\\config\\mcp_config.json", version: "1.1.47" }
+        : { state: "missing", path: "C:\\Users\\demo\\.gemini\\config\\mcp_config.json" } } as T;
+    case "antigravity_mcp_install": antigravityMockAdded = true; return { path: "C:\\Users\\demo\\.gemini\\config\\mcp_config.json",
+      backup: "C:\\Users\\demo\\.gemini\\config\\mcp_config.json.dubflow-bak", replaced: false,
+      allowed_in: ["C:\\Users\\demo\\.gemini\\config\\config.json"],
+      antigravity: { state: "current", path: "C:\\Users\\demo\\.gemini\\config\\mcp_config.json", version: "1.1.47" } } as T;
     case "docu_render_cancel": { const run = docuRenders.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }
     case "docu_plan_cancel": { const run = docuPlans.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }
     case "docu_narration_cancel": { const run = docuNarration.get(String(args.dir)); if (run) run.cancelled = true; return undefined as T; }

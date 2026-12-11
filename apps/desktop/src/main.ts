@@ -2226,7 +2226,7 @@ $("#media-col .queue-col-head").after($("#link-form"));
 if (openedMedia.notice) showError(openedMedia.notice);
 const docu = mountDocu(invoke, claudeKey, { jobs: () => queue.getSnapshot().jobs, outputRoot, roots: outputRoots, mediaUrl: playableUrl, vibi: vibiStudio,
   edit: (video, seed) => void editVideo({ id: video.outputPath, kind: "docu", outputPath: video.outputPath, displayName: video.displayName, seed }, "docu"),
-  // An agent (Claude, Codex) working over MCP: a pulsing dot, wherever the user is, on the page of the tool it runs (Issue #1004).
+  // An agent (Claude, Codex, Antigravity) working over MCP: a pulsing dot, wherever the user is, on the page of the tool it runs (Issue #1004).
   mcpBusy: (label, tool, client) => {
     const busy = label ? navOfTool(tool) : null;
     for (const id of AGENT_NAV) {
@@ -2238,7 +2238,7 @@ const docu = mountDocu(invoke, claudeKey, { jobs: () => queue.getSnapshot().jobs
     }
   },
 });
-// Cài đặt › Agent AI (MCP): connecting Claude or Codex to all of DubFlow, and what it is doing (Issue #1004).
+// Cài đặt › Agent AI (MCP): connecting Claude, Codex or Antigravity to all of DubFlow, and what it is doing (Issue #1004).
 // "Mở <trang>" on the agent's status card leaves Cài đặt for the page the agent works on.
 mountAgentSettings(invoke, (nav) => {
   closeSettings();
