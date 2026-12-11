@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { agentJobPlan, isAgentJob, parseInboxRequests } from "../src/features/queue/inbox.ts";
+import { agentJobPlan, INBOX_STUCK_MS, InboxGate, isAgentJob, parseInboxRequests } from "../src/features/queue/inbox.ts";
 import { FIRST_RUN_DEFAULTS } from "../src/features/queue/defaults.ts";
 import { MemorySnapshotStorage, QueueController } from "../src/features/queue/model.ts";
 import { AI_CONTEXT_KEY, setKeysClosed, unattendedAiContext } from "../src/features/ai/ai_context.ts";
@@ -82,3 +82,24 @@ assert.equal(unattendedAiContext(session, store("on")), "off", "a run with its k
 setKeysClosed(false);
 
 console.log("inbox tests passed");
+
+// 5. A look at the inbox that never ends no longer stops it for good (Issue #1273): the next goes ahead after
+//    INBOX_STUCK_MS, and a stalled look that ends late does not unlock a newer one.
+{
+  const gate = new InboxGate();
+  const first = gate.start(1_000);
+  assert.equal(first, 1);
+  assert.equal(gate.start(5_000), null, "one look at a time");
+  gate.finish(first);
+  const second = gate.start(9_000);
+  assert.equal(second, 2);
+  assert.equal(gate.start(9_000 + INBOX_STUCK_MS - 1), null);
+  const third = gate.start(9_000 + INBOX_STUCK_MS);
+  assert.equal(third, 3, "a look stuck for INBOX_STUCK_MS lets the next start");
+  assert.equal(gate.stalls, 1);
+  assert.equal(gate.lastStallMs, INBOX_STUCK_MS);
+  gate.finish(second);
+  assert.equal(gate.start(9_000 + INBOX_STUCK_MS + 4_000), null, "the stuck look ending late leaves the newer one running");
+  gate.finish(third);
+  assert.equal(gate.start(9_000 + INBOX_STUCK_MS + 8_000), 4);
+}

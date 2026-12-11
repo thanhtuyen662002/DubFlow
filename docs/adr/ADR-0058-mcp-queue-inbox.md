@@ -36,6 +36,21 @@ The MCP server does not start dubbing jobs. It **asks the running app** to queue
    otherwise offline.
 4. The MCP server reads progress from the supervisor's own status file, `control\jobs\<id>.json`. Before the app has
    started the job, it reports `WAITING_FOR_APP` (request still in the inbox) or `QUEUED` (accepted, waiting its turn).
+5. **Amendment (#1273).** On 2026-12-12 the 1.2.32 app stayed open but took no request for three hours. Every agent
+   saw only `WAITING_FOR_APP`, and the poll left no trace of why it stopped. Three changes:
+   - **Heartbeat.** Each `take_inbox` writes `control\app.json`: pid, version, and `seen_at` in Unix seconds, at most
+     every 10 s, beside the inbox and never in it. Every answer for a waiting request
+     (`engine/dubflow/mcp/appseen.py`) adds `app_last_looked_s` and says which of these holds:
+     - the app looks within 60 s and takes the request in seconds;
+     - its process still runs but stopped looking (`app_stalled`: restart it);
+     - it was closed (`app_closed`).
+
+     A new request's answer carries this as `app` when nobody is taking requests.
+   - **Stuck look.** A look that never ends (a host call or profile poll that never settles) no longer blocks the
+     inbox for good. After 120 s the next look goes ahead (`InboxGate`). The host moves each request aside as it hands
+     it over, so two looks never take the same one.
+   - **Catalog retry.** A voice catalog that failed to load is asked for again every 15 s, instead of keeping the
+     inbox closed until a restart.
 
 ## Consequences
 

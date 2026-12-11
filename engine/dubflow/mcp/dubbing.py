@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from engine.dubflow.docu.project import DocuError, write_json
-from engine.dubflow.mcp import profiles, voices as cloud_voices
+from engine.dubflow.mcp import appseen, profiles, voices as cloud_voices
 
 SCHEMA_VERSION = 1
 ID = re.compile(r"^mcp-[0-9a-z-]{8,64}$")
@@ -64,7 +64,9 @@ TOOLS = [
            "voice_service": cloud_voices.VOICE_SERVICE_ARG, "voice_key": cloud_voices.VOICE_KEY_ARG},
           ["video"]),
     _tool("get_dubbing_job", "State of a dubbing request: WAITING_FOR_APP, QUEUED, RUNNING (with percent), COMPLETED (with the MP4 and "
-          "its folder), FAILED, CANCELLED, BLOCKED_NEEDS_ACTION, or REJECTED (with the reason), plus the app's message.",
+          "its folder), FAILED, CANCELLED, BLOCKED_NEEDS_ACTION, or REJECTED (with the reason), plus the app's message. While "
+          "it waits: app_last_looked_s (when the app last took its inbox), app_stalled (open but no longer taking requests: "
+          "ask the user to restart DubFlow) or app_closed.",
           {"id": _ID_ARG}, ["id"], read_only=True),
     _tool("list_dubbing_jobs", "Dubbing requests made through MCP, newest first, with their state (edit requests: get_edit_job).", {}, [],
           read_only=True),
@@ -119,6 +121,7 @@ def queue_dubbing_job(args: dict[str, Any], *, data_root: Path, voices: Callable
                "options": options, **({"profile": profile["id"]} if profile else {})}
     write_json(_inbox(data_root) / f"{job_id}.json", request)
     return {"id": job_id, "state": "WAITING_FOR_APP", "video": video, **({"profile": profile["name"]} if profile else {}),
+            **appseen.submitted(data_root),
             "next": "get_dubbing_job. DubFlow must be open: it takes the request within seconds and runs it in Hàng đợi after "
                     "the videos ahead of it."}
 
@@ -183,7 +186,7 @@ def _job(job_id: str, request: dict[str, Any], *, data_root: Path) -> dict[str, 
     if (inbox / "accepted" / f"{job_id}.json").is_file():
         return {**base, "state": "QUEUED", "message": "Đã vào Hàng đợi; chờ các video trước chạy xong"}
     if (inbox / f"{job_id}.json").is_file():
-        return {**base, "state": "WAITING_FOR_APP", "message": "Chờ DubFlow nhận yêu cầu: hãy mở ứng dụng DubFlow"}
+        return {**base, "state": "WAITING_FOR_APP", **appseen.waiting(data_root)}
     raise DocuError("Không có yêu cầu lồng tiếng này")
 
 

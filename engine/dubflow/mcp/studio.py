@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from engine.dubflow.docu.project import DocuError, write_json
-from engine.dubflow.mcp import voices as cloud_voices
+from engine.dubflow.mcp import appseen, voices as cloud_voices
 
 PRODUCT_PREFIX = "Ban hang - "
 _RUN = re.compile(r"^run-[0-9a-f]{12}$")
@@ -520,6 +520,7 @@ def _app_request(request: dict[str, Any], data_root: Path, now: Any, token: Any,
     what = " and ".join(part for part in ("the AI chosen in Bán hàng" if "mastering" in request else "",
                                           "the profile's cloud voice (the key whose credits cover the run)" if voice else "") if part)
     return {"request": job_id, "state": "WAITING_FOR_APP", "videos_planned": len(request["variants"]), "template": request["template"],
+            **appseen.submitted(data_root),
             "next": f"get_product_video with request: this id. DubFlow must be open; it starts the render within seconds with {what} "
                     "(the keys stay in the app), then request_state is STARTED with the run."}
 
@@ -648,7 +649,7 @@ def product_render_request(data_root: Path, value: Any) -> dict[str, Any]:
         raise DocuError("request phải là mã mcp-… mà create_product_video trả về")
     inbox = data_root / "control" / "inbox"
     if (inbox / f"{job_id}.json").is_file():
-        return {"request": job_id, "request_state": "WAITING_FOR_APP", "message": "Chờ DubFlow nhận yêu cầu: hãy mở ứng dụng DubFlow"}
+        return {"request": job_id, "request_state": "WAITING_FOR_APP", **appseen.waiting(data_root)}
     if (inbox / "rejected" / f"{job_id}.json").is_file():
         try:
             reason = (inbox / "rejected" / f"{job_id}.json.reason.txt").read_text(encoding="utf-8").strip()[:400]
@@ -727,7 +728,7 @@ def match_request(data_root: Path, value: Any) -> dict[str, Any]:
         raise DocuError("match_request phải là mã mcp-… mà verify_product_match trả về")
     inbox = data_root / "control" / "inbox"
     if (inbox / f"{job_id}.json").is_file():
-        return {"id": job_id, "state": "WAITING_FOR_APP", "message": "Chờ DubFlow nhận yêu cầu: hãy mở ứng dụng DubFlow"}
+        return {"id": job_id, "state": "WAITING_FOR_APP", **appseen.waiting(data_root)}
     if (inbox / "rejected" / f"{job_id}.json").is_file():
         try:
             reason = (inbox / "rejected" / f"{job_id}.json.reason.txt").read_text(encoding="utf-8").strip()[:400]
@@ -760,7 +761,7 @@ def verify_product_match(folder: Path, project: dict[str, Any], ids: Any, *, dat
     write_json(data_root / "control" / "inbox" / f"{job_id}.json",
                {"schema_version": 1, "kind": "product_match", "id": job_id, "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(when)),
                 "project_dir": str(folder), "footage_ids": ids})
-    return {"id": job_id, "state": "WAITING_FOR_APP",
+    return {"id": job_id, "state": "WAITING_FOR_APP", **appseen.submitted(data_root),
             "next": "get_product_project with match_request: this id. DubFlow must be open; it starts the check within seconds "
                     "with the AI chosen in Bán hàng, then match_check shows the progress and footage_items[].match the results."}
 
