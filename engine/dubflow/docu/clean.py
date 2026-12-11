@@ -26,6 +26,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from typing import Any, Callable, Iterator, Sequence
 
 ZMAX = 1.3
@@ -477,12 +478,14 @@ def read_ppm_header(stream: Any) -> tuple[int, int] | None:
 
 
 def frames(ffmpeg: Path, video: Path, vf: str, *, start: float | None = None, length: float | None = None,
-           passthrough: bool = False) -> Iterator[Any]:
+           passthrough: bool = False, inputs: Sequence[str] = (), check: bool = False) -> Iterator[Any]:
     """RGB frames (numpy arrays) of ``video`` through the filter ``vf``, as FFmpeg decodes them. ``passthrough``: each
-    frame the filter keeps once, never repeated to fill a constant rate (``vf`` drops frames with ``select``)."""
+    frame the filter keeps once, never repeated to fill a constant rate (``vf`` drops frames with ``select``).
+    ``inputs``: FFmpeg input options (before ``-i``). ``check``: an FFmpeg that fails (a filter it refuses, a video it
+    cannot open) raises ``RuntimeError`` when its frames end, instead of ending them as if the video had."""
     import numpy as np
 
-    command = [str(ffmpeg), "-nostdin", "-v", "error"]
+    command = [str(ffmpeg), "-nostdin", "-v", "error", *inputs]
     if start is not None:
         command += ["-ss", f"{start:.3f}"]
     command += ["-i", str(video)]
@@ -492,28 +495,39 @@ def frames(ffmpeg: Path, video: Path, vf: str, *, start: float | None = None, le
     if passthrough:
         command += ["-fps_mode", "passthrough"]
     command += ["-c:v", "ppm", "-f", "image2pipe", "pipe:1"]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
+    errors = tempfile.TemporaryFile() if check else subprocess.DEVNULL  # a file: FFmpeg never waits on a full pipe
     try:
-        while True:
-            header = read_ppm_header(process.stdout)
-            if header is None:
-                break
-            width, height = header
-            data = process.stdout.read(width * height * 3)
-            if len(data) < width * height * 3:
-                break
-            yield np.frombuffer(data, np.uint8).reshape(height, width, 3)
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
+        try:
+            while True:
+                header = read_ppm_header(process.stdout)
+                if header is None:
+                    break
+                width, height = header
+                data = process.stdout.read(width * height * 3)
+                if len(data) < width * height * 3:
+                    break
+                yield np.frombuffer(data, np.uint8).reshape(height, width, 3)
+            if check and process.wait() != 0:
+                errors.seek(0)
+                said = errors.read()[-600:].decode("utf-8", "replace").strip()
+                raise RuntimeError(f"FFmpeg failed ({process.returncode}) reading {video.name}: {said}")
+        finally:
+            process.stdout.close()
+            process.kill()
+            process.wait()
     finally:
-        process.stdout.close()
-        process.kill()
-        process.wait()
+        if check:
+            errors.close()
 
 
 def detect(scanner: Any, rgb: Any) -> list[list[float]]:
     """Text boxes [x, y, w, h] (frame fractions) in one RGB frame, padded to the detector's multiple of 32."""
     import numpy as np
 
+    if hasattr(scanner, "boxes"):
+        return scanner.boxes(rgb)  # ocr.textdet.TextDetector: the same boxes with less work per frame (ADR-0077)
     height, width = rgb.shape[:2]
     pad_h, pad_w = (height + 31) // 32 * 32, (width + 31) // 32 * 32
     if (pad_h, pad_w) != (height, width):
@@ -547,6 +561,8 @@ def scan(video: Path, *, ffmpeg: Path, scanner: Callable[[], Any], cache: Path, 
             return saved
     except (OSError, ValueError):
         pass
+    from engine.dubflow.ocr.runtime import ordered_map
+
     detector = scanner()
     first = next(frames(ffmpeg, video, "null", length=0.2), None)
     source = [int(first.shape[1]), int(first.shape[0])] if first is not None else None
@@ -554,13 +570,21 @@ def scan(video: Path, *, ffmpeg: Path, scanner: Callable[[], Any], cache: Path, 
     pictures: list[list[Any]] = []
     frame: list[int] | None = None
     expected = max(1.0, (duration or 0) * SCAN_FPS)
-    for index, rgb in enumerate(frames(ffmpeg, video, f"fps={SCAN_FPS:g},scale={SCAN_WIDTH}:-2")):
-        if cancelled():
-            raise Cancelled()
+
+    def sampled() -> Iterator[Any]:
+        for rgb in frames(ffmpeg, video, f"fps={SCAN_FPS:g},scale={SCAN_WIDTH}:-2"):
+            if cancelled():
+                raise Cancelled()
+            yield rgb
+
+    def looked(rgb: Any) -> tuple[list[int], list[list[float]], list[float] | None]:
+        return [int(rgb.shape[1]), int(rgb.shape[0])], detect(detector, rgb), picture_box(rgb.mean(axis=2))
+
+    for index, (size, boxes, picture) in enumerate(ordered_map(looked, sampled(), getattr(detector, "workers", 1))):
         t = round(index / SCAN_FPS, 3)
-        frame = frame or [int(rgb.shape[1]), int(rgb.shape[0])]
-        samples.append([t, detect(detector, rgb)])
-        pictures.append([t, picture_box(rgb.mean(axis=2))])
+        frame = frame or size
+        samples.append([t, boxes])
+        pictures.append([t, picture])
         if progress and index % 20 == 0:
             progress(min(1.0, (index + 1) / expected))
     value = {"identity": identity, "source": source or frame or [16, 9], "frame": frame or [16, 9], "samples": samples,

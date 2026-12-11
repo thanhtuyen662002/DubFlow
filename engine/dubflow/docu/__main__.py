@@ -108,19 +108,21 @@ def _plan(args: argparse.Namespace) -> dict[str, object]:
 
         def scanner():
             ensure_model_profile(profile, args.model_root)
-            from engine.dubflow import resources
-            return caption_scan.CaptionScanner(args.model_root / manifest["model_path"], args.ffmpeg, threads=resources.cpu_threads(4))
+            from engine.dubflow.ocr import runtime
+            return runtime.text_detector(args.model_root / manifest["model_path"], args.ffmpeg, app_root=args.app_root,
+                                         model_root=args.model_root)
     from . import faces, look
     face_profile = args.app_root / faces.PROFILE
     facer = None
     if face_profile.is_file():
         def detector() -> faces.Detector:
             from engine.dubflow.models.runtime import ensure_model_profile
-            from engine.dubflow import resources
+            from engine.dubflow.ocr import runtime
 
             ensure_model_profile(face_profile, args.model_root)
             manifest = json.loads(face_profile.read_text(encoding="utf-8"))
-            return faces.Detector(args.model_root / manifest["model_path"], threads=resources.cpu_threads(2))
+            return runtime.face_detector(args.model_root / manifest["model_path"], app_root=args.app_root,
+                                         model_root=args.model_root)
         facer = faces.facer(args.ffmpeg, detector)
     return visual.run(args.run_dir, spec, ffmpeg=args.ffmpeg, scanner=scanner, ocr_identity=identity,
                       looker=look.looker(args.ffmpeg), facer=facer)
