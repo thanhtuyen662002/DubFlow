@@ -17,6 +17,9 @@ pick that breaks one) and ``verify_clean_plan`` (which replaces the automatic on
 * ``jump_cut``: two slices in a row from one shot that do not continue each other;
 * ``repeat``: a shot on screen more than ``matcher.MAX_SHOWINGS`` times, or footage shown again less than
   ``matcher.FAR_REPEAT`` s after;
+* ``look_alike``: the same picture as an earlier slice of the source, another shot (a long hover cut into several, a
+  take used twice), back less than ``matcher.REVISIT_GAP`` s after it (#1255, the colour layouts of ``look``; the take a
+  slice carries on is not a repeat of itself);
 * ``off_subject``: footage of another subject the scene does not name (the planner's rescue).
 """
 from __future__ import annotations
@@ -25,10 +28,11 @@ import json
 from pathlib import Path
 from typing import Any, Iterable, Sequence
 
-from . import clean, continuity, matcher
+from . import clean, continuity, look, matcher
 from .project import context_path
 
-REASONS = ("nc", "banned", "face", "presenter", "no_crop", "mark", "crossed", "split", "jump_cut", "repeat", "off_subject")
+REASONS = ("nc", "banned", "face", "presenter", "no_crop", "mark", "crossed", "split", "jump_cut", "repeat", "look_alike",
+           "off_subject")
 # The reasons ``verify_clean_plan`` replaces an automatic slice for (every one: the planner made it, a repair may do
 # better now that the footage around it changed).
 REPAIRABLE = REASONS
@@ -51,6 +55,18 @@ def _cuts(run: Path | None, source_ids: Iterable[str]) -> dict[str, list[float] 
                 context_path(run, source_id).with_name("shots.json").read_text(encoding="utf-8"))["cuts"]]
         except (OSError, ValueError, KeyError, TypeError):
             found[source_id] = None
+    return found
+
+
+def _layouts(run: Path | None, source_ids: Iterable[str]) -> dict[str, Any]:
+    """Each source's colour layout (``look.Layout``) from its cached layout scan; none without a scan or numpy."""
+    if run is None:
+        return {}
+    found = {}
+    for source_id in source_ids:
+        layout = look.layout_of(look.load_layout(context_path(run, source_id).with_name(look.LAYOUT_SCAN)))
+        if layout is not None:
+            found[source_id] = layout
     return found
 
 
@@ -103,11 +119,12 @@ def slice_reasons(piece: dict[str, Any], entry: dict[str, Any] | None, scene: di
 
 
 def assess(plan: dict[str, Any], *, run: Path | None = None, nc: Iterable[str] = (),
-           cuts: dict[str, list[float] | None] | None = None) -> dict[str, Any]:
+           cuts: dict[str, list[float] | None] | None = None, layouts: dict[str, Any] | None = None) -> dict[str, Any]:
     """Every footage slice that breaks a hard rule, with why, and a summary: ``{summary: {slices, at_risk, reasons:
     {reason: count}}, slices: [{scene_id, index, at, source_id, start, end, reasons, hand_picked}]}``. ``cuts`` (per
     source) are read from the project's ``shots.json`` files when not given; the shot rules (crossed, split, jump_cut,
-    the showings) are judged only for a source whose cuts are known."""
+    the showings) are judged only for a source whose cuts are known; ``layouts`` (``look.Layout`` per source, read from
+    the project's layout scans when not given) give the look-alike repeats."""
     entries = {item.get("id"): item for item in plan.get("sources", []) if isinstance(item, dict)}
     preset = str(plan.get("cinematic_framing_preset") or "")
     flagged = set(nc)
@@ -142,6 +159,9 @@ def assess(plan: dict[str, Any], *, run: Path | None = None, nc: Iterable[str] =
     for item in _over_shown(plan, known):
         if item["source_id"] in known:
             _add(found, item, "repeat")
+    layouts = layouts if layouts is not None else _layouts(run, [key for key in entries if isinstance(key, str)])
+    for item in look_alike(plan, layouts, known):
+        _add(found, item, "look_alike")
     slices = [{**where[key], "reasons": reasons} for key, reasons in found.items() if key in where]
     slices.sort(key=lambda item: float(item.get("at") or 0.0))
     counts: dict[str, int] = {}
@@ -182,6 +202,42 @@ def _over_shown(plan: dict[str, Any], cuts: dict[str, list[float]]) -> list[dict
                 over.append(piece)
         previous = (shot[0], shot[1], end)
     return over
+
+
+def look_alike(plan: dict[str, Any], layouts: dict[str, Any], cuts: dict[str, list[float]]) -> list[dict[str, Any]]:
+    """The slices showing the same picture as an earlier slice of their source (``layouts``), of another shot when the
+    source's ``cuts`` are known and of another take, less than ``matcher.REVISIT_GAP`` s after it left the screen."""
+    shown: dict[str, list[tuple[float, float, float, int | None, int]]] = {}
+    found: list[dict[str, Any]] = []
+    previous: tuple[str, float, int] | None = None
+    takes = 0
+    for piece in continuity.footage(plan):
+        if piece.get("kind") == "cta":
+            continue
+        if piece.get("kind"):
+            previous = None
+            continue
+        source_id = str(piece.get("source_id") or "")
+        start, end = float(piece["start"]), float(piece["end"])
+        at = float(piece.get("at") or 0.0)
+        if previous is not None and previous[0] == source_id and \
+                matcher.TAKE_GAP[0] - 1e-6 <= start - previous[1] <= matcher.TAKE_GAP[1] + 1e-6:
+            take = previous[2]
+        else:
+            takes += 1
+            take = takes
+        layout = layouts.get(source_id)
+        if layout is not None:
+            shot = continuity.shot_index(cuts[source_id], (start + end) / 2) if source_id in cuts else None
+            for low, high, left, other_shot, other_take in shown.get(source_id, ()):
+                if other_take == take or (shot is not None and other_shot == shot):
+                    continue
+                if at - left < matcher.REVISIT_GAP - 1e-6 and layout.alike((start + end) / 2, (low + high) / 2):
+                    found.append(piece)
+                    break
+            shown.setdefault(source_id, []).append((start, end, at + end - start, shot, take))
+        previous = (source_id, end, take)
+    return found
 
 
 def of_slice(report: dict[str, Any], scene_id: str, index: int) -> list[str]:

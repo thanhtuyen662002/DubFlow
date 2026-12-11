@@ -154,6 +154,9 @@ AERIAL_SECONDS = 12.0
 MAX_WATER_RUN = 2
 # The longest a spec sentence goes without a medium or close shot or a generated picture.
 SPEC_RELIEF = 6.0
+# A slice starting this far (source seconds) after the end of the slice before it, in the same source, continues that
+# take (#1255): look-alike pictures of one take shown in a row are not a repeat.
+TAKE_GAP = (-0.6, 1.2)
 
 
 @dataclass(frozen=True)
@@ -187,6 +190,12 @@ class Source:
     banned: tuple[tuple[float, float], ...] = ()
     # (start, end, size) of the stretches tagged with a shot size (#1254, ``SIZES``), in time order.
     sizes: tuple[tuple[float, float, str], ...] = ()
+    # The source's colour layout (#1255, ``look.Layout``): two slices showing the same picture count as one shot.
+    layout: object | None = field(default=None, compare=False, repr=False)
+
+    def alike(self, start: float, end: float, other_start: float, other_end: float) -> bool:
+        """Whether the middles of two stretches of this source show the same picture (False without a layout)."""
+        return self.layout is not None and self.layout.alike((start + end) / 2, (other_start + other_end) / 2)
 
     @cached_property
     def _line_starts(self) -> tuple[list[float], float]:
@@ -444,12 +453,18 @@ class _Flow:
         self.previous_size = ""
         self.aerials, self.waters, self.aerial_start = 0, 0, 0.0
         self.relief_end = 0.0
+        # Look-alike pictures (#1255): the sources (their layouts), each shown slice's (start, end, shot) per source,
+        # and the shots of the take the last slices continue.
+        self.sources: dict[str, Source] = {}
+        self.pictures: dict[str, list[tuple[float, float, int]]] = {}
+        self.take: set[int] = set()
 
     def break_run(self, until: float | None = None) -> None:
         """A generated picture sits between (until film time ``until``): the next slice continues nothing, and the
         picture ends any aerial run and gives relief."""
         self.previous, self.previous_shot, self.previous_pan = None, None, 0.0
         self.previous_size, self.aerials, self.waters = "", 0, 0
+        self.take = set()
         if until is not None:
             self.relief_end = max(self.relief_end, until)
 
@@ -460,6 +475,14 @@ class _Flow:
             if index or not continues:
                 self.shows[(source.id, shot)] = self.shows.get((source.id, shot), 0) + 1
             self.last[(source.id, shot)] = piece.at + piece.duration
+        # A slice showing the picture of an earlier shot is a showing of that shot too (#1255).
+        for shot in () if continues else self.kin(source.id, shots, piece.start, piece.end):
+            self.shows[(source.id, shot)] = self.shows.get((source.id, shot), 0) + 1
+            self.last[(source.id, shot)] = piece.at + piece.duration
+        self.take = (self.take | set(shots)) if self._continues_take(source.id, piece.start) else set(shots)
+        if source.layout is not None:
+            self.pictures.setdefault(source.id, []).append((piece.start, piece.end,
+                                                            source.shot((piece.start + piece.end) / 2)))
         if not continues:
             self.run_start = piece.at
         size = source.size(piece.start, piece.end)
@@ -505,6 +528,24 @@ class _Flow:
     def same_shot(self, source_id: str, shots: tuple[int, ...]) -> bool:
         return self.previous_shot is not None and self.previous_shot == (source_id, shots[0])
 
+    def _continues_take(self, source_id: str, start: float) -> bool:
+        """Whether a slice of ``source_id`` from ``start`` carries on the take the previous slice showed."""
+        return (self.previous is not None and self.previous.source_id == source_id
+                and TAKE_GAP[0] - 1e-9 <= start - self.previous.end <= TAKE_GAP[1] + 1e-9)
+
+    def kin(self, source_id: str, shots: tuple[int, ...], start: float, end: float) -> tuple[int, ...]:
+        """The other shots of the source already shown with the same picture as [start, end] (#1255): a slice that
+        shows one is a second showing of it. The take the slice carries on is not a repeat of itself."""
+        source = self.sources.get(source_id)
+        if source is None or source.layout is None:
+            return ()
+        skip = set(shots) | (self.take if self._continues_take(source_id, start) else set())
+        found: list[int] = []
+        for low, high, shot in self.pictures.get(source_id, ()):
+            if shot not in skip and shot not in found and source.alike(start, end, low, high):
+                found.append(shot)
+        return tuple(found)
+
     def _continues(self, source_id: str, shots: tuple[int, ...], start: float) -> bool:
         return (self.same_shot(source_id, shots) and self.previous is not None
                 and abs(start - self.previous.end) <= JOIN)
@@ -525,15 +566,17 @@ class _Flow:
         if continues and strict and at + (end - start) - self.run_start > HOLD_MAX + 1e-9:
             return False, False
         revisit = False
-        for shot in shots[1:] if continues else shots:
+        # The slice's own shots, then the earlier shots showing its picture (#1255, ``kin``; never the same seconds).
+        own = shots[1:] if continues else shots
+        kin = () if continues else self.kin(source_id, shots, start, end)
+        for shot, far in [(shot, FAR_REPEAT if repeat else SPLIT_WINDOW) for shot in own] + [(shot, SPLIT_WINDOW) for shot in kin]:
             seen = self.last.get((source_id, shot))
             if seen is None:
                 continue
             revisit = True
             if strict and (not revisit_ok or at - seen < REVISIT_GAP - 1e-9):
                 return False, True
-            if hard and (self.shows.get((source_id, shot), 0) >= MAX_SHOWINGS
-                         or at - seen < (FAR_REPEAT if repeat else SPLIT_WINDOW) - 1e-9):
+            if hard and (self.shows.get((source_id, shot), 0) >= MAX_SHOWINGS or at - seen < far - 1e-9):
                 return False, True
         return True, revisit
 
@@ -681,6 +724,7 @@ def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene
     usable = {key: source for key, source in every.items() if source.usable} or every
     used = _Used()
     flow = _Flow()
+    flow.sources = every
     counter = 0
     result: list[tuple[Scene, list[Slice], list[str]]] = []
     for original in scenes:
@@ -751,15 +795,21 @@ class _Around(_Flow):
         self.ahead_shows: dict[tuple[str, int], int] = {}
         # (source, shot) the very next slice opens with (no generated picture between).
         self.following: tuple[str, int] | None = None
+        # Each later footage slice's (start, end, film time, shot) per source, and the very next slice (#1255).
+        self.ahead_pictures: dict[str, list[tuple[float, float, float, int]]] = {}
+        self.next_piece: Slice | None = None
 
     def look_ahead(self, later: Sequence[Slice], sources: dict[str, Source]) -> None:
         """What the slices after the one replaced show: each shot's first time on screen and how many times."""
-        self.ahead, self.ahead_shows = {}, {}
+        self.ahead, self.ahead_shows, self.ahead_pictures = {}, {}, {}
         previous: tuple[str, int, float] | None = None
         for item in later:
             if item.kind != FOOTAGE or item.source_id not in sources:
                 previous = None
                 continue
+            if sources[item.source_id].layout is not None:
+                self.ahead_pictures.setdefault(item.source_id, []).append(
+                    (item.start, item.end, item.at, sources[item.source_id].shot((item.start + item.end) / 2)))
             shots = sources[item.source_id].shots(item.start, item.end)
             for index, shot in enumerate(shots):
                 key = (item.source_id, shot)
@@ -772,6 +822,7 @@ class _Around(_Flow):
         nxt = later[0] if later else None
         self.following = ((nxt.source_id, sources[nxt.source_id].shot(nxt.start))
                           if nxt is not None and nxt.kind == FOOTAGE and nxt.source_id in sources else None)
+        self.next_piece = nxt if nxt is not None and nxt.kind == FOOTAGE and nxt.source_id in sources else None
 
     def check(self, source_id: str, shots: tuple[int, ...], start: float, end: float, at: float, *,
               revisit_ok: bool, strict: bool, hard: bool = True, repeat: bool = False) -> tuple[bool, bool]:
@@ -791,6 +842,22 @@ class _Around(_Flow):
                 return False, True
             shows = self.shows.get((source_id, shot), 0) + self.ahead_shows.get((source_id, shot), 0)
             if hard and (shows >= MAX_SHOWINGS or gap < (FAR_REPEAT if repeat else SPLIT_WINDOW) - 1e-9):
+                return False, True
+        # A later slice showing the same picture (#1255), unless it carries on this slice's take.
+        source = self.sources.get(source_id)
+        for low, high, seen, shot in self.ahead_pictures.get(source_id, ()) if source is not None else ():
+            following = self.next_piece
+            if shot in shots or (following is not None and following.source_id == source_id and following.start == low
+                                 and TAKE_GAP[0] - 1e-9 <= low - end <= TAKE_GAP[1] + 1e-9):
+                continue
+            if not source.alike(start, end, low, high):
+                continue
+            revisit = True
+            gap = seen - (at + end - start)
+            if strict and (not revisit_ok or gap < REVISIT_GAP - 1e-9):
+                return False, True
+            shows = self.shows.get((source_id, shot), 0) + self.ahead_shows.get((source_id, shot), 0)
+            if hard and (shows >= MAX_SHOWINGS or gap < SPLIT_WINDOW - 1e-9):
                 return False, True
         return True, revisit
 
@@ -825,6 +892,7 @@ def repair(scenes: Sequence[Scene], sources: Iterable[Source], placed: Sequence[
                 avoid.setdefault(piece.source_id, []).append((piece.start - REUSE_MARGIN, piece.end + REUSE_MARGIN))
     avoid = {key: sorted(value) for key, value in avoid.items()}
     flow = _Around()
+    flow.sources = every
     result: dict[tuple[str, int], Slice | None] = {}
     for position, (scene_id, index, piece) in enumerate(order):
         # A slice of a source outside the pool (a non-commercial one, ADR-0076) is replaced like any other.
