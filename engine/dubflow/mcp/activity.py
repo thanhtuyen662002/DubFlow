@@ -1,4 +1,4 @@
-"""What an MCP client (Claude, Codex) is doing in DubFlow, for the desktop app to show.
+"""What an MCP client (Claude, Codex, Antigravity) is doing in DubFlow, for the desktop app to show.
 
 The server writes ``<data root>/control/mcp-activity.json`` around every tool
 call: the call running now (with its project, so the page can follow that
@@ -59,12 +59,15 @@ def _folder_name(value: Any) -> str:
 
 def client_name(info: Any) -> str:
     """The agent by the ``clientInfo`` it sent on initialize: "Codex" (``codex-mcp-client``: the Codex CLI, its IDE
-    extension and the ChatGPT desktop app), "Claude" (Claude Code, Claude Desktop), else its own title or name."""
+    extension and the ChatGPT desktop app), "Antigravity" (``antigravity-client``: the Antigravity app, CLI and IDE),
+    "Claude" (Claude Code, Claude Desktop), else its own title or name."""
     info = info if isinstance(info, dict) else {}
     said = [" ".join(str(info.get(key) or "").split()) for key in ("title", "name")]
     words = " ".join(said).lower()
     if "codex" in words or "chatgpt" in words:
         return "Codex"
+    if "antigravity" in words:
+        return "Antigravity"
     if "claude" in words:
         return "Claude"
     return next((text for text in said if text), "")[:40]

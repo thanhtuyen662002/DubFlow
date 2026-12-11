@@ -1,5 +1,5 @@
 import { parseMcp, parseMcpActivity, readable } from "../docu/model.ts";
-import { AGENT_NAV, agentRows, agentStatus, codexInstalled, type CodexState, codexView, PAGE_NAMES, parseCodexConnection, rowsSummary } from "./model.ts";
+import { AGENT_NAV, agentRows, agentStatus, clientInstalled, type ClientState, clientView, MCP_CLIENTS, PAGE_NAMES, parseClientConnection, rowsSummary } from "./model.ts";
 import { wireCopyButton } from "../../shell/copy.ts";
 
 type Invoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
@@ -19,15 +19,17 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
 
 /**
  * Cài đặt › Agent AI (MCP) (Issue #1004): what the agent is doing first (the call running now, where and for how
- * long, then the last calls with their page, project, agent and outcome), and how to connect Claude or Codex to all
- * of DubFlow folded below: Codex gets DubFlow's table in its config.toml with one click (every tool, no prompt).
+ * long, then the last calls with their page, project, agent and outcome), and how to connect Claude, Codex or
+ * Antigravity to all of DubFlow folded below: Codex and Antigravity get DubFlow's server with one click (every tool,
+ * no prompt).
  * `openPage` goes to a rail page.
  */
 export function mountAgentSettings(invoke: Invoke, openPage?: (nav: (typeof AGENT_NAV)[number]) => void): void {
   const pane = $("#settings-pane-agent");
   const connect = $<HTMLDetailsElement>("#agent-mcp-connect");
   for (const [button, field, idle] of [["#agent-mcp-copy-code", "#agent-mcp-code", "Sao chép lệnh"],
-    ["#agent-mcp-copy-desktop", "#agent-mcp-desktop", "Sao chép cấu hình"], ["#agent-mcp-copy-codex", "#agent-mcp-codex", "Sao chép cấu hình"]] as const) {
+    ["#agent-mcp-copy-desktop", "#agent-mcp-desktop", "Sao chép cấu hình"], ["#agent-mcp-copy-codex", "#agent-mcp-codex", "Sao chép cấu hình"],
+    ["#agent-mcp-copy-antigravity", "#agent-mcp-antigravity", "Sao chép cấu hình"]] as const) {
     wireCopyButton($(button), () => $<HTMLTextAreaElement>(field).value, idle, () => $<HTMLTextAreaElement>(field));
   }
   void invoke("docu_mcp_connection").then((value) => {
@@ -39,33 +41,36 @@ export function mountAgentSettings(invoke: Invoke, openPage?: (nav: (typeof AGEN
     $("#agent-mcp-connect-note").textContent = "Bản DubFlow này không có máy chủ MCP đi kèm.";
   });
 
-  // Codex: its row says whether Codex already runs this DubFlow with full access; the button writes the table.
-  const codexButton = $<HTMLButtonElement>("#agent-mcp-codex-install");
-  const codexLine = $("#agent-mcp-codex-state");
-  const showCodex = (codex: CodexState | null, said = "") => {
-    const view = codexView(codex);
-    codexLine.dataset.state = codex?.state ?? "missing";
-    codexLine.textContent = [said, view.text].filter(Boolean).join(" ");
-    codexButton.textContent = view.action;
-  };
-  void invoke("codex_mcp_connection").then((value) => {
-    const connection = parseCodexConnection(value);
-    if (!connection) return;
-    $<HTMLTextAreaElement>("#agent-mcp-codex").value = connection.config;
-    showCodex(connection.codex);
-  }).catch(() => {
-    $("#agent-mcp-codex-field").hidden = true;
-  });
-  codexButton.addEventListener("click", () => {
-    codexButton.disabled = true;
-    void invoke("codex_mcp_install").then((value) => {
-      const done = codexInstalled(value);
-      showCodex(done.codex, done.said);
-    }).catch((error) => {
-      codexLine.dataset.state = "unreadable";
-      codexLine.textContent = error instanceof Error ? error.message : String(error);
-    }).finally(() => { codexButton.disabled = false; });
-  });
+  // Codex and Antigravity: each row says whether the agent already runs this DubFlow with full access; its button
+  // writes DubFlow's server (and Antigravity's permission rule) into the agent's own files.
+  for (const client of MCP_CLIENTS) {
+    const button = $<HTMLButtonElement>(`#agent-mcp-${client}-install`);
+    const line = $(`#agent-mcp-${client}-state`);
+    const show = (found: ClientState | null, said = "") => {
+      const view = clientView(client, found);
+      line.dataset.state = found?.state ?? "missing";
+      line.textContent = [said, view.text].filter(Boolean).join(" ");
+      button.textContent = view.action;
+    };
+    void invoke(`${client}_mcp_connection`).then((value) => {
+      const connection = parseClientConnection(client, value);
+      if (!connection) return;
+      $<HTMLTextAreaElement>(`#agent-mcp-${client}`).value = connection.config;
+      show(connection.state);
+    }).catch(() => {
+      $(`#agent-mcp-${client}-field`).hidden = true;
+    });
+    button.addEventListener("click", () => {
+      button.disabled = true;
+      void invoke(`${client}_mcp_install`).then((value) => {
+        const done = clientInstalled(client, value);
+        show(done.state, done.said);
+      }).catch((error) => {
+        line.dataset.state = "unreadable";
+        line.textContent = error instanceof Error ? error.message : String(error);
+      }).finally(() => { button.disabled = false; });
+    });
+  }
 
   const openButton = $<HTMLButtonElement>("#agent-mcp-open");
   let openNav: (typeof AGENT_NAV)[number] | null = null;

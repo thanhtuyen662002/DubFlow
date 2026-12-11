@@ -240,8 +240,8 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
               <ol id="docu-mcp-recent" class="docu-mcp-recent"></ol>
             </section>
             <section class="docu-card docu-narration docu-mcp" aria-labelledby="docu-mcp-title">
-              <h3 id="docu-mcp-title">Kết nối Claude hoặc Codex (MCP)</h3>
-              <p class="hint">Cho Claude hoặc Codex xem và chỉnh dự án: đọc dòng thời gian, đổi lát cắt, đặt nhãn tiếng Anh, chỉnh nhịp, xem khung hình, dựng lại và xuất CapCut. Codex (ứng dụng ChatGPT, Codex CLI): Cài đặt › Agent AI (MCP) › Thêm vào Codex. Sau mỗi lần cập nhật DubFlow, hãy thêm lại.</p>
+              <h3 id="docu-mcp-title">Kết nối Claude, Codex hoặc Antigravity (MCP)</h3>
+              <p class="hint">Cho Claude, Codex hoặc Antigravity xem và chỉnh dự án: đọc dòng thời gian, đổi lát cắt, đặt nhãn tiếng Anh, chỉnh nhịp, xem khung hình, dựng lại và xuất CapCut. Codex (ứng dụng ChatGPT, Codex CLI) và Antigravity: Cài đặt › Agent AI (MCP) › Thêm vào Codex / Thêm vào Antigravity. Sau mỗi lần cập nhật DubFlow, hãy thêm lại.</p>
               <label>Claude Code<textarea id="docu-mcp-code" rows="3" readonly></textarea></label>
               <button id="docu-mcp-copy-code" class="btn" type="button">Sao chép lệnh</button>
               <label>Claude Desktop (claude_desktop_config.json)<textarea id="docu-mcp-desktop" rows="6" readonly></textarea></label>
@@ -929,7 +929,7 @@ export function mountDocu(invoke: Invoke, session: AiSession, settings: Settings
     } catch (error) { $("#docu-setup-state").textContent = error instanceof Error ? error.message : String(error); }
   }
 
-  // ---- What the agent (Claude, Codex) does over MCP, live (the MCP server writes control/mcp-activity.json) ----
+  // ---- What the agent (Claude, Codex, Antigravity) does over MCP, live (the MCP server writes control/mcp-activity.json) ----
   let mcpSeen = "";
   const MCP_PROGRESS: Record<string, string> = { narrate: "docu_narration_status", plan_visuals: "docu_plan_status", render_rough_cut: "docu_render_status",
     adjust_pacing_and_transitions: "docu_plan_status" };

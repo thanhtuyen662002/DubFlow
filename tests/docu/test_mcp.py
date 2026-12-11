@@ -443,6 +443,8 @@ class ActivityTests(unittest.TestCase):
         self.assertEqual(client_name({"name": "codex-mcp-client", "title": "Codex", "version": "0.167.0"}), "Codex")
         self.assertEqual(client_name({"name": "claude-code", "version": "2.1"}), "Claude")
         self.assertEqual(client_name({"name": "claude-ai", "version": "0.1"}), "Claude")
+        # What Antigravity 1.5.18 (agy) sends, seen over stdio.
+        self.assertEqual(client_name({"name": "antigravity-client", "version": "v1.0.0"}), "Antigravity")
         self.assertEqual(client_name({"name": "cursor-vscode", "title": "Cursor"}), "Cursor")
         self.assertEqual(client_name({"name": "x" * 90}), "x" * 40)
         self.assertEqual(client_name(None), "")

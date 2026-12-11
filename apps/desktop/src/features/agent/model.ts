@@ -59,7 +59,7 @@ export function elapsed(iso: string | undefined, now: number): string {
 /** The calls shown under "Gần đây". */
 export const RECENT_SHOWN = 15;
 
-/** One finished call, as the Agent pane lists it; `client` is the agent that sent it ("Codex", "Claude", or ""). */
+/** One finished call, as the Agent pane lists it; `client` is the agent that sent it ("Codex", "Antigravity", "Claude", or ""). */
 export type AgentRow = { time: string; nav: AgentNav; page: string; label: string; project: string; failed: boolean; note: string; client: string };
 
 /**
@@ -80,7 +80,7 @@ export type AgentStatus = { state: "never" | "busy" | "idle"; title: string; det
 export function agentStatus(activity: McpActivity | null, now: number, label: (text: string) => string): AgentStatus {
   if (!activity) {
     return { state: "never", title: "Chưa có hoạt động nào từ agent.", nav: null,
-      detail: "Kết nối Claude hoặc Codex theo hướng dẫn bên dưới, rồi nhờ agent làm việc trong DubFlow: việc đang làm sẽ hiện ở đây." };
+      detail: "Kết nối Claude, Codex hoặc Antigravity theo hướng dẫn bên dưới, rồi nhờ agent làm việc trong DubFlow: việc đang làm sẽ hiện ở đây." };
   }
   const current = activity.current;
   if (current) {
@@ -96,55 +96,76 @@ export function agentStatus(activity: McpActivity | null, now: number, label: (t
 }
 
 /**
- * Codex (the ChatGPT desktop app, Codex CLI and its IDE extension share `~/.codex/config.toml`): whether it runs this
- * DubFlow with every tool and no prompt (`current`), asks first or leaves tools out (`limited`), runs another
- * DubFlow (`other`, with its `version`), has no DubFlow (`missing`) or its file could not be read (`unreadable`).
+ * The agents DubFlow connects with one click, writing its MCP server (every tool, no prompt) into their own files:
+ * Codex (the ChatGPT desktop app, Codex CLI and its IDE extension share `~/.codex/config.toml`) and Antigravity (its
+ * app, CLI and IDE read `~/.gemini/config/mcp_config.json`, and run a tool without asking once `mcp(dubflow/*)` is
+ * allowed).
  */
-export type CodexState = { state: "current" | "limited" | "other" | "missing" | "unreadable"; path: string; version: string; error: string };
-export type CodexConnection = { config: string; codex: CodexState | null };
+export type McpClient = "codex" | "antigravity";
+export const MCP_CLIENTS: readonly McpClient[] = ["codex", "antigravity"];
 
-const CODEX_STATES = ["current", "limited", "other", "missing", "unreadable"] as const;
+const CLIENT_INFO: Readonly<Record<McpClient, { name: string; file: string; limited: string; added: string; reopen: string }>> = {
+  codex: { name: "Codex", file: "~/.codex/config.toml", limited: "hỏi trước khi chạy, thiếu công cụ hoặc đang tắt", added: "",
+    reopen: "Mở lại Codex hoặc ứng dụng ChatGPT để dùng." },
+  antigravity: { name: "Antigravity", file: "~/.gemini/config/mcp_config.json", limited: "chưa cho phép mcp(dubflow/*), thiếu công cụ hoặc đang tắt",
+    added: " và cho phép mcp(dubflow/*)", reopen: "Mở lại Antigravity (hoặc Restart máy chủ dubflow trong Customizations › MCP Servers) để dùng." },
+};
 
-export function parseCodexState(value: unknown): CodexState | null {
+/**
+ * Whether the agent runs this DubFlow with every tool and no prompt (`current`), asks first or leaves tools out
+ * (`limited`; `held` when the user's own Ask/Deny rule does), runs another DubFlow (`other`, with its `version`), has
+ * no DubFlow (`missing`) or its file could not be read (`unreadable`).
+ */
+export type ClientState = { state: "current" | "limited" | "other" | "missing" | "unreadable"; path: string; version: string; error: string; held: boolean };
+export type ClientConnection = { config: string; state: ClientState | null };
+
+const CLIENT_STATES = ["current", "limited", "other", "missing", "unreadable"] as const;
+
+export function parseClientState(value: unknown): ClientState | null {
   const info = value && typeof value === "object" ? value as Record<string, unknown> : null;
-  const state = CODEX_STATES.find((name) => name === info?.state);
+  const state = CLIENT_STATES.find((name) => name === info?.state);
   if (!info || !state) return null;
   const text = (key: string) => typeof info[key] === "string" ? info[key] as string : "";
-  return { state, path: text("path"), version: text("version"), error: text("error") };
+  return { state, path: text("path"), version: text("version"), error: text("error"), held: info.held === true };
 }
 
-/** The host's `codex_mcp_connection`: the table to paste and what Codex reads now. */
-export function parseCodexConnection(value: unknown): CodexConnection | null {
+/** The host's `<client>_mcp_connection`: what to paste and what the agent reads now (under the client's own key). */
+export function parseClientConnection(client: McpClient, value: unknown): ClientConnection | null {
   const info = value && typeof value === "object" ? value as Record<string, unknown> : null;
-  return info && typeof info.config === "string" && info.config ? { config: info.config, codex: parseCodexState(info.codex) } : null;
+  return info && typeof info.config === "string" && info.config ? { config: info.config, state: parseClientState(info[client]) } : null;
 }
 
-/** What the Codex row says, and its button: add, update or write again. */
-export function codexView(codex: CodexState | null): { text: string; action: string } {
-  const where = codex?.path || "~/.codex/config.toml";
-  switch (codex?.state) {
+/** What an agent's row says, and its button: add, update or write again. */
+export function clientView(client: McpClient, found: ClientState | null): { text: string; action: string } {
+  const { name, file, limited, added } = CLIENT_INFO[client];
+  const where = found?.path || file;
+  switch (found?.state) {
     case "current":
-      return { text: "Codex đã kết nối với bản DubFlow này, toàn quyền: mọi công cụ, chạy không cần hỏi lại.", action: "Ghi lại vào Codex" };
+      return { text: `${name} đã kết nối với bản DubFlow này, toàn quyền: mọi công cụ, chạy không cần hỏi lại.`, action: `Ghi lại vào ${name}` };
     case "limited":
-      return { text: "Codex đang chạy DubFlow này nhưng chưa toàn quyền (hỏi trước khi chạy, thiếu công cụ hoặc đang tắt). Bấm Cập nhật Codex để mở hết.",
-        action: "Cập nhật Codex" };
+      return found.held
+        ? { text: `${name} có DubFlow này nhưng một quy tắc Ask hoặc Deny của bạn (ví dụ mcp(*)) vẫn hỏi trước hoặc chặn: sửa trong Settings › Permissions của ${name}.`,
+          action: `Cập nhật ${name}` }
+        : { text: `${name} đang chạy DubFlow này nhưng chưa toàn quyền (${limited}). Bấm Cập nhật ${name} để mở hết.`, action: `Cập nhật ${name}` };
     case "other":
-      return { text: `Codex đang chạy ${codex.version ? `DubFlow ${codex.version}` : "một bản DubFlow khác"}. Bấm Cập nhật Codex để dùng bản này.`,
-        action: "Cập nhật Codex" };
+      return { text: `${name} đang chạy ${found.version ? `DubFlow ${found.version}` : "một bản DubFlow khác"}. Bấm Cập nhật ${name} để dùng bản này.`,
+        action: `Cập nhật ${name}` };
     case "unreadable":
-      return { text: `Không đọc được ${where}${codex.error ? `: ${codex.error}` : ""}`, action: "Thêm vào Codex" };
+      return { text: `Không đọc được ${where}${found.error ? `: ${found.error}` : ""}`, action: `Thêm vào ${name}` };
     default:
-      return { text: `Codex chưa có DubFlow. Bấm Thêm vào Codex (DubFlow ghi vào ${where}, giữ nguyên phần còn lại) hoặc tự dán cấu hình dưới đây vào tệp đó.`,
-        action: "Thêm vào Codex" };
+      return { text: `${name} chưa có DubFlow. Bấm Thêm vào ${name} (DubFlow ghi vào ${where}${added}, giữ nguyên phần còn lại) hoặc tự dán cấu hình dưới đây vào tệp đó.`,
+        action: `Thêm vào ${name}` };
   }
 }
 
-/** The answer to "Thêm vào Codex": where it was written, the backup, and what Codex reads now. */
-export function codexInstalled(value: unknown): { said: string; codex: CodexState | null } {
+/** The answer to "Thêm vào <agent>": where it was written, the backup, and what the agent reads now. */
+export function clientInstalled(client: McpClient, value: unknown): { said: string; state: ClientState | null } {
   const info = value && typeof value === "object" ? value as Record<string, unknown> : {};
-  const path = typeof info.path === "string" ? info.path : "config.toml";
+  const path = typeof info.path === "string" ? info.path : CLIENT_INFO[client].file;
   const backup = typeof info.backup === "string" && info.backup ? ` (bản trước: ${info.backup})` : "";
-  return { said: `Đã ghi vào ${path}${backup}. Mở lại Codex hoặc ứng dụng ChatGPT để dùng.`, codex: parseCodexState(info.codex) };
+  const allowedIn = Array.isArray(info.allowed_in) ? info.allowed_in.filter((item): item is string => typeof item === "string") : [];
+  const grant = allowedIn.length ? `; cho phép mcp(dubflow/*) trong ${allowedIn.join(", ")}` : "";
+  return { said: `Đã ghi vào ${path}${backup}${grant}. ${CLIENT_INFO[client].reopen}`, state: parseClientState(info[client]) };
 }
 
 /** "8 lệnh gần nhất · 1 lỗi" over the rows shown. */

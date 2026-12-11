@@ -26,7 +26,7 @@ pub(crate) const SCHEMA_MAX_BYTES: i64 = 32768;
 /// (Codex's doctor warns about a named one that is not set); keys and logins are never forwarded.
 pub(crate) const FORWARDED_ENV: [&str; 3] = ["DUBFLOW_THREADS", "DUBFLOW_ACCELERATOR", "DUBFLOW_AUDIO_LIBRARY"];
 /// A config.toml larger than this is not one to rewrite.
-const MAX_CONFIG: u64 = 1024 * 1024;
+pub(crate) const MAX_CONFIG: u64 = 1024 * 1024;
 
 /// The DubFlow settings of `FORWARDED_ENV` set for this app.
 fn forwarded_here() -> Vec<&'static str> {
@@ -87,7 +87,7 @@ pub(crate) fn config_path() -> Result<PathBuf, String> {
 }
 
 /// A path that must be a plain file or folder (or missing), never a link or junction.
-fn plain(path: &Path, folder: bool) -> Result<bool, String> {
+pub(crate) fn plain(path: &Path, folder: bool) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
         Ok(found) if crate::edit::is_link(&found) => Err(fail(format!("{} là liên kết hoặc junction; DubFlow không ghi qua liên kết", display_path(path)))),
         Ok(found) if found.is_dir() != folder => Err(fail(format!("{} không phải {}", display_path(path), if folder { "thư mục" } else { "tệp" }))),
