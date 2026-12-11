@@ -297,7 +297,8 @@ TOOLS = [
           "maps, 5.5-8 s each, the stops joined on satellite imagery, a dark chart offline), a satellite fly-in at the "
           "script's coordinates (never in a route's scene) and data slides: the script's CHART "
           "graphics first (5-7.5 s each), then the best number cards (3.5-4.5 s); 4 slides up to 5 minutes of narration, one "
-          "more for every full 75 s after that, at most 10, at most half in one act. Smooth and "
+          "more for every full 75 s after that, at most 10, or one per 2 sentences with two or more numbers (at most 20) "
+          "when that is more, card slides first in such scenes, at most half in one act. Smooth and "
           "subject-true: every camera shot is shown once (never A/B/A, never a jump inside one shot), footage of another "
           "named subject only in the scenes that name it (a scene citing it without naming it loses that citation), presenter "
           "stretches only where a scene asks for an interview, soft/upscaled/blocky stretches after sharp ones (measured from the "
@@ -333,7 +334,7 @@ TOOLS = [
           {"project": _PROJECT}, ["project"], read_only=True),
     _tool("set_plan_options", "Set the project's plan options for plan_visuals (#1202); each is optional, null gives it back its "
           "default, and a project without any plans as before: fly_in (the satellite fly-in), max_slides (null: by the film's "
-          "length), card_slides (number cards may become slides), max_routes, route_look (satellite or chart), still_motion "
+          "length and its figures, up to 20), card_slides (number cards may become slides), max_routes, route_look (satellite or chart), still_motion "
           "(auto or one preset for every still) and still_amount, screen_speed ([slowest, fastest] for tutorial steps). Re-plans "
           "at once when the project has a plan (hand cuts, motions and speeds are kept); replan false: later.",
           {"project": _PROJECT, **_PLAN_OPTIONS,
@@ -479,8 +480,8 @@ TOOLS = [
     _tool("set_cta", "The film's calls to action, spoken by its narrator in the narration's own voice and settings, each an "
           "insert that never changes the checked picture, as long as its line (a short beat either side): mid (after_scene: "
           "any scene, best the one that has just explained an interesting technical detail; or auto = within 40-60 % of the "
-          "runtime, nearest the middle, right after a scene with a number card or data slide, else a chapter boundary, else any "
-          "scene boundary; never in the hook) and end (after the last scene, before the end card; keep it under about 8 s). "
+          "runtime, nearest the middle, at a chapter boundary, else right after a scene with a number card or data slide, else "
+          "any scene boundary; never in the hook) and end (after the last scene, before the end card; keep it under about 8 s). "
           "The film after an insert starts that much later and everything follows: captions (the line is captioned), the "
           "music (kept under it, ducked for the voice), export_upload_package's chapters, make_edit_draft (the CTA has its "
           "own layer) and check_film. Under an insert the footage keeps running: the previous shot continued past its cut "

@@ -339,7 +339,9 @@ the narrator.
   - a sub-drop at acts 1→2 and 2→3;
   - a reverse cymbal peaking on act 4's first word;
   - a twist sound on "But/Yet/However" scenes in act 3's dark part or the verdict: power loss → `power_down_failure`,
-    risk → `warning_sonar_ping`, otherwise `silence_vacuum_suck`; at most four per film;
+    risk → `warning_sonar_ping`, otherwise `silence_vacuum_suck`; at most four per film, or more in a long film
+    (#1258: `twist_budget`, so the transition hits come about every 65 s; films 02–06 each had 9 whatever their
+    length);
   - UI sounds on hero cards (slide + counter tick), number cards (a pop, or the subtle alert for a loss), lower thirds,
     the satellite map (sweep + GPS lock) and data slides.
 - **Music plan**:

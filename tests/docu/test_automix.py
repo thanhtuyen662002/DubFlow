@@ -313,6 +313,20 @@ class PlannerTests(unittest.TestCase):
         cues = automix.Planner(None, film, timeline, timeline["duration"]).cues({"scenes": []}, [])
         self.assertEqual(sum(1 for cue in cues if cue.name == "silence_vacuum_suck"), automix.MAX_TWISTS)
 
+    def test_long_films_get_more_twists(self):
+        # #1258: about one transition hit every 65 s, so a long film is not left with 4 twists and long quiet stretches.
+        self.assertEqual([automix.twist_budget(total, fixed) for total, fixed in ((0, 0), (300, 4), (600, 4), (1300, 4), (1300, 30))],
+                         [4, 4, 5, 16, 4])
+        library = _Library(self.base, sfx={"silence_vacuum_suck": {"measurement_mode": "max_momentary_lufs", "measured_level": -14.0,
+                                                                   "true_peak_dbtp": -3.0, "duration_sec": 1.0}})
+        os.environ[audiolib.LIBRARY_ENV] = str(library.root)
+        film, timeline = _film(12, twist={number: "But it slips." for number in range(16, 23)})
+        short = automix.Planner(None, film, timeline, timeline["duration"]).cues({"scenes": []}, [])
+        long = automix.Planner(None, film, timeline, 1300.0).cues({"scenes": []}, [])
+        twists = [sum(1 for cue in cues if cue.name == "silence_vacuum_suck") for cues in (short, long)]
+        self.assertEqual(twists[0], automix.MAX_TWISTS)
+        self.assertGreater(twists[1], automix.MAX_TWISTS)
+
 
 class CompatibilityTests(unittest.TestCase):
     def test_old_moods_and_tags_still_work_and_aliases_find_files(self):

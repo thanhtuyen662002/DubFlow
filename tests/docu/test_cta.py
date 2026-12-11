@@ -135,14 +135,24 @@ class PlacementTests(unittest.TestCase):
         self.assertEqual(cta.auto_boundary(plan, timeline)[:2], ("sc_010", 9000))
 
     def test_auto_comes_right_after_a_technical_detail(self):
-        timeline, plan = _long_film(chapter_at=330.0)
-        # sc_008 (ending at 240 s, 40 %) explains a figure: it wins over the chapter boundary at 330 s.
+        timeline, plan = _long_film(chapter_at=None)
+        # sc_008 (ending at 240 s, 40 %) explains a figure: it wins over the plain scene boundary at 300 s.
         scene_id, frame, rule = cta.auto_boundary(plan, timeline, {"sc_008"})
         self.assertEqual((scene_id, frame), ("sc_008", 7200))
         self.assertIn("chi tiết kỹ thuật", rule)
         # Of two, the one nearer the middle; one outside 40-60 % is not taken while the window has a boundary.
         self.assertEqual(cta.auto_boundary(plan, timeline, {"sc_008", "sc_009"})[:2], ("sc_009", 8100))
-        self.assertEqual(cta.auto_boundary(plan, timeline, {"sc_004"})[:2], ("sc_011", 9900))
+        self.assertEqual(cta.auto_boundary(plan, timeline, {"sc_004"})[:2], ("sc_010", 9000))
+        # A chapter outside the window does not beat a technical detail inside it.
+        timeline, plan = _long_film(chapter_at=450.0)
+        self.assertEqual(cta.auto_boundary(plan, timeline, {"sc_008"})[:2], ("sc_008", 7200))
+
+    def test_auto_never_splits_a_chapter_when_one_ends_in_the_window(self):
+        # #1258: a chapter boundary in 40-60 % wins over a scene that has just explained a figure (sc_008, 40 %).
+        timeline, plan = _long_film(chapter_at=330.0)
+        scene_id, frame, rule = cta.auto_boundary(plan, timeline, {"sc_008", "sc_009"})
+        self.assertEqual((scene_id, frame), ("sc_011", 9900))
+        self.assertIn("ranh giới chương", rule)
         # Which scenes explain one: a number card (not a lower third or a step), or a data slide the film draws.
         script = {"chapters": [{"chapter_type": "PROBLEM", "scenes": [
             {"scene_id": "sc_003", "on_screen_graphic": {"type": "CALLOUT", "title": "Span", "value": "1,666 m"}},

@@ -41,7 +41,7 @@ class OptionTests(unittest.TestCase):
             self.assertEqual(planopts.changed(planopts.load(run)), {})
             described = planopts.describe(run)
             self.assertEqual(set(described), set(planopts.DEFAULTS))
-            self.assertEqual(described["max_slides"]["maximum"], infographic.MOST_SLIDES)
+            self.assertEqual(described["max_slides"]["maximum"], infographic.SPEC_MOST)
             self.assertEqual((described["screen_speed"]["minimum"], described["screen_speed"]["maximum"]), visual.SPEED_RANGE)
             self.assertTrue(all(item["about"] for item in described.values()))
 
@@ -58,7 +58,7 @@ class OptionTests(unittest.TestCase):
             again = planopts.save(run, {"fly_in": None, "max_slides": None, "screen_speed": None})
             self.assertEqual((again["fly_in"], again["max_slides"], again["screen_speed"]), (True, None, [0.5, 3.0]))
             self.assertNotIn("fly_in", json.loads((work_dir(run) / planopts.FILE).read_text(encoding="utf-8")))
-            for bad in ({}, {"zoom": 1}, {"fly_in": "no"}, {"max_slides": 11}, {"max_slides": 1.5}, {"max_routes": -1},
+            for bad in ({}, {"zoom": 1}, {"fly_in": "no"}, {"max_slides": 21}, {"max_slides": 1.5}, {"max_routes": -1},
                         {"max_routes": True}, {"route_look": "map"}, {"still_motion": "spin"}, {"still_amount": 0.9},
                         {"screen_speed": [3, 1]}, {"screen_speed": [0.1, 2]}, {"screen_speed": [1]}, {"screen_speed": "fast"}):
                 with self.subTest(bad=bad), self.assertRaises(DocuError):

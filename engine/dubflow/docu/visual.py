@@ -1516,7 +1516,7 @@ def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: 
         chapter, scene = by_id.get(planned.scene_id, (None, {}))
         rows.append({"chapter_type": chapter, "on_screen_graphic": scene.get("on_screen_graphic"),
                      "narration_text": scene.get("narration_text"),
-                     "slot": planned.end - planned.start - (lead if index == 0 else 0.0)})
+                     "slot": planned.end - planned.start - (lead if index == 0 else 0.0), "spec": len(planned.spec)})
     shift = (lambda index, offset: offset + (lead if index == 0 else 0.0))  # noqa: E731
     graphics: dict[str, dict[str, Any]] = {}
     inserts: dict[int, list[matcher.Insert]] = {}
