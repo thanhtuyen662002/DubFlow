@@ -69,6 +69,14 @@ MARK_EDGE, MARK_LOOK, MARK_HELD, MARK_PRESENCE, MARK_LOOKS = 24, 10.0, 0.5, 0.6,
 # or wider or taller than MARK_SIDE of it, is not a mark (noise; a fixed camera's scene; a bar's edge), and when the
 # marks together cover more than MARK_TOTAL of the frame the camera stood still: no marks are kept.
 MARK_CELL, MARK_MIN, MARK_MAX, MARK_SIDE, MARK_TOTAL = 4, 0.0003, 0.05, 0.45, 0.1
+# A mark sits on a changing picture (#1272): its strokes are dense (MARK_STROKES of its box held in MARK_PRESENCE of the
+# looks) and its surroundings are not (at most MARK_RING_HELD of a ring MARK_RING_GAP to MARK_RING_GAP + MARK_RING_WIDTH
+# pixels around it held in MARK_RING_LOOKS of the looks), or its surroundings barely ever hold (MARK_RING_CALM: a faint
+# logo). Dense texture (girders and railings of a 4K factory floor) and a still camera's scene hold edges around the box
+# too: they are the picture. Measured on the Artemis and ITER films' 64 marks: the 16 channel logos and camera ids
+# kept, the 48 boxes on girders, railings, ground and still scenes dropped.
+MARK_STROKES, MARK_RING_LOOKS, MARK_RING_HELD, MARK_RING_CALM = 0.10, 0.3, 0.27, 0.025
+MARK_RING_GAP, MARK_RING_WIDTH = 2, 6
 
 # A face filling this much of the picture's height as the film shows it is a person in the picture (ADR-0076).
 FACE_SHOWN = 0.10
@@ -270,10 +278,46 @@ class MarkCounter:
 
     def result(self) -> tuple[list[list[float]], int]:
         """(mark boxes [x, y, w, h] as frame fractions, looks seen)."""
+        found, _picture, looks = self.sorted()
+        return found, looks
+
+    def sorted(self) -> tuple[list[list[float]], list[list[float]], int]:
+        """(mark boxes, held boxes that are the picture itself (``overlay_like``), looks seen)."""
         self._close()
         if self.held is None or self.looks < MARK_LOOKS:
-            return [], self.looks
-        return boxes(self.held >= MARK_PRESENCE * self.looks), self.looks
+            return [], [], self.looks
+        share = self.held / float(self.looks)
+        found, picture = [], []
+        for box in boxes(share >= MARK_PRESENCE):
+            (found if overlay_like(share, box) else picture).append(box)
+        return found, picture, self.looks
+
+
+def overlay_like(share: Any, box: Sequence[float]) -> bool:
+    """Whether a held box ([x, y, w, h], fractions of ``share``: per pixel, the share of looks its edge held in) is an
+    overlay on a changing picture rather than the picture: dense strokes over calm surroundings, or surroundings that
+    barely ever hold (see ``MARK_STROKES``)."""
+    import math
+
+    import numpy as np
+
+    height, width = share.shape
+    x, y, w, h = (float(value) for value in box[:4])
+    left, top = max(0, int(x * width)), max(0, int(y * height))
+    right, bottom = min(width, math.ceil((x + w) * width)), min(height, math.ceil((y + h) * height))
+    inner = share[top:bottom, left:right]
+    if not inner.size:
+        return False
+    strokes = float((inner >= MARK_PRESENCE).mean())
+    gap, reach = MARK_RING_GAP, MARK_RING_GAP + MARK_RING_WIDTH
+    ring = np.zeros(share.shape, bool)
+    ring[max(0, top - reach):bottom + reach, max(0, left - reach):right + reach] = True
+    ring[max(0, top - gap):bottom + gap, max(0, left - gap):right + gap] = False
+    around = share[ring]
+    if not around.size:
+        return True
+    held = float((around >= MARK_RING_LOOKS).mean())
+    return held <= MARK_RING_CALM or (strokes >= MARK_STROKES and held <= MARK_RING_HELD)
 
 
 def boxes(mask: Any) -> list[list[float]]:
@@ -439,9 +483,10 @@ def scan(video: Path, *, ffmpeg: Path, cache: Path, identity: dict[str, Any], du
             marks.add(frame)
     frames = len(thumbs)
     y, s, d = signals(thumbs)
-    found, looks = marks.result()
+    found, picture, looks = marks.sorted()
     value = {"schema_version": 1, "identity": identity, "duration": duration, "frames": frames,
-             **timing(frames, timer(ffmpeg, video), duration), "signal": pack(y, s, d), "marks": found, "looks": looks}
+             **timing(frames, timer(ffmpeg, video), duration), "signal": pack(y, s, d), "marks": found, "looks": looks,
+             "picture_marks": picture}
     write_json(cache, value)
     return value
 
