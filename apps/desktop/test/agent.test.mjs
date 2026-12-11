@@ -16,7 +16,8 @@ assert.equal(navOfTool(null), "nav-docu");
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 for (const id of AGENT_NAV) assert.ok(html.includes(`id="${id}"`), id);
 // The Cài đặt tab and its pane.
-for (const id of ["settings-tab-agent", "settings-pane-agent", "agent-mcp-code", "agent-mcp-desktop", "agent-mcp-current", "agent-mcp-recent"]) {
+for (const id of ["settings-tab-agent", "settings-pane-agent", "agent-mcp-code", "agent-mcp-desktop", "agent-mcp-codex", "agent-mcp-codex-install",
+  "agent-mcp-copy-codex", "agent-mcp-codex-state", "agent-mcp-current", "agent-mcp-recent"]) {
   assert.ok(html.includes(`id="${id}"`), id);
 }
 
@@ -43,13 +44,16 @@ assert.match(callTime("2026-11-28T10:05:00Z"), /^\d{2}:\d{2}$/);
   const never = agentStatus(null, at, label);
   assert.equal(never.state, "never");
   assert.equal(never.nav, null);
-  assert.match(never.detail, /Kết nối Claude/);
+  assert.match(never.detail, /Kết nối Claude hoặc Codex/);
   const call = (tool, text, extra = {}) => ({ tool, label: text, project: null, started: "2026-12-09T09:59:00Z", message: "", ...extra });
   const busy = agentStatus({ updated: "x", current: call("render_rough_cut", "Dựng bản nháp", { project: "D:\\Docu\\Đập Tam Hiệp", started: "2026-12-09T09:59:48Z" }), recent: [] }, at, label);
   assert.equal(busy.state, "busy");
   assert.equal(busy.title, "Đang làm: Dựng bản nháp");
   assert.equal(busy.nav, "nav-docu");
   assert.match(busy.detail, /^Phim tài liệu · Đập Tam Hiệp · bắt đầu \d{2}:\d{2}, đã chạy 12 giây$/);
+  // The agent that sent the call (Codex, Claude) is named once its server knows it (1.2.32 on).
+  const codexBusy = agentStatus({ updated: "x", current: call("render_rough_cut", "Dựng bản nháp", { client: "Codex" }), recent: [] }, at, label);
+  assert.equal(codexBusy.title, "Codex đang làm: Dựng bản nháp");
   const recent = [
     call("replace_timeline_clip", "Thay lát cắt sc_022", { finished: "2026-12-09T09:59:30Z", state: "done", project: "D:\\Docu\\Đập", message: "Dựng lại bản nháp để thấy thay đổi" }),
     call("discover_videos", "Tìm video trên bilibili", { state: "failed", message: "bilibili: Platform requires verification in its browser." }),
@@ -59,11 +63,12 @@ assert.match(callTime("2026-11-28T10:05:00Z"), /^\d{2}:\d{2}$/);
   assert.equal(idle.nav, "nav-docu", "the last call's page");
   assert.match(idle.detail, /^Lệnh cuối lúc \d{2}:\d{2} \(Phim tài liệu\): Thay lát cắt cảnh 22$/);
   assert.equal(agentStatus({ updated: "x", current: null, recent: [] }, at, label).detail, "Agent đã kết nối, chưa gửi lệnh nào.");
+  assert.match(agentStatus({ updated: "x", current: null, recent: [{ ...recent[0], client: "Codex" }] }, at, label).detail, /^Lệnh cuối của Codex lúc \d{2}:\d{2} \(Phim tài liệu\)/);
 
   const rows = agentRows({ updated: "x", current: null, recent }, label);
   assert.deepEqual(rows.map(({ time, ...row }) => row), [
-    { nav: "nav-docu", page: "Phim tài liệu", label: "Thay lát cắt cảnh 22", project: "Đập", failed: false, note: "Dựng lại bản nháp để thấy thay đổi" },
-    { nav: "nav-discover", page: "Khám phá", label: "Tìm video trên bilibili", project: "", failed: true, note: "bilibili: Platform requires verification in its browser." },
+    { nav: "nav-docu", page: "Phim tài liệu", label: "Thay lát cắt cảnh 22", project: "Đập", failed: false, note: "Dựng lại bản nháp để thấy thay đổi", client: "" },
+    { nav: "nav-discover", page: "Khám phá", label: "Tìm video trên bilibili", project: "", failed: true, note: "bilibili: Platform requires verification in its browser.", client: "" },
   ]);
   assert.ok(rows.every((row) => /^\d{2}:\d{2}$/.test(row.time)));
   assert.equal(rowsSummary(rows), "2 lệnh gần nhất · 1 lỗi");
@@ -74,7 +79,8 @@ assert.match(callTime("2026-11-28T10:05:00Z"), /^\d{2}:\d{2}$/);
 
   // The pane's order: status card, Gần đây, then the folded connection with each copy button beside its box.
   const pane = html.slice(html.indexOf('id="settings-pane-agent"'), html.indexOf('id="settings-pane-update"'));
-  const order = ["agent-mcp-status", "agent-mcp-recent", "agent-mcp-connect", "agent-mcp-code", "agent-mcp-desktop"].map((id) => pane.indexOf(`id="${id}"`));
+  const order = ["agent-mcp-status", "agent-mcp-recent", "agent-mcp-connect", "agent-mcp-code", "agent-mcp-desktop", "agent-mcp-codex-install", "agent-mcp-codex-state",
+    "agent-mcp-codex"].map((id) => pane.indexOf(`id="${id}"`));
   assert.ok(order.every((index, i) => index > 0 && (i === 0 || index > order[i - 1])), `pane order ${order}`);
   assert.match(pane, /<details id="agent-mcp-connect"/);
   assert.match(pane, /<strong id="agent-mcp-current" role="status" aria-live="polite">/, "only the title is announced, not the ticking time");
@@ -82,6 +88,46 @@ assert.match(callTime("2026-11-28T10:05:00Z"), /^\d{2}:\d{2}$/);
   assert.match(view, /connect\.open = status\.state === "never"/, "the connection opens only until the agent has been seen");
   const main = readFileSync(new URL("../src/main.ts", import.meta.url), "utf8");
   assert.match(main, /mountAgentSettings\(invoke, \(nav\) => \{\r?\n  closeSettings\(\);\r?\n  \$\(`#\$\{nav\}`\)\.click\(\);/);
+  assert.match(main, /item\.title = id === busy \? `\$\{client \|\| "Agent"\} đang làm: \$\{label\}`/, "the rail names the agent at work");
+  assert.match(view, /invoke\("codex_mcp_connection"\)/);
+  assert.match(view, /invoke\("codex_mcp_install"\)/);
+}
+
+// The MCP server names the agent of each call (Codex, Claude); older servers name none.
+{
+  const { parseMcpActivity } = await import("../src/features/docu/model.ts");
+  const activity = parseMcpActivity({ updated: "x", current: { tool: "narrate", label: "Tạo lời đọc", started: "t", client: " Codex " },
+    recent: [{ tool: "narrate", label: "Tạo lời đọc", started: "t", state: "done" }, { tool: "narrate", label: "x", started: "t", client: 7 }] });
+  assert.equal(activity.current.client, "Codex");
+  assert.equal(activity.recent[0].client, undefined);
+  assert.equal(activity.recent[1].client, undefined, "only a name");
+}
+
+// Codex (ChatGPT app, Codex CLI, IDE extension share ~/.codex/config.toml): one click writes DubFlow's table with every
+// tool and no prompt; the row says whether Codex runs this DubFlow, another one, or with less than full access.
+{
+  const { codexInstalled, codexView, parseCodexConnection, parseCodexState } = await import("../src/features/agent/model.ts");
+  const path = "C:\\Users\\u\\.codex\\config.toml";
+  assert.deepEqual(parseCodexState({ state: "other", path, version: "1.2.30" }), { state: "other", path, version: "1.2.30", error: "" });
+  assert.equal(parseCodexState({ state: "everything" }), null);
+  assert.equal(parseCodexState(null), null);
+  const connection = parseCodexConnection({ config: "[mcp_servers.dubflow]\n", codex: { state: "missing", path } });
+  assert.equal(connection.config, "[mcp_servers.dubflow]\n");
+  assert.equal(connection.codex.state, "missing");
+  assert.equal(parseCodexConnection({ config: "" }), null);
+  assert.equal(parseCodexConnection({ config: "x" }).codex, null, "an unknown state shows the add button");
+  assert.equal(codexView({ state: "current", path, version: "1.2.32", error: "" }).action, "Ghi lại vào Codex");
+  assert.match(codexView({ state: "current", path, version: "1.2.32", error: "" }).text, /toàn quyền: mọi công cụ, chạy không cần hỏi lại/);
+  assert.match(codexView({ state: "other", path, version: "1.2.30", error: "" }).text, /^Codex đang chạy DubFlow 1\.2\.30\./);
+  assert.equal(codexView({ state: "other", path, version: "1.2.30", error: "" }).action, "Cập nhật Codex");
+  assert.equal(codexView({ state: "limited", path, version: "1.2.32", error: "" }).action, "Cập nhật Codex");
+  assert.match(codexView({ state: "unreadable", path, version: "", error: "sai cú pháp" }).text, /Không đọc được .*config\.toml: sai cú pháp$/);
+  assert.match(codexView(null).text, /Codex chưa có DubFlow\. Bấm Thêm vào Codex \(DubFlow ghi vào ~\/\.codex\/config\.toml/);
+  assert.equal(codexView(null).action, "Thêm vào Codex");
+  const done = codexInstalled({ path, backup: `${path}.dubflow-bak`, replaced: true, codex: { state: "current", path, version: "1.2.32" } });
+  assert.match(done.said, /^Đã ghi vào .*config\.toml \(bản trước: .*config\.toml\.dubflow-bak\)\. Mở lại Codex/);
+  assert.equal(done.codex.state, "current");
+  assert.doesNotMatch(codexInstalled({ path, backup: null, codex: null }).said, /bản trước/);
 }
 
 // "Sao chép" never looks dead: the clipboard first, the legacy copy when the clipboard refuses, and false

@@ -2226,19 +2226,19 @@ $("#media-col .queue-col-head").after($("#link-form"));
 if (openedMedia.notice) showError(openedMedia.notice);
 const docu = mountDocu(invoke, claudeKey, { jobs: () => queue.getSnapshot().jobs, outputRoot, roots: outputRoots, mediaUrl: playableUrl, vibi: vibiStudio,
   edit: (video, seed) => void editVideo({ id: video.outputPath, kind: "docu", outputPath: video.outputPath, displayName: video.displayName, seed }, "docu"),
-  // Claude working over MCP: a pulsing dot, wherever the user is, on the page of the tool it runs (Issue #1004).
-  mcpBusy: (label, tool) => {
+  // An agent (Claude, Codex) working over MCP: a pulsing dot, wherever the user is, on the page of the tool it runs (Issue #1004).
+  mcpBusy: (label, tool, client) => {
     const busy = label ? navOfTool(tool) : null;
     for (const id of AGENT_NAV) {
       const item = document.getElementById(id);
       if (!item) continue;
       item.dataset.baseTitle ??= item.title;
       item.classList.toggle("mcp-busy", id === busy);
-      item.title = id === busy ? `Claude đang làm: ${label}` : item.dataset.baseTitle;
+      item.title = id === busy ? `${client || "Agent"} đang làm: ${label}` : item.dataset.baseTitle;
     }
   },
 });
-// Cài đặt › Agent AI (MCP): connecting Claude to all of DubFlow, and what it is doing (Issue #1004).
+// Cài đặt › Agent AI (MCP): connecting Claude or Codex to all of DubFlow, and what it is doing (Issue #1004).
 // "Mở <trang>" on the agent's status card leaves Cài đặt for the page the agent works on.
 mountAgentSettings(invoke, (nav) => {
   closeSettings();

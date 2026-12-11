@@ -21,6 +21,8 @@ serde_json = "1"
 sha2 = "0.10"
 rfd = "0.15.4"
 tauri = { version = "=2.12.0", features = ["protocol-asset", "unstable"] }
+# Already in the lockfile (0.25.16) through proc-macro-crate; reads and rewrites Codex's config.toml keeping the rest as written.
+toml_edit = { version = "0.25.16", default-features = false, features = ["parse", "display"] }
 
 [target.'cfg(windows)'.dependencies]
 # Already in the lockfile through Tauri; only the Credential Manager, DPAPI, the

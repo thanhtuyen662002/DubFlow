@@ -2024,7 +2024,7 @@
             <section id="settings-pane-agent" class="settings-pane agent-mcp" role="tabpanel" aria-labelledby="settings-tab-agent" tabindex="0" hidden>
               <header class="settings-pane-head">
                 <h3>Agent AI (MCP)</h3>
-                <p>Cho Claude (hoặc agent hỗ trợ MCP) điều khiển DubFlow thay bạn: tìm footage trên Bilibili, YouTube, SkyPixel và tải về; làm video bán hàng; làm phim tài liệu; lồng tiếng; cắt Shorts, đổi khung 16:9, đóng gói đăng bài, ghép video; chỉnh sửa rồi xuất video trong Chỉnh sửa; và đọc, sửa, tạo, chuyển hồ sơ cài đặt của từng kênh.</p>
+                <p>Cho Claude, Codex (ChatGPT) hoặc agent hỗ trợ MCP khác điều khiển DubFlow thay bạn, với mọi công cụ: tìm footage trên Bilibili, YouTube, SkyPixel và tải về; làm video bán hàng; làm phim tài liệu; lồng tiếng; cắt Shorts, đổi khung 16:9, đóng gói đăng bài, ghép video; chỉnh sửa rồi xuất video trong Chỉnh sửa; và đọc, sửa, tạo, chuyển hồ sơ cài đặt của từng kênh.</p>
               </header>
               <div id="agent-mcp-status" class="agent-mcp-status" data-state="never">
                 <span class="agent-mcp-dot" aria-hidden="true"></span>
@@ -2039,8 +2039,8 @@
               <p id="agent-mcp-empty" class="agent-mcp-empty">Lệnh agent đã chạy sẽ hiện ở đây, mới nhất ở trên.</p>
               <p class="hint">Lồng tiếng và chỉnh sửa do agent gửi sẽ chạy trong ứng dụng này: hãy để DubFlow mở. Video của agent vào Hàng đợi và tự chạy lần lượt; bản chỉnh sửa của agent không ghi đè bản nháp của bạn (bản cũ được giữ riêng).</p>
               <details id="agent-mcp-connect" class="agent-mcp-connect">
-                <summary>Kết nối Claude với DubFlow</summary>
-                <p id="agent-mcp-connect-note">Sau mỗi lần cập nhật DubFlow, hãy thêm lại lệnh này (đường dẫn đổi theo phiên bản).</p>
+                <summary>Kết nối Claude hoặc Codex với DubFlow</summary>
+                <p id="agent-mcp-connect-note">Sau mỗi lần cập nhật DubFlow, hãy thêm lại (đường dẫn đổi theo phiên bản).</p>
                 <div class="agent-mcp-field">
                   <div class="agent-mcp-field-head"><label for="agent-mcp-code">Claude Code</label><button id="agent-mcp-copy-code" class="btn" type="button">Sao chép lệnh</button></div>
                   <textarea id="agent-mcp-code" rows="3" readonly></textarea>
@@ -2048,6 +2048,11 @@
                 <div class="agent-mcp-field">
                   <div class="agent-mcp-field-head"><label for="agent-mcp-desktop">Claude Desktop (claude_desktop_config.json)</label><button id="agent-mcp-copy-desktop" class="btn" type="button">Sao chép cấu hình</button></div>
                   <textarea id="agent-mcp-desktop" rows="6" readonly></textarea>
+                </div>
+                <div id="agent-mcp-codex-field" class="agent-mcp-field">
+                  <div class="agent-mcp-field-head"><label for="agent-mcp-codex">Codex: ứng dụng ChatGPT, Codex CLI, tiện ích IDE (~/.codex/config.toml)</label><span class="agent-mcp-field-actions"><button id="agent-mcp-codex-install" class="btn primary" type="button">Thêm vào Codex</button><button id="agent-mcp-copy-codex" class="btn" type="button">Sao chép cấu hình</button></span></div>
+                  <p id="agent-mcp-codex-state" class="agent-mcp-codex-state" role="status" aria-live="polite" data-state="missing"></p>
+                  <textarea id="agent-mcp-codex" rows="11" readonly></textarea>
                 </div>
               </details>
             </section>

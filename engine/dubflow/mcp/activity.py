@@ -1,9 +1,10 @@
-"""What an MCP client (Claude) is doing in DubFlow, for the desktop app to show.
+"""What an MCP client (Claude, Codex) is doing in DubFlow, for the desktop app to show.
 
 The server writes ``<data root>/control/mcp-activity.json`` around every tool
 call: the call running now (with its project, so the page can follow that
-project's narration, plan or render progress) and the last calls with how
-they ended. The app reads it every few seconds; nothing reads it back here.
+project's narration, plan or render progress, and the client that sent it)
+and the last calls with how they ended. The app reads it every few seconds;
+nothing reads it back here.
 """
 from __future__ import annotations
 
@@ -54,6 +55,19 @@ def _folder_name(value: Any) -> str:
     """A SKU project by its folder: <name> [<sku>] of …/Ban hang - <name> [<sku>] (ADR-0065)."""
     name = Path(str(value or "").replace("\\", "/")).name
     return (name[len("Ban hang - "):] if name.startswith("Ban hang - ") else name)[:80]
+
+
+def client_name(info: Any) -> str:
+    """The agent by the ``clientInfo`` it sent on initialize: "Codex" (``codex-mcp-client``: the Codex CLI, its IDE
+    extension and the ChatGPT desktop app), "Claude" (Claude Code, Claude Desktop), else its own title or name."""
+    info = info if isinstance(info, dict) else {}
+    said = [" ".join(str(info.get(key) or "").split()) for key in ("title", "name")]
+    words = " ".join(said).lower()
+    if "codex" in words or "chatgpt" in words:
+        return "Codex"
+    if "claude" in words:
+        return "Claude"
+    return next((text for text in said if text), "")[:40]
 
 
 def label(tool: str, args: dict[str, Any]) -> str:
@@ -183,6 +197,7 @@ class Activity:
         self.path = path
         self.clock = clock
         self.session = f"{os.getpid()}-{int(time.time())}"
+        self.client = ""  # set from the client's initialize (client_name)
         self.recent: list[dict[str, Any]] = []
         self.current: dict[str, Any] | None = None
         try:
@@ -194,7 +209,7 @@ class Activity:
 
     def start(self, tool: str, args: dict[str, Any]) -> None:
         self.current = {"tool": tool, "label": label(tool, args), "project": args.get("project") if isinstance(args.get("project"), str) else None,
-                        "started": self.clock()}
+                        "started": self.clock(), **({"client": self.client} if self.client else {})}
         self._write()
 
     def finish(self, ok: bool, message: str = "", project: str | None = None) -> None:

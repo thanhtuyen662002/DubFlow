@@ -423,15 +423,30 @@ class ActivityTests(unittest.TestCase):
                 "project": str(run), "scene_id": "sc_001", "clip_index": 1, "new_source_id": "src_01", "start_time": 12.0}}})
             self.assertEqual(seen[0]["label"], "Thay lát cắt sc_001 #1 bằng src_01 từ 12.0 s")
             self.assertEqual(seen[0]["project"], str(run))
+            self.assertNotIn("client", seen[0], "no initialize yet: the app does not guess the agent")
+            # Codex (CLI, IDE extension, ChatGPT app) names itself on initialize; its calls carry that name.
+            server.handle({"jsonrpc": "2.0", "id": 9, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {},
+                                                                                         "clientInfo": {"name": "codex-mcp-client", "title": "Codex", "version": "0.167.0"}}})
             server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "inspect_timeline_state", "arguments": {"project": "C:/nope"}}})
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertIsNone(saved["current"])
             self.assertEqual([item["state"] for item in saved["recent"]], ["failed", "done"])
             self.assertIn("Dựng lại bản nháp", saved["recent"][1]["message"])
+            self.assertEqual(saved["recent"][0]["client"], "Codex")
             # A new server keeps the history the app shows.
             self.assertEqual(len(Activity(path).recent), 2)
         self.assertEqual(default_path(Path("data") / "models"), Path("data") / "control" / "mcp-activity.json")
         self.assertEqual(label("narrate", {"voice": "am_michael"}), "Tạo lời đọc (giọng am_michael)")
+
+    def test_the_agent_is_named_by_its_client_info(self):
+        from engine.dubflow.mcp.activity import client_name
+        self.assertEqual(client_name({"name": "codex-mcp-client", "title": "Codex", "version": "0.167.0"}), "Codex")
+        self.assertEqual(client_name({"name": "claude-code", "version": "2.1"}), "Claude")
+        self.assertEqual(client_name({"name": "claude-ai", "version": "0.1"}), "Claude")
+        self.assertEqual(client_name({"name": "cursor-vscode", "title": "Cursor"}), "Cursor")
+        self.assertEqual(client_name({"name": "x" * 90}), "x" * 40)
+        self.assertEqual(client_name(None), "")
+        self.assertEqual(client_name("codex"), "")
 
 
 class AgreementTests(unittest.TestCase):

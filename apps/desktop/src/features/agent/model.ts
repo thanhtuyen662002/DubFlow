@@ -59,8 +59,8 @@ export function elapsed(iso: string | undefined, now: number): string {
 /** The calls shown under "Gần đây". */
 export const RECENT_SHOWN = 15;
 
-/** One finished call, as the Agent pane lists it. */
-export type AgentRow = { time: string; nav: AgentNav; page: string; label: string; project: string; failed: boolean; note: string };
+/** One finished call, as the Agent pane lists it; `client` is the agent that sent it ("Codex", "Claude", or ""). */
+export type AgentRow = { time: string; nav: AgentNav; page: string; label: string; project: string; failed: boolean; note: string; client: string };
 
 /**
  * The last calls, newest first: when, on which page, what (in plain words), for which project, and how it ended. A
@@ -70,7 +70,7 @@ export function agentRows(activity: McpActivity | null, label: (text: string) =>
   return (activity?.recent ?? []).slice(0, RECENT_SHOWN).map((call) => {
     const nav = navOfTool(call.tool);
     return { time: callTime(call.finished ?? call.started), nav, page: PAGE_NAMES[nav], label: label(call.label),
-      project: projectName(call.project), failed: call.state === "failed", note: call.message.trim() };
+      project: projectName(call.project), failed: call.state === "failed", note: call.message.trim(), client: call.client ?? "" };
   });
 }
 
@@ -80,19 +80,71 @@ export type AgentStatus = { state: "never" | "busy" | "idle"; title: string; det
 export function agentStatus(activity: McpActivity | null, now: number, label: (text: string) => string): AgentStatus {
   if (!activity) {
     return { state: "never", title: "Chưa có hoạt động nào từ agent.", nav: null,
-      detail: "Kết nối Claude theo hướng dẫn bên dưới, rồi nhờ Claude làm việc trong DubFlow: việc đang làm sẽ hiện ở đây." };
+      detail: "Kết nối Claude hoặc Codex theo hướng dẫn bên dưới, rồi nhờ agent làm việc trong DubFlow: việc đang làm sẽ hiện ở đây." };
   }
   const current = activity.current;
   if (current) {
     const nav = navOfTool(current.tool);
     const since = [callTime(current.started) && `bắt đầu ${callTime(current.started)}`, elapsed(current.started, now) && `đã chạy ${elapsed(current.started, now)}`]
       .filter(Boolean).join(", ");
-    return { state: "busy", title: `Đang làm: ${label(current.label)}`, nav,
+    return { state: "busy", title: `${current.client ? `${current.client} đang làm` : "Đang làm"}: ${label(current.label)}`, nav,
       detail: [PAGE_NAMES[nav], projectName(current.project), since].filter(Boolean).join(" · ") };
   }
   const last = activity.recent[0];
   return { state: "idle", title: "Không làm gì lúc này.", nav: last ? navOfTool(last.tool) : null,
-    detail: last ? `Lệnh cuối lúc ${callTime(last.finished ?? last.started)} (${PAGE_NAMES[navOfTool(last.tool)]}): ${label(last.label)}` : "Agent đã kết nối, chưa gửi lệnh nào." };
+    detail: last ? `Lệnh cuối${last.client ? ` của ${last.client}` : ""} lúc ${callTime(last.finished ?? last.started)} (${PAGE_NAMES[navOfTool(last.tool)]}): ${label(last.label)}` : "Agent đã kết nối, chưa gửi lệnh nào." };
+}
+
+/**
+ * Codex (the ChatGPT desktop app, Codex CLI and its IDE extension share `~/.codex/config.toml`): whether it runs this
+ * DubFlow with every tool and no prompt (`current`), asks first or leaves tools out (`limited`), runs another
+ * DubFlow (`other`, with its `version`), has no DubFlow (`missing`) or its file could not be read (`unreadable`).
+ */
+export type CodexState = { state: "current" | "limited" | "other" | "missing" | "unreadable"; path: string; version: string; error: string };
+export type CodexConnection = { config: string; codex: CodexState | null };
+
+const CODEX_STATES = ["current", "limited", "other", "missing", "unreadable"] as const;
+
+export function parseCodexState(value: unknown): CodexState | null {
+  const info = value && typeof value === "object" ? value as Record<string, unknown> : null;
+  const state = CODEX_STATES.find((name) => name === info?.state);
+  if (!info || !state) return null;
+  const text = (key: string) => typeof info[key] === "string" ? info[key] as string : "";
+  return { state, path: text("path"), version: text("version"), error: text("error") };
+}
+
+/** The host's `codex_mcp_connection`: the table to paste and what Codex reads now. */
+export function parseCodexConnection(value: unknown): CodexConnection | null {
+  const info = value && typeof value === "object" ? value as Record<string, unknown> : null;
+  return info && typeof info.config === "string" && info.config ? { config: info.config, codex: parseCodexState(info.codex) } : null;
+}
+
+/** What the Codex row says, and its button: add, update or write again. */
+export function codexView(codex: CodexState | null): { text: string; action: string } {
+  const where = codex?.path || "~/.codex/config.toml";
+  switch (codex?.state) {
+    case "current":
+      return { text: "Codex đã kết nối với bản DubFlow này, toàn quyền: mọi công cụ, chạy không cần hỏi lại.", action: "Ghi lại vào Codex" };
+    case "limited":
+      return { text: "Codex đang chạy DubFlow này nhưng chưa toàn quyền (hỏi trước khi chạy, thiếu công cụ hoặc đang tắt). Bấm Cập nhật Codex để mở hết.",
+        action: "Cập nhật Codex" };
+    case "other":
+      return { text: `Codex đang chạy ${codex.version ? `DubFlow ${codex.version}` : "một bản DubFlow khác"}. Bấm Cập nhật Codex để dùng bản này.`,
+        action: "Cập nhật Codex" };
+    case "unreadable":
+      return { text: `Không đọc được ${where}${codex.error ? `: ${codex.error}` : ""}`, action: "Thêm vào Codex" };
+    default:
+      return { text: `Codex chưa có DubFlow. Bấm Thêm vào Codex (DubFlow ghi vào ${where}, giữ nguyên phần còn lại) hoặc tự dán cấu hình dưới đây vào tệp đó.`,
+        action: "Thêm vào Codex" };
+  }
+}
+
+/** The answer to "Thêm vào Codex": where it was written, the backup, and what Codex reads now. */
+export function codexInstalled(value: unknown): { said: string; codex: CodexState | null } {
+  const info = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const path = typeof info.path === "string" ? info.path : "config.toml";
+  const backup = typeof info.backup === "string" && info.backup ? ` (bản trước: ${info.backup})` : "";
+  return { said: `Đã ghi vào ${path}${backup}. Mở lại Codex hoặc ứng dụng ChatGPT để dùng.`, codex: parseCodexState(info.codex) };
 }
 
 /** "8 lệnh gần nhất · 1 lỗi" over the rows shown. */
