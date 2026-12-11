@@ -1,8 +1,8 @@
 DUBFLOW_PR_V1
 Issue: #1235
 Lease-Owner: Claude/issue-1235-clean-first-plan
-Lease-Heartbeat: 2026-12-11T07:42:22Z
-Tested-Base-SHA: 810aa46636162e4cf477dc04e4ea1beebeb6ebd6
+Lease-Heartbeat: 2026-12-11T08:52:59Z
+Tested-Base-SHA: 1cdf98ca8d3eee5c2fc5117a01a648b451fd178e
 Conflict-Domains: docu-matcher, docu-clean, docu-project, mcp-docu-tools
 Expected-Paths:
 - .claims/issue-1235-clean-first-plan.md
