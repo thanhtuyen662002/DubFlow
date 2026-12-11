@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 from typing import Any
 
-from . import infographic, motion, routemap
+from . import clean, infographic, motion, routemap
 from .project import DocuError, work_dir, write_json
 
 FILE = "plan_options.json"
@@ -25,10 +25,12 @@ MAX_ROUTES_LIMIT = 6
 COLD_OPEN_LENGTH = (3.0, 5.0)
 COLD_OPEN_MODES = ("off", "auto")
 STILL_AMOUNT_RANGE = (0.02, motion.MAX_AMOUNT)
+# How close the clean framing's crops may zoom (#1271): never past what a sharp source allows (clean.zmax_for).
+ZOOM_RANGE = (1.0, clean.ZMAX_SHARP)
 
 DEFAULTS: dict[str, Any] = {"fly_in": True, "max_slides": None, "card_slides": True, "max_routes": routemap.MAX_ROUTES,
                             "route_look": "satellite", "still_motion": "auto", "still_amount": motion.STILL_AMOUNT,
-                            "screen_speed": list(SCREEN_SPEED), "cold_open": "off"}
+                            "screen_speed": list(SCREEN_SPEED), "cold_open": "off", "max_zoom": clean.ZMAX}
 
 ABOUT: dict[str, dict[str, Any]] = {
     "fly_in": {"type": "boolean",
@@ -67,6 +69,11 @@ ABOUT: dict[str, dict[str, Any]] = {
                            "the hook's cited footage, the clean non-aerial take with the most camera motion (the look "
                            "scan's motion, the shot sizes of set_shot_sizes), widened to its shot; or {source_id, "
                            "start, length} in source seconds"},
+    "max_zoom": {"type": "number", "minimum": ZOOM_RANGE[0], "maximum": ZOOM_RANGE[1],
+                 "about": f"The closest the clean framing's crops may zoom (the channel's cap): automatic crops of plan_visuals "
+                          f"and hand cuts never go past it, even where a sharp 4K source would allow up to "
+                          f"{clean.ZMAX_SHARP:g}x; a source with no clean window under it is reported with how far it would "
+                          f"need. A crop given by hand past it is kept, with a warning"},
 }
 
 

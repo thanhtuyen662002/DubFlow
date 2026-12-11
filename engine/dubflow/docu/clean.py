@@ -71,12 +71,15 @@ def to_base(box: Box, rect: Sequence[float]) -> list[float]:
     return [(x - left) / width, (y - top) / height, w / width, h / height]
 
 
-def zmax_for(width: int | None, height: int | None) -> float:
-    """How close a crop may get: 1.3, or up to 1.5 when the source's 16:9 frame is wide enough to stay native 1080p."""
+def zmax_for(width: int | None, height: int | None, cap: float | None = None) -> float:
+    """How close a crop may get: 1.3, or up to 1.5 when the source's 16:9 frame is wide enough to stay native 1080p;
+    never past ``cap`` (the project's max_zoom, #1271) when one is given."""
     if not width or not height:
-        return ZMAX
-    base_width = min(float(width), float(height) * 16 / 9)
-    return round(min(ZMAX_SHARP, max(ZMAX, base_width / OUTPUT_WIDTH)), 3)
+        natural = ZMAX
+    else:
+        base_width = min(float(width), float(height) * 16 / 9)
+        natural = round(min(ZMAX_SHARP, max(ZMAX, base_width / OUTPUT_WIDTH)), 3)
+    return round(min(natural, float(cap)), 3) if cap else natural
 
 
 def best_crop(boxes: Sequence[Box], zmax: float) -> tuple[float, float, float, float] | None:

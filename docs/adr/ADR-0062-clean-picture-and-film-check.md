@@ -28,6 +28,13 @@ That work also showed gaps in DubFlow itself:
    - A slice in this framing shows its own window of the source, `crop = [x, y, size]`, as fractions of the source's
      largest centred 16:9 rectangle. Zoom is `1/size`.
    - The zoom is capped at 1.3, or up to 1.5 when the source is wide enough to stay sharp at 1080p (`clean.zmax_for`).
+   - **Amendment (#1271).** The Artemis film's 4K NASA sources were cropped at 1.36–1.5x, past the channel's 1.3.
+     The plan option `max_zoom` (default 1.3, from 1.0 to 1.5) now caps every crop: the clean windows, the crops
+     the plan and hand cuts fill in (`visual.zoom_cap`), and saved windows past it. A sharp source still never goes
+     past what `clean.zmax_for` allows.
+     - A source with no clean window under the cap is reported with how close its sharpness would let it zoom
+       (`zmax_source` in its framing, and the plan warning).
+     - A crop given by hand past the cap is kept, with a `zoom_warning`.
    - Nothing in this framing is covered or blurred.
    - `visual_plan.json` slices, hand cuts (`edit_scene_cuts`, `edit_timeline_cuts`) and replaced slices
      (`replace_timeline_clip`, the overrides file) may carry `crop`. A slice without `crop` keeps the old behaviour, so

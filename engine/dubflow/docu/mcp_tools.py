@@ -413,6 +413,18 @@ def _unplaced(plan: dict[str, Any]) -> dict[str, Any]:
     return {"unplaced_graphics": gone} if gone else {}
 
 
+def _zoom_said(run: Path, request: list[dict[str, Any]], result: dict[str, Any]) -> dict[str, Any]:
+    """Hand cuts whose given crop zooms past the project's max_zoom (#1271) are kept, as asked, but said; the crops
+    the clean framing fills in keep to it."""
+    cap = visual.zoom_cap(run)
+    over = [f"{item['scene_id']}#{index}" for item in request for index, piece in enumerate(item["slices"])
+            if piece.get("crop") and 1 / float(piece["crop"][2]) > cap + 1e-6]
+    if over:
+        result["zoom_warning"] = (f"{len(over)} lát cắt có crop phóng quá max_zoom {cap:g}x ({', '.join(over[:8])}): hình có "
+                                  "thể mềm; chọn khung lớn hơn nếu tránh được chữ")
+    return result
+
+
 def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
     """Cut whole scenes freely, as Chỉnh sửa's cut editor does (#630): any number of cuts, any length, source and start.
 
@@ -474,7 +486,7 @@ def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
         request.append({"scene_id": scene_id, "slices": pieces})
     _fill_clean_crops(run, plan, request)
     saved = visual.edit_slices(run, {"scenes": request})
-    return _cut_result(run, saved, [item["scene_id"] for item in request])
+    return _zoom_said(run, request, _cut_result(run, saved, [item["scene_id"] for item in request]))
 
 
 def _fill_clean_crops(run: Path, plan: dict[str, Any], request: list[dict[str, Any]]) -> None:
@@ -560,7 +572,7 @@ def edit_timeline_cuts(run: Path, cuts: Any, until: Any = None) -> dict[str, Any
                                                                    for key, value in piece.items() if key != "stop"} for piece in pieces]})
     _fill_clean_crops(run, plan, request)
     saved = visual.edit_slices(run, {"scenes": request})
-    return _cut_result(run, saved, [item["scene_id"] for item in request])
+    return _zoom_said(run, request, _cut_result(run, saved, [item["scene_id"] for item in request]))
 
 
 def reset_scene_cuts(run: Path, scene_ids: Any, replan: Callable[[Path], dict[str, Any]]) -> dict[str, Any]:
@@ -641,9 +653,14 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     result = {"scene_id": scene_id, "slice": piece, "applied": True, **_unplaced(plan),
               **({"sources_added": added} if added else {}), **({"risks": problems} if problems else {}),
               "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi; lập lại kế hoạch vẫn giữ lựa chọn này"}
+    cap = visual.zoom_cap(run)
+    if chosen is not None and 1 / float(chosen[2]) > cap + 1e-6:
+        # A crop given by hand past the channel's cap (#1271): kept, as asked, but said.
+        result["zoom_warning"] = (f"Crop phóng {1 / float(chosen[2]):.2f}x, quá max_zoom {cap:g}x của dự án: hình có thể mềm. "
+                                  f"Chọn khung lớn hơn (size ≥ {1 / cap:.3f}) nếu tránh được chữ")
     if chosen is None and plan.get("cinematic_framing_preset") == "clean" and not source.get("kind"):
         # The Pinglu film (2026-12-09): five hand-picked slices showed their source's full frame, watermarks and all.
-        result["warning"] = ("Khung sạch: không khung ≤ 1,3x nào tránh được chữ đã dò ở đoạn này, nên lát cắt hiện toàn khung "
+        result["warning"] = (f"Khung sạch: không khung ≤ {cap:g}x (max_zoom) nào tránh được chữ đã dò ở đoạn này, nên lát cắt hiện toàn khung "
                              "nguồn (còn chữ, logo). Chọn start trong find_clean_windows hoặc truyền crop, rồi kiểm tra bằng "
                              "check_clean_window")
     return result

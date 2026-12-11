@@ -851,10 +851,18 @@ def _source_cuts(run_dir: Path, source_id: str) -> list[float]:
         return []
 
 
+def zoom_cap(run_dir: Path) -> float:
+    """The project's max_zoom plan option (#1271): no crop of the clean framing zooms closer."""
+    return float(planopts.load(run_dir)["max_zoom"])
+
+
 def clean_crop(run_dir: Path, plan: dict[str, Any], source_id: str, start: float, end: float) -> list[float] | None:
     """A text-free crop for [start, end] of a source: its clean window's, else the least zoomed one the scan allows;
-    None when there is no scan yet or no crop within the zoom limit clears the text."""
-    crop = clean.window_crop(load_clean_windows(run_dir, source_id), float(start), float(end))
+    None when there is no scan yet or no crop within the zoom limit (and the project's max_zoom) clears the text."""
+    cap = zoom_cap(run_dir)
+    # Windows saved under a looser limit than today's max_zoom do not count.
+    windows = [window for window in load_clean_windows(run_dir, source_id) if float(window[2]) <= cap + 1e-6]
+    crop = clean.window_crop(windows, float(start), float(end))
     if crop is not None:
         return crop
     scan = load_clean_scan(run_dir, source_id)
@@ -865,7 +873,7 @@ def clean_crop(run_dir: Path, plan: dict[str, Any], source_id: str, start: float
     width, height = scan.get("source") or scan.get("frame") or (1920, 1080)
     marks = ingest.marks_of(ingest.load(context_path(run_dir, source_id).with_name(FRAME_SCAN)))
     return clean.crop_for_span(scan, _source_cuts(run_dir, source_id), duration, float(start), float(end),
-                               clean.zmax_for(width, height), marks=marks)
+                               clean.zmax_for(width, height, cap), marks=marks)
 
 
 def clean_source(run_dir: Path, source_id: str, video: Path, duration: float, cuts: list[float], *, ffmpeg: Path,
@@ -881,7 +889,7 @@ def clean_source(run_dir: Path, source_id: str, video: Path, duration: float, cu
     scan = clean.scan(video, ffmpeg=ffmpeg, scanner=scanner, cache=folder / CLEAN_SCAN, identity=scan_identity,
                       cancelled=cancelled, duration=duration)
     width, height = scan.get("source") or scan.get("frame") or (None, None)
-    zmax = clean.zmax_for(width, height)
+    zmax = clean.zmax_for(width, height, zoom_cap(run_dir))
     key = clean.windows_key(scan_identity, cuts, duration, zmax, blocked, marks)
     path = folder / CLEAN_WINDOWS
     try:
@@ -905,9 +913,12 @@ def clean_short_warning(seconds: float, duration: float) -> str:
             "(search_sources với 空镜, 航拍 4K) rồi add_sources và lập lại kế hoạch")
 
 
-def no_clean_warning(source_id: str) -> str:
-    return (f"{source_id} không có đoạn nào sạch chữ trong khung ≤ 1,3x (chữ, logo hay viền đen khắp hình): khung sạch "
-            "không dùng nguồn này")
+def no_clean_warning(source_id: str, cap: float = clean.ZMAX, natural: float | None = None) -> str:
+    """A source with no clean window under ``cap`` (max_zoom, #1271); ``natural``: how close its sharpness would allow."""
+    more = (f"; nguồn đủ nét để phóng đến {natural:g}x: tăng max_zoom (set_plan_options) nếu kênh chấp nhận"
+            if natural and natural > cap + 1e-6 else "")
+    return (f"{source_id} không có đoạn nào sạch chữ trong khung ≤ {cap:g}x (max_zoom; chữ, logo hay viền đen khắp hình): khung "
+            f"sạch không dùng nguồn này{more}")
 
 
 def source_warnings(sources: list[dict[str, Any]], preset: str) -> list[str]:
@@ -915,13 +926,17 @@ def source_warnings(sources: list[dict[str, Any]], preset: str) -> list[str]:
     return warnings + [portrait_warning(source["id"]) for source in sources if source["framing"].get("portrait")]
 
 
-def _clean_framing(found: list[list[float]], size: list[int] | None) -> dict[str, Any]:
+def _clean_framing(found: list[list[float]], size: list[int] | None, cap: float | None = None) -> dict[str, Any]:
     """A source's framing in the clean framing (ADR-0062): never covered; how many clean windows it has, how long, and
-    the zoom its crops may reach."""
+    the zoom its crops may reach (``zmax``, under the project's max_zoom; ``zmax_source`` when the source would allow
+    more, #1271)."""
+    natural = clean.zmax_for(*(size or (None, None)))
+    zmax = clean.zmax_for(*(size or (None, None)), cap)
     return {"band": None, "zoom": 1.0, "shift": 0.0, "letterbox": 0.0, "clear": True, "shift_x": 0.0,
             "frame_size": size, "portrait": safezone.is_portrait(size), "logos": [], "text_spans": [],
             "heavy_watermark": False, "usable": bool(found),
-            "clean": {"windows": len(found), "seconds": clean.tiers(found), "zmax": clean.zmax_for(*(size or (None, None)))}}
+            "clean": {"windows": len(found), "seconds": clean.tiers(found), "zmax": zmax,
+                      **({"zmax_source": natural} if natural > zmax + 1e-6 else {})}}
 
 
 def _entry(source: matcher.Source, framing: dict[str, Any], kind: str, still: tuple[int, int] | None,
@@ -1808,9 +1823,10 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                 portrait = safezone.is_portrait(size)
                 if portrait:
                     warnings.append(portrait_warning(source.id))
+                cap = zoom_cap(run_dir)
                 if not found:
-                    warnings.append(no_clean_warning(source.id))
-                framings[source.id] = _clean_framing(found, size)
+                    warnings.append(no_clean_warning(source.id, cap, clean.zmax_for(*(size or (None, None)))))
+                framings[source.id] = _clean_framing(found, size, cap)
                 soft, motion = _look(run_dir, source, duration, looker, cancel.exists, status, done, size,
                                      [(float(a), float(b), [float(x), float(y), float(w)]) for a, b, _zoom, x, y, w in found], looks)
                 done += 1 if looker else 0
