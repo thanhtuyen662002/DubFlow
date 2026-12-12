@@ -24,6 +24,7 @@ Expected-Paths:
 - engine/dubflow/ocr/runtime.py
 - tests/docu/test_hwdecode.py
 - tests/docu/test_ingest_events.py
+- tests/docu/test_vision_speed.py
 - tests/docu/test_clean_fixes.py
 - docs/adr/ADR-0077-docu-scan-speed.md
 Required-CI: PR Fast + PR Integration

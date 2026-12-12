@@ -73,7 +73,8 @@ i7-12700H (6P+8E cores, Iris Xe) under the job queue (`DUBFLOW_THREADS=all`) fou
    - The caches (`clean_scan.json`, `face_scan.json`, `clean_checks.json`) keep their identities: GPU, OpenVINO CPU
      and ONNX Runtime results are interchangeable, as ASR chunks are under ADR-0038.
 7. **Where the models run** (`DUBFLOW_VISION_DEVICE`):
-   - `auto` (the default) = `openvino-cpu`: OpenVINO on the CPU.
+   - `auto` (the default) = `openvino-cpu`: OpenVINO on the CPU (the text detector: `openvino-gpu`, see the
+     amendment below).
    - `openvino`: OpenVINO on an Intel GPU and the CPU at once, with requests of both devices in one pool.
      `openvino-gpu`: OpenVINO on the GPU only. In both, the recogniser stays on the CPU, because its input width
      changes with every batch, which is slow on a GPU.
@@ -94,6 +95,7 @@ i7-12700H (6P+8E cores, Iris Xe) under the job queue (`DUBFLOW_THREADS=all`) fou
 - **Hardware decoding.** Measured, d3d11va/QSV cut decode CPU a lot (4K VP9 at 2 fps: 49 → 4 CPU-s per minute), but
   full-rate 1080p decode got slower in wall time with copy-back. It is left for a measured follow-up. It is the next
   lever for the face scans and 4K sources, which are bound by decoding (see the floors under Measurements).
+  Decided by the amendment below (#1289).
 
 ## Measurements
 **Setup.**
@@ -150,3 +152,62 @@ What the table shows:
   about 0.2 s.
 - **Not proven:** other Intel GPU generations and drivers. A device that fails to compile is skipped, and its
   reason is printed.
+
+## Amendment (#1289): GPU decoding, the text detector on the GPU, stage timings
+
+**Context.** Two documentary jobs at once keep the i7-12700H at 100% CPU; `plan_visuals` took 74–108 min on the
+Fehmarnbelt film. Decoding is the floor of most reads (see Measurements), and the CPU is the scarce resource, so CPU
+seconds are what is compared here, measured at idle priority on the busy machine.
+
+**Decisions.**
+1. **GPU decoding with the CPU decoder's frames** (`media/hwdecode.py`). A read decodes with d3d11va only when, for
+   that video, the first 6 frames brought back through `hwdownload,format=<nv12|p010le>,format=<pix_fmt>` hash
+   (framemd5) as the CPU decoder's; scaling and the rest of the graph stay on the CPU, so every scan, check and
+   render slice is bit-identical. The check costs 1–3.6 s per video and is kept per file, size and time. Used by the
+   frame scan, look, layout, faces, the clean scan, text windows, shots, every check_film read and render slices
+   (not with NVENC). `DUBFLOW_ACCELERATOR=cpu` forces the CPU.
+2. **A decoder change mid-stream goes back to the CPU.** FFmpeg reinitialises the hardware decoder when the colour
+   tags change, and the frames after it differ even with `-reinit_filter 0`. A read raises FFmpeg's log level to
+   `info`, watches it for `hwaccel changed`, and reads on from the frame it had reached on the CPU; shots, scene
+   cuts and render slices run again on the CPU. Any other GPU failure forgets the video and reads it on the CPU.
+3. **Not used:** scaling on the GPU (`vpp_qsv`, `scale_d3d11`) and grey straight from nv12 change pixels (the latter
+   at 1:1 on a 1080p source); MPEG-2 fails the check (its IDCT); an analysis proxy, since decoding at the source's
+   size is already cheap on the GPU.
+4. **The text detector runs on the GPU by default** (`DETECTOR_AUTO = "openvino-gpu"`, GPU alone, the CPU without a
+   usable GPU). The recogniser stays on the CPU, and faces stay on `openvino-cpu` (not measured). This differs from
+   decision 7's `openvino` (GPU and CPU in one pool), which still did most of the work on the CPU.
+5. **Stage timings** (`docu/stagetime.py`). `scan_sources`, `plan_visuals`, `verify_clean_plan`,
+   `render_rough_cut` and `check_film` return `timing` {wall_s, cpu_s, cores, children} and append it to
+   `.dubflow-work/timings.jsonl`. FFmpeg and other children are counted through a Windows job object created with
+   breakaway allowed, so the app's own `CREATE_BREAKAWAY_FROM_JOB` spawns still work.
+6. **`ingest.events` as whole arrays.** A profile of a warm re-plan spent 126 of 138 s in its frame loops (the flash
+   and dip windows, two sliding medians). Whole-array versions give the same events in the same order: a frozen copy
+   of the loops checks them in the tests, and all 22 sources of the film gave the same events (108.7 s → 4.4 s).
+
+**Measurements** (CPU seconds; every GPU result identical to the CPU's):
+
+| Read | Source | CPU | GPU |
+|---|---|---|---|
+| frame scan, every frame | 15 s, 4K60 VP9 | 45.4 | 22.5 |
+| clean scan decode, 2 fps | same | 39.8 | 2.8 |
+| look / layout / faces decode | same | 40.4–43.4 | 1.1–2.5 |
+| shots | 20 s, 4K25 | 32.5 | 14.0 |
+| four text windows | 4K60 VP9 | 62.0 | 7.6 |
+| film bars, 10 fps / every frame | 30 s of film | 27.5 / 34.9 | 4.8 / 21.7 |
+
+| Text detector (with GPU decoding) | openvino-cpu | openvino-gpu |
+|---|---|---|
+| clean scan, 1080p source (307 frames) | 171 CPU-s, 38–40 s | 69–77 CPU-s, 29–34 s |
+| clean scan, 4K source (667 frames) | 387 CPU-s, 113 s | 144 CPU-s, 98 s |
+| verify_clean_plan, first 12 scenes | 3,244 CPU-s, 748 s | 1,273 CPU-s, 837 s |
+
+The boxes and the slices found with text were the same on both devices.
+
+**Consequences.**
+- Full-rate 1080p decoding with copy-back is slower in wall time than the CPU when cores are free (about 5.8 s
+  against 4.2 s for 30 s of film), and verify_clean_plan's detector 12% slower: both trade wall time on an idle
+  machine for less than half the CPU when the machine is shared.
+- No test needs a GPU: a fake FFmpeg covers the decoder-change fallback and the slice retry; on Windows with an
+  H.264 encoder, real D3D11VA reads are compared with CPU reads.
+- Not proven: other GPUs and drivers. The per-video check rejects a decoder whose frames differ, and a failure falls
+  back to the CPU.

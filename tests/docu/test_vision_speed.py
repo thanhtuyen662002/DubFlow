@@ -287,6 +287,26 @@ class PlacementTests(unittest.TestCase):
         _sessions, placement = self.place("auto", core)
         self.assertEqual((placement.device, [device for device, _ in core.compiled]), ("openvino-cpu", ["CPU"]))
 
+    def test_auto_puts_the_text_detector_on_the_gpu_else_the_cpu(self):
+        # #1289: the same boxes for 55-63% fewer CPU seconds on an Iris Xe.
+        core = FakeCore()
+        _sessions, placement = self.place("auto", core, auto=runtime.DETECTOR_AUTO)
+        self.assertEqual((placement.device, [device for device, _ in core.compiled]), ("openvino-gpu", ["GPU"]))
+        runtime._COMPILED.clear()
+        _sessions, placement = self.place("auto", FakeCore(devices=("CPU",)), auto=runtime.DETECTOR_AUTO)
+        self.assertEqual(placement.device, "openvino-cpu")
+        runtime._COMPILED.clear()
+        _sessions, placement = self.place("auto", FakeCore(broken={"GPU"}), auto=runtime.DETECTOR_AUTO)
+        self.assertEqual(placement.device, "openvino-cpu")
+        runtime._COMPILED.clear()
+        core = FakeCore()
+        _sessions, placement = self.place("openvino-cpu", core, auto=runtime.DETECTOR_AUTO)
+        self.assertEqual(placement.device, "openvino-cpu", "the setting still wins")
+        with mock.patch.object(runtime, "pool", return_value=(object(), runtime.Placement("cpu", 1, 4))) as made, \
+                mock.patch("engine.dubflow.ocr.textdet.TextDetector"):
+            runtime.text_detector(Path("det.onnx"), threads=4, **self.roots)
+        self.assertEqual(made.call_args.kwargs["auto"], runtime.DETECTOR_AUTO)
+
     def test_the_recogniser_stays_off_the_gpu_and_keeps_its_characters(self):
         core = FakeCore()
         meta = SimpleNamespace(get_modelmeta=lambda: SimpleNamespace(custom_metadata_map={"character": "a\nb"}))
