@@ -4,7 +4,11 @@ Seven checks, each returning time intervals of the film (seconds) and a contact 
 
 * **flash frames**: picture cuts closer together than ``FLASH_GAP`` (scdet at threshold ``CUT_THRESHOLD`` on a 480 px
   copy): a slice that starts or ends on the frames of another shot. ``STEP_RUN`` or more such short shots back to back
-  are a timelapse's or hyperlapse's own cadence (the picture jumps every few frames), reported as ``steps``, not flashes;
+  are a timelapse's or hyperlapse's own cadence (the picture jumps every few frames), reported as ``steps``, not flashes.
+  Since #1299, a short shot's cut is not counted when its frame is mostly the frame before it, moved
+  (``coherence``); such a cut is a ``camera_moves`` entry instead. EN 14's 25 fps drone flight through a steel truss
+  repeats a frame every 0.2 s at 30 fps, and the jump after each repeat passed scdet's threshold. A run of steps
+  with some short shots left stays a run of steps (``steps``);
 * **text on any frame**: the PP-OCRv4 detector on every frame at 640 px, so nothing big shows even for one frame;
 * **text read at 1080p**: detection and recognition (``Recognizer``) every ``READ_EVERY`` s and in each interval the
   first check found. Each reading is classed by looking 0.4 s either side: the same words at the same place while the
@@ -77,6 +81,14 @@ from .textcheck import Readers
 FLASH_GAP = 0.45
 STEP_RUN = 3
 CUT_THRESHOLD = 9.0
+# A cut the camera made (#1299). Both frames are taken grey at MOTION_W x MOTION_H. Each block of MOTION_BLOCK px with
+# MOTION_TEXTURE of detail (mean deviation) is searched for in the frame before, within MOTION_REACH px. It counts as
+# found when its best match differs by under MOTION_MATCH of its detail. When at least COHERENT of the blocks are
+# found, the camera moved. EN 14: true cuts found at most 0.19 of their blocks, the truss jumps 0.56 to 0.9.
+MOTION_W, MOTION_H = 192, 108
+MOTION_BLOCK, MOTION_REACH = 12, 16
+MOTION_TEXTURE, MOTION_MATCH = 4.0, 0.35
+COHERENT = 0.5
 TEXT_WIDTH = 640
 READ_EVERY = 1.0
 NEIGHBOUR = 0.4
@@ -247,7 +259,7 @@ def carried(items: Sequence[Any], segments: Sequence[Sequence[float]], mark: boo
 def carried_report(report: dict[str, Any], segments: Sequence[Sequence[float]]) -> dict[str, Any]:
     """The frame checks' findings of ``report`` (another film's check) at this film's times (``carried``)."""
     found: dict[str, Any] = {}
-    for key in ("flashes", "steps", "reads", "bars"):
+    for key in ("flashes", "steps", "camera_moves", "reads", "bars"):
         if key in report:
             found[key] = carried(report.get(key) or [], segments)
     if isinstance(report.get("text"), dict):
@@ -330,16 +342,81 @@ def short_runs(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap:
     return runs
 
 
-def flashes(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP) -> list[list[float]]:
-    """Short shots alone or in pairs: frames of another shot at a joint."""
-    return [shot for run in short_runs(cuts, skip, gap) if len(run) < STEP_RUN for shot in run]
+def _left(run: list[list[float]], moves: set[float], gap: float) -> list[list[float]]:
+    """A run's short shots once the camera's own jumps (``moves``) are not cuts: two shots either side of one are one."""
+    kept = [t for t in [run[0][0], *(shot[1] for shot in run)] if t not in moves]
+    return [[a, b] for a, b in zip(kept, kept[1:]) if b - a < gap]
 
 
-def steps(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP) -> list[list[float]]:
+def flashes(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP,
+            moves: Iterable[float] = ()) -> list[list[float]]:
+    """Short shots alone or in pairs: frames of another shot at a joint. ``moves`` (#1299): cuts the camera made
+    (``camera_moves``), which are not cuts."""
+    moved = set(moves)
+    return [shot for run in short_runs(cuts, skip, gap) if len(run) < STEP_RUN for shot in _left(run, moved, gap)]
+
+
+def steps(cuts: Sequence[float], skip: Sequence[Sequence[float]] = (), gap: float = FLASH_GAP,
+          moves: Iterable[float] = ()) -> list[list[float]]:
     """Runs of ``STEP_RUN`` or more short shots back to back, as [first cut, last cut, shots]: a timelapse or hyperlapse
     in the source jumping every few frames (a tunnel drive, a build site day by day), not flash frames. Look at the sheet
-    when the footage is not a timelapse."""
-    return [[run[0][0], run[-1][1], len(run)] for run in short_runs(cuts, skip, gap) if len(run) >= STEP_RUN]
+    when the footage is not a timelapse. A run whose every short shot goes once the camera's jumps (``moves``) are not
+    cuts is not one. A run with some left stays a run, as it was: the Shenzhen film's time-lapse at 407 s found 0.41 to
+    0.59 of its blocks, and the shots left between its cuts under ``COHERENT`` would otherwise be pairs, flashes."""
+    moved = set(moves)
+    return [[run[0][0], run[-1][1], len(run)] for run in short_runs(cuts, skip, gap)
+            if len(run) >= STEP_RUN and _left(run, moved, gap)]
+
+
+def coherence(before: Any, after: Any) -> float | None:
+    """The share of ``after``'s detailed blocks found in ``before`` within ``MOTION_REACH`` px (both grey float
+    frames of one size), or None when ``after`` has no detailed block (black, a flat colour). Near 1 when the camera
+    moved, near 0 across a cut."""
+    import numpy as np
+
+    rows, cols = after.shape[0] // MOTION_BLOCK, after.shape[1] // MOTION_BLOCK
+    height, width = rows * MOTION_BLOCK, cols * MOTION_BLOCK
+    shown = after[:height, :width]
+    blocks = shown.reshape(rows, MOTION_BLOCK, cols, MOTION_BLOCK)
+    detail = np.abs(blocks - blocks.mean(axis=(1, 3), keepdims=True)).mean(axis=(1, 3))
+    detailed = detail > MOTION_TEXTURE
+    if not detailed.any():
+        return None
+    reach = MOTION_REACH
+    padded = np.pad(before, reach, mode="edge")
+    best = np.full((rows, cols), np.inf, np.float32)
+    for dy in range(-reach, reach + 1):
+        for dx in range(-reach, reach + 1):
+            moved = padded[reach + dy:reach + dy + height, reach + dx:reach + dx + width]
+            np.minimum(best, np.abs(shown - moved).reshape(rows, MOTION_BLOCK, cols, MOTION_BLOCK).mean(axis=(1, 3)), out=best)
+    return float((best[detailed] < MOTION_MATCH * detail[detailed]).mean())
+
+
+def camera_moves(ffmpeg: Path, film: Path, cuts: Sequence[float], skip: Sequence[Sequence[float]] = (),
+                 cancelled: Callable[[], bool] = lambda: False) -> list[float]:
+    """The cuts of short shots (``short_runs``) the camera made: their frame is mostly the frame before it, moved
+    (``coherence`` at least ``COHERENT``). Only those cuts can make a flash or a step, so only their frames are read.
+    Frames that cannot be read keep every cut, as before #1299."""
+    import numpy as np
+
+    asked = sorted({t for run in short_runs(cuts, skip) for shot in run for t in shot})
+    if not asked:
+        return []
+    grey = np.array([0.299, 0.587, 0.114], np.float32)
+    try:
+        frames = {n: rgb.astype(np.float32) @ grey for n, rgb in
+                  frames_at(ffmpeg, film, {n for t in asked for n in (round(t * FPS) - 1, round(t * FPS)) if n > 0},
+                            cancelled, size=(MOTION_W, MOTION_H))}
+    except (RuntimeError, OSError):
+        return []
+    found = []
+    for t in asked:
+        n = round(t * FPS)
+        if n - 1 in frames and n in frames:
+            share = coherence(frames[n - 1], frames[n])
+            if share is not None and share >= COHERENT:
+                found.append(t)
+    return found
 
 
 # ------------------------------------------------------------------------------------------------------------- text
@@ -405,9 +482,10 @@ def _blocks(indexes: Iterable[int], gap: float = BLOCK_GAP, most: int = BLOCK_FR
     return blocks
 
 
-def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Callable[[], bool] = lambda: False
-              ) -> Iterator[tuple[int, Any]]:
-    """(number, RGB frame) of each film frame in ``indexes``, in order, at full size: the frames ``frame_at`` reads,
+def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Callable[[], bool] = lambda: False,
+              size: tuple[int, int] | None = None) -> Iterator[tuple[int, Any]]:
+    """(number, RGB frame) of each film frame in ``indexes``, in order, at full size (or ``size``, width and height,
+    scaled by area): the frames ``frame_at`` reads,
     from one FFmpeg per block of frames close together (``_blocks``) instead of one seek per frame (ADR-0077). Each
     block is read from an exact seek half a frame before its first frame, its frames kept by number (``select``, one
     filter chain over a colour-tag change so the count holds). A frame past the film's end is not yielded; an FFmpeg
@@ -421,7 +499,8 @@ def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Calla
         terms = "+".join(f"eq(n,{n - base})" for n in block)
         # The length limits what is read (an input option): ``select`` passes too few frames for an output limit.
         length = round((block[-1] + 1) / FPS - seek, 3)
-        frames = clean.frames(ffmpeg, film, "null", drop=f"select='{terms}'", gpu=GPU_DECODE, start=seek, passthrough=True,
+        vf = "null" if size is None else f"scale={size[0]}:{size[1]}:flags=area"
+        frames = clean.frames(ffmpeg, film, vf, drop=f"select='{terms}'", gpu=GPU_DECODE, start=seek, passthrough=True,
                               inputs=("-reinit_filter", "0", "-t", f"{length:.3f}"), check=True)
         try:
             for got, rgb in enumerate(frames):
@@ -935,8 +1014,11 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         # The film's own picture cuts; ``cuts`` stays each source's shot cuts for the continuity check.
         with stagetime.part("flashes"):
             film_cuts = scene_cuts(ffmpeg, film, windows=windows)
-        result["flashes"] = merged(previous.get("flashes"), flashes(film_cuts, skip))
-        result["steps"] = merged(previous.get("steps"), steps(film_cuts, skip))
+            # The camera's own jumps are not cuts (#1299).
+            moves = camera_moves(ffmpeg, film, film_cuts, skip, cancelled)
+        result["flashes"] = merged(previous.get("flashes"), flashes(film_cuts, skip, moves=moves))
+        result["steps"] = merged(previous.get("steps"), steps(film_cuts, skip, moves=moves))
+        result["camera_moves"] = merged(previous.get("camera_moves"), [[t, round(t + 1 / FPS, 3)] for t in moves])
     # [a, b, most boxes, boxes]: boxes only for what this check saw (check.json keeps [a, b, most boxes]).
     text_items: list[list[Any]] = []
     fresh: list[list[Any]] = []
@@ -1027,6 +1109,7 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
     overlay = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "overlay"]
     unsure = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "unsure"]
     result["summary"] = {"flashes": len(result.get("flashes", [])), "steps": len(result.get("steps", [])),
+                         "camera_moves": len(result.get("camera_moves", [])),
                          "text_intervals": len(text_items),
                          "overlay_text": len(overlay), "unsure_text": len(unsure),
                          "physical_text": sum(1 for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "physical"),

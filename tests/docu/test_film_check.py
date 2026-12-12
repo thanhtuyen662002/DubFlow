@@ -177,6 +177,79 @@ class FilmCheckTests(unittest.TestCase):
         self.assertEqual(filmqa.steps(cuts, skip=[[29.0, 29.6]]), [], "a run cut short by a skipped span is a pair")
         self.assertEqual(filmqa.flashes(cuts, skip=[[29.0, 29.6]])[:2], [[29.633, 29.833], [29.833, 30.033]])
 
+    @staticmethod
+    def _scene(seed: int) -> np.ndarray:
+        """A grey frame with detail at every scale (smoothed noise), MOTION_H x MOTION_W, plus a margin to move in."""
+        rng = np.random.default_rng(seed)
+        noise = rng.normal(0, 1, (filmqa.MOTION_H + 40, filmqa.MOTION_W + 40)).astype(np.float32)
+        soft = (noise + np.roll(noise, 1, 0) + np.roll(noise, 1, 1) + np.roll(noise, (1, 1), (0, 1))) / 4
+        return 128 + 40 * soft
+
+    def test_a_moved_frame_is_coherent_and_a_cut_is_not(self):
+        # EN 14 (#1299): a fast drone flight through a steel truss jumps after each repeated frame (25 fps footage at
+        # 30 fps); most of the next frame is the frame before, moved. A cut to another shot finds almost nothing.
+        world, other = self._scene(1), self._scene(2)
+        before = world[20:20 + filmqa.MOTION_H, 20:20 + filmqa.MOTION_W]
+        moved = world[23:23 + filmqa.MOTION_H, 12:12 + filmqa.MOTION_W]
+        cut = other[20:20 + filmqa.MOTION_H, 20:20 + filmqa.MOTION_W]
+        self.assertGreater(filmqa.coherence(before, moved), 0.85, "all but the edge blocks, whose match left the frame")
+        self.assertLess(filmqa.coherence(before, cut), 0.1)
+        self.assertIsNone(filmqa.coherence(before, np.full_like(before, 16.0)), "a black frame has nothing to follow")
+
+    def test_the_cameras_jumps_are_not_flash_frames(self):
+        world, other = self._scene(1), self._scene(2)
+        size = (filmqa.MOTION_H, filmqa.MOTION_W)
+
+        def grey_rgb(grey: np.ndarray) -> np.ndarray:
+            return np.repeat(np.clip(grey, 0, 255).astype(np.uint8)[..., None], 3, axis=2)
+        frames = {149: world[20:20 + size[0], 20:20 + size[1]], 150: world[24:24 + size[0], 14:14 + size[1]],
+                  155: world[20:20 + size[0], 20:20 + size[1]], 156: other[20:20 + size[0], 20:20 + size[1]]}
+        asked = []
+
+        def frames_at(_ffmpeg, _film, indexes, _cancelled, size=None):
+            asked.append((sorted(indexes), size))
+            return iter([(n, grey_rgb(frames[n])) for n in sorted(indexes)])
+        cuts = [5.0, 5.2, 9.0]  # 5.0: the camera's jump; 5.2: a real cut; together a flash before #1299
+        self.assertEqual(filmqa.flashes(cuts), [[5.0, 5.2]])
+        with TemporaryDirectory() as temp, mock.patch.object(filmqa.sheets, "build", return_value=[]), \
+                mock.patch.object(filmqa, "scene_cuts", return_value=cuts), \
+                mock.patch.object(filmqa, "frames_at", side_effect=frames_at):
+            result = filmqa.check(Path("film.mp4"), ffmpeg=Path("ffmpeg"), duration=12.0, readers=None, out=Path(temp),
+                                  checks=("flashes",))
+        self.assertEqual(asked, [([149, 150, 155, 156], (filmqa.MOTION_W, filmqa.MOTION_H))],
+                         "only the frames either side of a short shot's cuts, small")
+        self.assertEqual((result["flashes"], result["steps"]), ([], []))
+        self.assertEqual(result["camera_moves"], [[5.0, 5.033]])
+        self.assertEqual(result["summary"]["camera_moves"], 1)
+        with mock.patch.object(filmqa, "frames_at", side_effect=RuntimeError("FFmpeg failed")):
+            self.assertEqual(filmqa.camera_moves(Path("ffmpeg"), Path("film.mp4"), cuts), [], "unread frames keep every cut")
+
+    def test_a_run_of_steps_is_judged_as_a_whole(self):
+        # The Shenzhen film's time-lapse at 407 s (#1299): its jumps found 0.41 to 0.59 of their blocks. Taking away only
+        # the cuts over the line left pairs of short shots, flashes; the run stays a run of steps instead.
+        cuts = [20.0, 30.0, 30.2, 30.4, 30.6, 30.8, 31.0, 31.2, 40.0]
+        self.assertEqual(filmqa.steps(cuts), [[30.0, 31.2, 6]])
+        some = [30.4, 30.6, 31.2]
+        self.assertEqual((filmqa.flashes(cuts, moves=some), filmqa.steps(cuts, moves=some)), ([], [[30.0, 31.2, 6]]))
+        every = cuts[2:8]
+        self.assertEqual((filmqa.flashes(cuts, moves=every), filmqa.steps(cuts, moves=every)), ([], []),
+                         "a drone flight's jumps, every one the camera's")
+        # In a pair, the camera's jump goes and the real cut stays: a short shot either side of it is one longer shot.
+        pair = [10.0, 10.2, 10.4, 15.0]
+        self.assertEqual(filmqa.flashes(pair, moves=[10.2]), [[10.0, 10.4]])
+        self.assertEqual(filmqa.flashes(pair, moves=[10.0]), [[10.2, 10.4]])
+
+    def test_frames_at_scales_when_asked(self):
+        seen = []
+
+        def frames(_ffmpeg, _film, vf, **options):
+            seen.append(vf)
+            yield np.zeros((108, 192, 3), np.uint8)
+        with mock.patch.object(filmqa.clean, "frames", side_effect=frames):
+            self.assertEqual([n for n, _ in filmqa.frames_at(Path("ffmpeg"), Path("film.mp4"), [10], size=(192, 108))], [10])
+            list(filmqa.frames_at(Path("ffmpeg"), Path("film.mp4"), [10]))
+        self.assertEqual(seen, ["scale=192:108:flags=area", "null"])
+
     def test_black_bars(self):
         frame = np.full((540, 960), 100, np.uint8)
         frame[:12] = 0
@@ -313,6 +386,33 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result["sources_used"], ["src_01", "src_02"])
         with self.assertRaises(DocuError):
             clean_tools.upload_package(self.run, {**args, "titles": ["Narrated by an AI voice"]})
+
+    def test_footage_shown_only_behind_a_data_slide_is_credited(self):
+        # EN 14 (#1299): src_31 showed only as the blurred backdrop of data slide info_02, and the credits left it out.
+        add_stills(self.run, 2)
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        plan["scenes"][2]["slices"] = [piece for piece in plan["scenes"][2]["slices"] if piece["source_id"] != "src_03"]
+        plan["scenes"][2]["slices"].append({"source_id": "src_01", "start": 0.0, "end": 4.0, "at": 12.0, "duration": 4.0,
+                                            "tier": 0, "kind": "infographic", "ref": "info_01"})
+        plan["scenes"][2]["slices"].append({"source_id": "src_04", "start": 0.0, "end": 4.0, "at": 13.0, "duration": 4.0,
+                                            "tier": 0, "kind": "map", "ref": "map_01"})
+        plan["graphics"] = {"info_01": {"kind": "bars", "scene_id": "sc_003", "backdrop": {"source_id": "src_03", "at": 0.05}},
+                            "map_01": {"kind": "map", "scene_id": "sc_003"}}
+        write_json(self.run / "visual_plan.json", plan)
+        result = clean_tools.upload_package(self.run, {"titles": ["How a Dam Defies Physics"]})
+        self.assertIn("src_03", result["sources_used"], "the slide's backdrop is footage of src_03")
+        self.assertIn("src_04", result["sources_used"], "src_04 still has its own footage slice")
+        credits = json.loads((Path(result["folder"]) / "credits.json").read_text(encoding="utf-8"))
+        self.assertIn("src_03", [item["source_id"] for item in credits["sources"]])
+        description = (Path(result["folder"]) / "02_description.txt").read_text(encoding="utf-8")
+        self.assertIn("Vacuum vessel sector 3", description)
+        plan["scenes"][2]["slices"] = [piece for piece in plan["scenes"][2]["slices"] if piece.get("kind") != "infographic"]
+        self.assertNotIn("src_03", clean_tools._used_sources(plan))
+        # The non-commercial check sees it too.
+        spec = SimpleNamespace(sources=[SimpleNamespace(id="src_03", credit={"licence": {"name": "CC BY-NC 4.0"}})])
+        shown = {"graphics": plan["graphics"], "scenes": [{"scene_id": "sc_003", "slices": [
+            {"source_id": "src_01", "kind": "infographic", "ref": "info_01"}, {"source_id": "src_03", "kind": "map", "ref": "map_01"}]}]}
+        self.assertEqual(visual.nc_sources(spec, shown), [{"source_id": "src_03", "licence": "CC BY-NC 4.0", "slices": ["sc_003:0"]}])
 
     def test_a_source_the_film_shows_but_the_project_lost_is_still_credited(self):
         # Lead review of #1071: a render can outlive a change of the project's sources; the film still shows that

@@ -1352,10 +1352,15 @@ def shifts_of(inserts: Iterable[Insert | dict[str, Any]], *, audio: bool = False
     return sorted(found)
 
 
-def shift(t: float, shifts: Shifts) -> float:
+def shift(t: float, shifts: Shifts, *, frames: bool = False) -> float:
     """A time of the film without inserts as a time of the film with them: everything at or after an insert starts
-    that much later (a scene's slot that ends where an insert starts runs on over it)."""
-    return t + sum(seconds for at, seconds in shifts if at <= t + 1e-6)
+    that much later (a scene's slot that ends where an insert starts runs on over it). ``frames``: ``t`` is a time of
+    the picture, kept to the millisecond (a plan's ``at``), and the shifts are the pictures' (``shifts_of``), which go
+    in at a frame; ``t`` counts as its nearest frame. EN 14 (#1299): a slice at 241.931 s starts on frame 7258, where
+    the mid CTA goes in (241.9333 s); compared to the microsecond it stayed before the CTA while the render, which
+    places inserts by frame, shows it after."""
+    slack = 0.5 / FPS if frames else 1e-6
+    return t + sum(seconds for at, seconds in shifts if at <= t + slack)
 
 
 def unshift(t: float, shifts: Shifts) -> float | None:
@@ -1454,10 +1459,10 @@ def film_plan(plan: dict[str, Any], inserts: Sequence[Insert | dict[str, Any]], 
     for scene in out.get("scenes", []):
         for key in ("start", "end"):
             if isinstance(scene.get(key), (int, float)):
-                scene[key] = round(shift(float(scene[key]), moved), 6)
+                scene[key] = round(shift(float(scene[key]), moved, frames=True), 6)
         for piece in scene.get("slices", []):
             if isinstance(piece, dict) and isinstance(piece.get("at"), (int, float)):
-                piece["at"] = round(shift(float(piece["at"]), moved), 6)
+                piece["at"] = round(shift(float(piece["at"]), moved, frames=True), 6)
     for kind, start, end in film_spans(inserts):
         item = next(entry for entry in inserts if _field(entry, "kind") == kind)
         picture = dict(_field(item, "picture") or {})
@@ -1479,7 +1484,7 @@ def film_events(events: Sequence[Any], inserts: Sequence[Insert | dict[str, Any]
     if not inserts:
         return list(events)
     moved = shifts_of(inserts)
-    return [replace(event, start=shift(event.start, moved), end=shift(event.end, moved))
+    return [replace(event, start=shift(event.start, moved, frames=True), end=shift(event.end, moved, frames=True))
             for event in events]
 
 

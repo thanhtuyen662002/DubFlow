@@ -144,8 +144,9 @@ def _scene_spans(run: Path, plan: dict[str, Any], inserts: Sequence[dict[str, An
     found = []
     for scene in plan.get("scenes", []):
         if scene.get("scene_id") in graphic and isinstance(scene.get("start"), (int, float)) and isinstance(scene.get("end"), (int, float)):
-            found.append({"start": round(cta.shift(float(scene["start"]), moved), 3),
-                          "end": round(cta.shift(float(scene["end"]), moved) + 1.0, 3), "kind": "card", "text": "", "box": None})
+            found.append({"start": round(cta.shift(float(scene["start"]), moved, frames=True), 3),
+                          "end": round(cta.shift(float(scene["end"]), moved, frames=True) + 1.0, 3), "kind": "card", "text": "",
+                          "box": None})
     return found
 
 

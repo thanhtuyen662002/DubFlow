@@ -305,6 +305,23 @@ class ShiftTests(unittest.TestCase):
             self.assertEqual(set(spliced[180 * 1600 + moved:]), {0})  # the end CTA: silence (no voice given here)
 
 
+class FrameShiftTests(unittest.TestCase):
+    def test_a_slice_on_the_inserts_frame_plays_after_it_though_its_time_is_kept_to_the_millisecond(self):
+        # EN 14 (#1299): the slice after the mid CTA is at 241.931 s, frame 7258, where the CTA goes in (241.9333 s).
+        # It stayed before the CTA in the film plan, so check_film's variety check saw an aerial run across the CTA
+        # (and the mix timed the slice's sound under it) while the render showed it after the CTA.
+        plan = _plan([("sc_019", 230.0, 241.931), ("sc_020", 241.931, 250.0)], 250.0)
+        plan["scenes"][0]["slices"].append({"source_id": "src_01", "start": 30.0, "end": 31.0, "at": 241.9})
+        insert = cta.Insert("mid", "sc_019", 7258, 189, "Like.", "", 1.0, cta.LEAD, "after_scene", "PROBLEM")
+        film = cta.film_plan(plan, [insert])
+        order = [(piece["scene_id"], piece["at"]) for piece in continuity.footage(film)]
+        self.assertEqual(order, [("sc_019", 230.0), ("sc_019", 241.9), ("cta_mid", 241.933333), ("sc_020", 248.231)],
+                         "a slice a frame before the insert stays before it")
+        self.assertEqual([scene["scene_id"] for scene in film["scenes"]], ["sc_019", "cta_mid", "sc_020"])
+        self.assertEqual(cta.shift(241.931, cta.shifts_of([insert])), 241.931, "the voice's times keep their own rule")
+        self.assertEqual(round(cta.shift(241.931, cta.shifts_of([insert]), frames=True), 3), 248.231)
+
+
 class PictureTests(unittest.TestCase):
     def _footage(self, **changes) -> cta.Footage:
         values = {"windows": lambda source: [], "cuts": lambda source: [], "durations": {}, "clean": False}

@@ -57,6 +57,17 @@ That work also showed gaps in DubFlow itself:
      - flash frames, as scdet cuts less than 0.45 s apart. Three or more such short shots back to back are a
        timelapse's or hyperlapse's cadence, reported as `steps` and not a fault (#1066: in the ep02 test render a tunnel
        hyperlapse and a truss timelapse gave 43 of its 44 flashes);
+     - since #1299, before a short shot's cut counts, the frame after it is compared with the frame before it
+       (`filmqa.coherence`). Both frames are grey at 192 × 108 px. Each detailed 12 px block of the frame after is
+       looked for within 16 px in the frame before. When half the blocks or more are found, the camera moved and there
+       was no cut; the cut is listed in `camera_moves` and left out of flashes and steps. EN 14's 25 fps drone flight
+       through a steel truss repeats a frame every 0.2 s at 30 fps, and the jump after each repeat passed scdet's
+       threshold. It gave flashes at sc_030/031 and three step runs in the shipped film. Those jumps found 0.56 to 0.9 of
+       their blocks. True cuts in EN 13, EN 14 and the Shenzhen film found at most 0.19, and a continuation of one
+       source shot found 0.28. A run of steps is judged as a whole. It goes away only when no short shot is left, and
+       otherwise it stays one run. The Shenzhen film's time-lapse at 407 s found 0.41 to 0.59 of its blocks. Taking
+       away only the cuts over the line would have left pairs of short shots there, which would be flashes. Only the
+       frames either side of a short shot's cuts are read. Frames that cannot be read keep every cut;
      - text on any frame, with the detector run on every frame at 640 px;
      - text read at 1080p, each reading classed by the frames 0.4 s either side: `overlay` (same words, same place, the
        picture moving), `physical`, `unsure`, or `intended` (the film's own cards, labels and credits);

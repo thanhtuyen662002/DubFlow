@@ -24,12 +24,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import hashlib
+import json
 import math
+import os
 from pathlib import Path
 import re
 from typing import Any, Callable, Sequence
 
 from . import audiolib, cta, overlays, soundscape
+from .project import work_dir, write_json
 
 L_VO_DEFAULT = -16.0
 MUSIC_BASE_DB = 15.0
@@ -74,6 +77,8 @@ MASTER_TARGET = -15.75
 MAX_CORRECTION_DB = 6.0
 RATE = 48_000
 REPORT = "audio_mix_report.json"
+# The library tracks the music took, by stretch (``Planner.music``), in the project's work folder (#1299).
+MUSIC_PLAN = "music_plan.json"
 
 # Sounds the library may lack, and the synthesised sound standing in (the old mix's), else nothing.
 UI_FALLBACK = {"map_radar_sweep": "telemetry_sweep", "hero_card_slide": "hud_slide_tick", "chart_bar_rise": "hud_slide_tick",
@@ -327,6 +332,25 @@ def twist_budget(total: float, fixed: int) -> int:
     return max(MAX_TWISTS, round(max(0.0, total) / TRANSITION_EVERY) - fixed)
 
 
+def music_plan(run_dir: Path | None) -> dict[str, str]:
+    """The tracks the music took last time, by stretch ("act|mood|n": a library file's name), from ``MUSIC_PLAN``.
+    Empty without one. The file is read only when it is really inside the project's work folder: a link (symlink,
+    junction) on the way that leads anywhere else is not read. Its names are only matched against the library's
+    files, never made into a path."""
+    if run_dir is None:
+        return {}
+    path = work_dir(run_dir) / MUSIC_PLAN
+    try:
+        inside = os.path.normcase(path.resolve(strict=True)) == os.path.normcase(work_dir(run_dir).resolve(strict=True) / MUSIC_PLAN)
+        saved = json.loads(path.read_text(encoding="utf-8")) if inside else None
+    except (OSError, ValueError):
+        return {}
+    tracks = saved.get("tracks") if isinstance(saved, dict) else None
+    if not isinstance(tracks, dict):
+        return {}
+    return {key: name for key, name in tracks.items() if isinstance(key, str) and isinstance(name, str)}
+
+
 @dataclass
 class Planner:
     """Plans the auto mix of one render. ``measure`` and ``r_vocal_of`` read files (FFmpeg); tests pass stand-ins."""
@@ -351,17 +375,32 @@ class Planner:
         if file is not None:
             r = self._r(file, None, 0.2)
             return parts, [MusicSpan("file", "ALL", 0.0, self.total, file, None, r, music_target(self.l_vo, r))]
+        # A stretch keeps the track it took last time (#1299). Before, the pick hashed the script, so a single-word
+        # edit swapped every track of the film. A new stretch, or a track gone from the library, is picked as before;
+        # the project's first pick is therefore the same.
         seed = str(self.script.get("script_sha256") or self.script.get("project_title") or "")
+        kept = music_plan(self.run_dir)
+        chosen: dict[str, str] = {}
+        seen: dict[tuple[str, str], int] = {}
         planned = []
         for index, part in enumerate(parts):
             tracks = audiolib.music_tracks(part.mood, self.run_dir)
+            key = f"{part.act}|{part.mood}|{seen.get((part.act, part.mood), 0)}"
+            seen[(part.act, part.mood)] = seen.get((part.act, part.mood), 0) + 1
             track, entry = (None, None)
             if tracks:
-                pick = int(hashlib.sha256(f"{seed}|{part.mood}|{index}".encode()).hexdigest(), 16) % len(tracks)
-                track, entry = tracks[pick]
+                named = {path.name: (path, item) for path, item in tracks}
+                if kept.get(key) in named:
+                    track, entry = named[kept[key]]
+                else:
+                    pick = int(hashlib.sha256(f"{seed}|{part.mood}|{index}".encode()).hexdigest(), 16) % len(tracks)
+                    track, entry = tracks[pick]
+                chosen[key] = track.name
             r = self._r(track, entry, 0.0) if track else 0.0
             measured = audiolib.level_of(entry, "integrated_lufs") if track else None
             planned.append(MusicSpan(part.mood, part.act, part.start, part.end, track, entry, r, music_target(self.l_vo, r), measured))
+        if self.run_dir is not None and chosen and chosen != kept:
+            write_json(work_dir(self.run_dir) / MUSIC_PLAN, {"schema_version": 1, "tracks": chosen})
         return parts, planned
 
     def _r(self, path: Path | None, entry: dict[str, Any] | None, default: float) -> float:

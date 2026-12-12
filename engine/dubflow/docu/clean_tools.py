@@ -319,7 +319,7 @@ def _render_options(run: Path, film: Path) -> dict[str, Any]:
 def _shifted(entry: dict[str, Any], moved: Sequence[tuple[float, float]]) -> dict[str, Any]:
     """A label entry (``labels.Placement.to_dict``) at the film's times, past the CTA inserts."""
     def at(value: Any) -> Any:
-        return round(cta.shift(float(value), moved), 3) if isinstance(value, (int, float)) else value
+        return round(cta.shift(float(value), moved, frames=True), 3) if isinstance(value, (int, float)) else value
     return {**entry, "start": at(entry.get("start")), "end": at(entry.get("end")),
             "usual": [at(value) for value in entry.get("usual", [])],
             "under": [{**item, "start": at(item["start"]), "end": at(item["end"])} for item in entry.get("under", [])]}
@@ -866,14 +866,15 @@ _PLAN_SOURCE_ID = re.compile(r"src_[0-9]{2}")
 
 
 def _used_sources(plan: dict[str, Any]) -> list[str]:
-    """The sources the film's footage slices show, in order. A slice names a project source id (src_NN); any other
-    value is a damaged plan, refused before it can become part of a path."""
+    """The sources the film's pictures show, in order: footage slices, CTA inserts (#1223) and the footage behind a
+    data slide (#1299, ``visual.shown_source``). A slice names a project source id (src_NN); any other value is a
+    damaged plan, refused before it can become part of a path."""
     order: list[str] = []
+    graphics = plan.get("graphics")
     for scene in plan.get("scenes", []):
         for piece in sorted(scene.get("slices", []), key=lambda item: float(item.get("at") or 0)):
-            source_id = piece.get("source_id")
-            # A CTA insert (#1223) shows footage of a source too.
-            if source_id is None or source_id == "" or piece.get("kind") not in (None, "cta"):
+            source_id = visual.shown_source(piece, graphics)
+            if source_id is None or source_id == "":
                 continue
             if type(source_id) is not str or not _PLAN_SOURCE_ID.fullmatch(source_id):
                 raise DocuError(f"Kế hoạch hình ảnh của bản dựng này hỏng: cảnh {str(scene.get('scene_id'))[:40]} dùng nguồn "

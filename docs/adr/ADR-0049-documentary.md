@@ -349,6 +349,10 @@ the narrator.
     earlier strong-conflict scene in its second half) crossfades over 2.5 s into `dark_engineering`.
   - The verdict's last scene moves to `outro_open_loop` when that folder has a track.
   - Tracks are picked deterministically per film.
+  - Since #1299 a project keeps the tracks it took, by stretch ("act|mood|n"), in `.dubflow-work/music_plan.json`. The
+    first pick hashes the script as before. Later renders reuse each stretch's track while the library still has it,
+    so an edited script keeps the film's music. Before, a single-word edit changed `script_sha256` and swapped every
+    track (the Mega Project style re-voice). Deleting the file picks again.
 - **Auto mix** (`automix.py`). This is the default mix `auto` for projects that never chose one; "standard" and "mega"
   remain. L_VO is the measured narration (-16 LUFS when unmeasurable).
   1. Targets with the vocal-masking penalty `P = clip((R_vocal - 0.20) * 12, 0, 6)`:
