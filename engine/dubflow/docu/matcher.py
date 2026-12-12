@@ -61,11 +61,16 @@ slices cut from the footage its script cites. Rules, in order:
 * shot sizes (#1254, ``Source.sizes``, tagged by hand or by an agent): a slice
   that would make a run of aerials longer than ``MAX_AERIAL_RUN`` shots or
   ``AERIAL_SECONDS``, or a run of water-only aerials longer than
-  ``MAX_WATER_RUN``, ranks after other footage of its rank, and so does a slice
-  that would leave a spec sentence (``Scene.spec``, ``spec``) more than
-  ``SPEC_RELIEF`` s without a medium or close shot. A generated picture ends a
-  run and gives relief. Footage without a size breaks a run and gives none;
-  these rules never make a plan fail;
+  ``MAX_WATER_RUN``, or that would leave a spec sentence (``Scene.spec``,
+  ``spec``) more than ``SPEC_RELIEF`` s without a medium or close shot, or that
+  shows the picture of another take of its source shown less than
+  ``REVISIT_GAP`` s before (a look-alike, #1255), waits (#1295): the rounds up to
+  repeated footage (``GATED``: strict, soft filler, short slices, revisits,
+  repeats) first look for footage that keeps these rules, and only when none
+  does do the rounds run again with such a slice ranked after other footage of
+  its rank. A thin act takes a revisit or a repeat before it strings aerials
+  together. A generated picture ends a run and gives relief. Footage without a
+  size breaks a run and gives none; these rules never make a plan fail;
 * labels (#1285, ``Scene.label``): under a lower third's window, footage of the scene's cited sources (anywhere in
   them) comes first through every round that keeps the hard rules (soft, short, revisit, repeat, sooner revisit),
   before footage of any other source: a label never names one thing over a picture of another while the cited
@@ -174,6 +179,8 @@ TAKE_GAP = (-0.6, 1.2)
 LABEL_SLACK = 0.25
 # The rounds a label's window searches with the scene's cited sources only (#1285): every round before ``again``.
 LABEL_ROUNDS = 6
+# The rounds that first keep the variety rules (#1295): strict, soft, short, revisit, reuse.
+GATED = 5
 
 
 @dataclass(frozen=True)
@@ -533,7 +540,7 @@ class _Flow:
     def variety(self, size: str, continues: bool, at: float, length: float, spec: Sequence[tuple[float, float]]) -> int:
         """How many shot-size rules (#1254) a slice of ``size`` at ``at`` would break: an aerial run past
         ``MAX_AERIAL_RUN`` shots or ``AERIAL_SECONDS``, a water run past ``MAX_WATER_RUN``, a spec sentence left more
-        than ``SPEC_RELIEF`` s without relief."""
+        than ``SPEC_RELIEF`` s without relief. ``look_alike`` is the variety check's other plan rule."""
         broken = 0
         aerials, waters, start = self.runs(size, continues, at)
         if size in AERIAL and (aerials > MAX_AERIAL_RUN or at + length - start > AERIAL_SECONDS + 1e-9):
@@ -572,6 +579,14 @@ class _Flow:
     def _continues(self, source_id: str, shots: tuple[int, ...], start: float) -> bool:
         return (self.same_shot(source_id, shots) and self.previous is not None
                 and abs(start - self.previous.end) <= JOIN)
+
+    def look_alike(self, source_id: str, shots: tuple[int, ...], start: float, end: float, at: float) -> bool:
+        """Whether a slice would show the picture of another shot of its source that left the screen less than
+        ``REVISIT_GAP`` s before (``kin``; the variety check's look-alike rule, #1259)."""
+        if self._continues(source_id, shots, start):
+            return False
+        return any(at - self.last.get((source_id, shot), -math.inf) < REVISIT_GAP - 1e-9
+                   for shot in self.kin(source_id, shots, start, end))
 
     def check(self, source_id: str, shots: tuple[int, ...], start: float, end: float, at: float, *,
               revisit_ok: bool, strict: bool, hard: bool = True, repeat: bool = False) -> tuple[bool, bool]:
@@ -619,6 +634,9 @@ class _Pass(NamedTuple):
     # The rescue (ADR-0076): every source, another subject, a presenter or a big face, a banned stretch, a shot past
     # its showings, slices across shot cuts. Every slice it makes says which rule it broke.
     free: bool = False
+    # A slice may break a variety rule (#1295: an aerial or water run, a bare spec sentence, a look-alike), ranked after
+    # those that do not. The ``GATED`` rounds run first without it.
+    varied: bool = True
 
     @property
     def strict(self) -> bool:
@@ -629,7 +647,10 @@ _MORE = ("soft", "short", "revisit", "reuse", "loose", "again", "text", "free")
 # Each round allows one more thing than the one before: strict, then soft filler, short slices, revisits, repeated
 # footage far away, revisits sooner than REVISIT_GAP (never an A/B/A), a shot past the showing rules, big text, and
 # last the rescue.
-PASSES = tuple(_Pass(**{name: True for name in _MORE[:count]}) for count in range(len(_MORE) + 1))
+OPEN = tuple(_Pass(**{name: True for name in _MORE[:count]}) for count in range(len(_MORE) + 1))
+# The same rounds first keep the variety rules, up to repeated footage (#1295).
+PASSES = tuple(rules._replace(varied=False) for rules in OPEN[:GATED]) + OPEN
+LABEL_PASSES = PASSES[:GATED] + OPEN[:LABEL_ROUNDS]
 
 
 def _near(scene: Scene, source_id: str, start: float) -> float:
@@ -778,7 +799,7 @@ def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene
                 if scene.label and at < scene.label[1] - LABEL_SLACK and scene.refs:
                     # Under a lower third (#1285): the cited sources' footage through every round that keeps the hard
                     # rules, before any other source's.
-                    for rules in PASSES[:LABEL_ROUNDS]:
+                    for rules in LABEL_PASSES:
                         key = (False, usable is every)
                         if key not in cache:
                             cache[key] = _candidates(scene, usable, crossed=False)
@@ -911,8 +932,10 @@ class _Around(_Flow):
 # What a replacement may use, in order: strict, soft, a shot shown again REVISIT_GAP away, sooner (never an A/B/A), and
 # last footage shown before, once, FAR_REPEAT away (ADR-0076). Never another subject, a presenter, a big face, a banned
 # stretch or a slice across a cut: a slice nothing clean fits is kept and reported instead.
-REPAIR_PASSES = (_Pass(), _Pass(soft=True), _Pass(soft=True, revisit=True), _Pass(soft=True, revisit=True, loose=True),
-                 _Pass(soft=True, revisit=True, reuse=True, loose=True))
+_REPAIRS = (_Pass(), _Pass(soft=True), _Pass(soft=True, revisit=True), _Pass(soft=True, revisit=True, loose=True),
+            _Pass(soft=True, revisit=True, reuse=True, loose=True))
+# Each first keeping the variety rules (#1295).
+REPAIR_PASSES = tuple(rules._replace(varied=False) for rules in _REPAIRS) + _REPAIRS
 
 
 def repair(scenes: Sequence[Scene], sources: Iterable[Source], placed: Sequence[tuple[str, int, Slice]],
@@ -1095,6 +1118,8 @@ def _choose(candidates, sources: dict[str, Source], used: _Used, flow: _Flow, ta
             # after the footage of its rank that does not.
             variety = flow.variety(source.size(start, end), flow._continues(source_id, shots, start), at, end - start,
                                    scene.spec)
+            if not rules.varied and (variety or flow.look_alike(source_id, shots, start, end, at)):
+                continue
             # Uncited footage is uncited wherever it comes from: between the rest of a cited
             # source and another source, what the scene is about decides, then the A/B interleaving (#450).
             rank = REUSED if rules.reuse else min(tier, SAME_SOURCES)

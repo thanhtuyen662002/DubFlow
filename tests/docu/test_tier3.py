@@ -214,8 +214,30 @@ class SlideTests(unittest.TestCase):
         scale = infographic.classify({"value": "1,323 tons", "subtext": "about 60 truckloads"})
         self.assertEqual((scale["kind"], scale["count"], scale["icon"]), ("scale", 60.0, "truck"))
         self.assertEqual(infographic.classify({"value": "$560 million", "subtext": "two towers"})["kind"], "figure")
-        for plain in ({"value": "about 1,500", "subtext": "10 to 12 staff per floor"}, {"type": "LOWER_THIRD", "value": "58%"}, {"value": "11 tons"}):
+        for plain in ({"value": "about 1,500", "subtext": "10 to 12 staff per floor"}, {"type": "LOWER_THIRD", "value": "58%"}, {"value": "11 tons"},
+                      {"title": "Opened", "value": "2025"}, {"title": "Budget", "value": "$300,000"}, {"title": "Span", "value": "very long"},
+                      {"type": "STEP", "title": "Open Settings", "value": "1"}, {"type": "ROUTE", "title": "Berlin to Munich", "value": "4 h"}):
             self.assertIsNone(infographic.classify(plain))
+
+    def test_an_engineering_figure_on_a_titled_card_is_a_measure_slide(self):
+        # Film 13 (#1295): its eight g: cards were lengths, loads and counts, and none became a slide.
+        for value in ("1,208 m", "2,000 t", "~900 m", "2,200 MPa", "91"):
+            card = {"type": "METRIC_CALLOUT", "title": "Deck crane", "value": value, "subtext": "max lift, up to 80 m"}
+            self.assertEqual(infographic.classify(card)["kind"], "measure", value)
+        card = {"type": "METRIC_CALLOUT", "title": "Diamond towers", "value": "350 m", "subtext": "1,148 ft"}
+        ass = infographic.slide_ass(infographic.classify(card), 4.0, 0)
+        self.assertIn("DATA  //  FIGURE", ass)
+        self.assertIn("350 m", ass)
+        self.assertIn("DIAMOND TOWERS", ass)
+        german = infographic.classify({"title": "Pylone", "value": "350 m", "subtext": "x"}, language="de")
+        self.assertEqual(german["kind"], "measure")
+        self.assertIn("DATEN  //  KENNZAHL", infographic.slide_ass(german, 4.0, 0))
+        # Ranked after every other kind: a share card wins the one free slot.
+        share = {"type": "METRIC_CALLOUT", "title": "Share", "value": "40%", "subtext": "y"}
+        scenes = [{"chapter_type": "PROBLEM", "on_screen_graphic": item, "slot": 9.0} for item in (card, {}, {}, share)]
+        self.assertEqual({index: slide["kind"] for index, slide in infographic.select(scenes, most=1).items()}, {3: "share"})
+        self.assertEqual({index: slide["kind"] for index, slide in infographic.select(scenes, most=2).items()},
+                         {0: "measure", 3: "share"})
 
     def test_select_limits(self):
         card = {"type": "METRIC_CALLOUT", "title": "x", "value": "40%", "subtext": "y"}

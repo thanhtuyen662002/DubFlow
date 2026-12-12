@@ -197,10 +197,75 @@ class FilmCheckTests(unittest.TestCase):
         own = ["150 FOOTBALL FIELDS", 0.9, [10, 10, 300, 40]]
         self.assertEqual(filmqa.classify(own, here, [], [filmqa._plain("150 football fields")]), "intended")
 
+    def test_scene_text_that_moves_a_little_is_physical_and_followed_text_is_unsure(self):
+        # Film 13 (#1295): a plate on a passing car, a ferry's name, a crane's sign moved 5-30 px in 0.4 s, under the
+        # old 1.5 % rule, and were counted as burned-in text.
+        rng = np.random.default_rng(2)
+        here = rng.integers(0, 255, (1080, 1920, 3), dtype=np.uint8)
+        plate = ["苏E·OB11E", 0.9, [585, 728, 661, 751]]
+        panned = np.roll(here, 6, axis=1)
+        self.assertEqual(filmqa.classify(plate, here, [(panned, [["苏E·OB11E", 0.9, [591, 727, 668, 752]]])]), "physical")
+        # A partial reading moves one side only: the words stayed (burned on: the picture around them changed).
+        sign = ["中国中铁大桥局", 0.9, [341, 512, 525, 573]]
+        other = rng.integers(0, 255, here.shape, dtype=np.uint8)
+        self.assertEqual(filmqa.classify(sign, here, [(other, [["中国中铁大桥", 0.9, [341, 513, 490, 572]]])]), "overlay")
+        # Words that stayed while only the far side of the picture changed: a name on a ferry the camera follows.
+        followed = here.copy()
+        followed[:, 1200:] = other[:, 1200:]
+        self.assertEqual(filmqa.classify(sign, here, [(followed, [["中国中铁大桥局", 0.9, [342, 512, 526, 573]]])]), "unsure")
+        # A box whose size jumps (a misread) says nothing when its middle stays near.
+        self.assertEqual(filmqa.classify(sign, here, [(other, [["中国中铁大桥局", 0.9, [361, 500, 505, 590]]])]), "unsure")
+
     def test_contact_sheet_captions_are_plain(self):
         text = sheets._ass([(6, 364, "1.0s {overlay}: 来源\\N")], 1920, 780)
         self.assertIn("(overlay)", text)
         self.assertIn("PlayResX: 1920", text)
+
+    def test_a_sheets_frames_are_grabbed_together_and_kept_in_order(self):
+        # #1295: 8 sheets took 211 s of a 30 min check, one FFmpeg seek after another.
+        import threading
+        import time as clock
+
+        running, most, lock = [0], [0], threading.Lock()
+
+        def grab(_ffmpeg, _video, at, width, height):
+            with lock:
+                running[0] += 1
+                most[0] = max(most[0], running[0])
+            clock.sleep(0.05 if int(at) % 2 else 0.01)  # later frames finish first
+            with lock:
+                running[0] -= 1
+            return np.full((height, width, 3), int(at), np.uint8)
+
+        pages = []
+
+        def encode(command, input=None, cwd=None, **_kwargs):
+            pages.append(np.frombuffer(input, np.uint8).reshape(2 * (12 + sheets.CAPTION), 3 * 16, 3))
+            (Path(cwd) / command[-1]).write_bytes(b"jpg")
+            return SimpleNamespace(returncode=0)
+
+        items = [sheets.Item(float(n), f"{n}") for n in range(1, 7)]
+        with TemporaryDirectory() as folder, mock.patch.object(sheets, "grab", side_effect=grab), \
+                mock.patch.object(sheets.subprocess, "run", side_effect=encode):
+            made = sheets.build(Path("ffmpeg"), Path("film.mp4"), items, Path(folder), "s", tile=(16, 12))
+        self.assertEqual(len(made), 1)
+        self.assertGreater(most[0], 1, "frames are grabbed at once")
+        self.assertLessEqual(most[0], sheets.GRABS)
+        page = pages[0]
+        tiles = [int(page[(i // 3) * (12 + sheets.CAPTION) + 6, (i % 3) * 16 + 8, 0]) for i in range(6)]
+        self.assertEqual(tiles, [1, 2, 3, 4, 5, 6])
+
+    def test_check_film_reads_every_frame_with_its_own_detector(self):
+        # #1295: the every-frame detector runs on the GPU and the CPU at once; the 1080p reads keep the GPU one.
+        made = []
+        readers = textcheck.Readers(lambda: made.append("det") or "det", FakeRecognizer,
+                                    lambda: made.append("frame") or "frame")
+        self.assertEqual(readers.frame_detector, "frame")
+        self.assertEqual(readers.frame_detector, "frame")
+        self.assertEqual(made, ["frame"], "made once, on first use")
+        self.assertEqual(readers.detector, "det")
+        plain = textcheck.Readers(lambda: "det", FakeRecognizer)
+        self.assertEqual(plain.frame_detector, "det", "without one, the detector")
 
 
 class PackageTests(unittest.TestCase):

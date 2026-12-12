@@ -211,3 +211,36 @@ The boxes and the slices found with text were the same on both devices.
   H.264 encoder, real D3D11VA reads are compared with CPU reads.
 - Not proven: other GPUs and drivers. The per-video check rejects a decoder whose frames differ, and a failure falls
   back to the CPU.
+
+## Amendment (#1295): check_film's wait
+
+**Context.** A full check_film took 25–28 min on the 9:49 German Fehmarnbelt film (1.2.39). Here the wait is what
+counts: the check runs once per film, after the render, while nothing else waits on the CPU. Its parts on a copy of
+that film (BelowNormal, the code of this change before the decisions below), in wall seconds: text on every frame
+883, the 1080p reads 372, the contact sheets 211, the cut scan 157, blur 90, bars 58 (1,781 in all).
+
+**Decisions.**
+1. **Stages time their parts** (`stagetime.part`): check_film's `timing.parts` and its timings.jsonl line give wall
+   and CPU seconds for flashes, text, read, bars, blur and sheets.
+2. **The every-frame detector runs on the GPU and the CPU at once** (`FRAME_DETECTOR_AUTO = "openvino"`,
+   `Readers.frame_detector`). On 1,200 frames of the film at 640 px: GPU alone 32.8 frames/s, GPU and CPU 64.2,
+   CPU alone 42.9, with bit-identical boxes. The 1080p reads keep decision 4's detector. Half precision on the GPU
+   gave other boxes on almost every frame and was no faster.
+3. **check_film decodes on the CPU** (`filmqa.GPU_DECODE = False`). The cut scan of 120 s of the film took 26.5 s
+   with GPU decoding and 7.9 s on the CPU, with the same cuts; 60 s at 640 px took 10.5 s against 5.9 s. The GPU
+   decoder also competes with the detector for the GPU.
+4. **Contact sheets grab 4 frames at a time** (`sheets.GRABS`): each frame is its own FFmpeg seek, which waits on
+   decoding from the keyframe before.
+5. **The 1080p reads run 8 frames at once** (`filmqa.READ_WORKERS`, or the detector's sessions if more), so frames
+   are recognised on the CPU while others wait on the GPU detector. 90 reads of the film: 63 s with GPU decoding and 2
+   at once, 51 s on the CPU with 2, 32 s with 8, the same readings. The GPU and CPU detector for these reads saved
+   another 10 s for 2.5 times the CPU seconds, so they keep decision 4's.
+6. **Not used:** skipping frames whose neighbours show the same boxes and nearly the same picture. On 4,800 frames of
+   the film it saved 4–29% of the detector's work and dropped real boxes on up to 11 frames, so the guarantee of a
+   detector on every frame would not hold.
+
+**Result.** The same full check of the same copy, on the same busy machine: 1,781 → 876 s wall (text on every frame
+883 → 248, the 1080p reads 372 → 357, sheets 211 → 101, the cut scan 157 → 45, blur 90 → 81, bars 58 → 38), with the
+same findings (316 text intervals, 23 overlay, 215 unsure, 541 physical, 90 repeats). The CPU seconds rise (the
+detector's share on the CPU): a full check is meant to be run once, after the render, while partial and baseline
+checks re-read only the slices that changed.

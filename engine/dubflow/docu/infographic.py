@@ -10,7 +10,9 @@ in the Problem and Verdict acts (a pattern interrupt where viewers drift):
 * ``share`` — a percentage ("58%"): a 10×10 grid filling up to it;
 * ``scale`` — a count of a familiar thing ("about 150 American football
   fields", "about 60 truckloads"): that many little silhouettes appearing;
-* ``figure`` — a big sum of money ("$560 million"): the number counting up.
+* ``figure`` — a big sum of money ("$560 million"): the number counting up;
+* ``measure`` — any other figure a titled card puts first (#1295: "1,208 m", "2,000 t", "350 m", "91"; a script's
+  ``g:`` line): the number counting up with its unit, ranked after the other kinds.
 
 The picture is a dark blue-black canvas (``#0B101B``) with a faint CAD grid
 drifting across it and the scene's own footage blurred behind at 15 %; bars,
@@ -37,7 +39,7 @@ except ImportError:  # pragma: no cover
 from . import charts, chartslides, graphics, textfit
 from .graphics import FPS, HEIGHT, WIDTH, colour, drawing, escape, event, rect
 
-KINDS = ("compare", "share", "scale", "figure")
+KINDS = ("compare", "share", "scale", "figure", "measure")
 CHART_KINDS = charts.CHART_STYLES
 MIN_SECONDS, MAX_SECONDS, SECONDS = 3.5, 4.5, 4.0
 # A chart takes longer to read than one figure.
@@ -50,7 +52,10 @@ SHORT_FILM, EXTRA_EVERY, MOST_SLIDES = 300.0, 75.0, 10
 # A film dense with figures may have one slide for every SPEC_PER_SLIDE spec sentences (#1258, ``spec``: two or more
 # numbers), up to SPEC_MOST, when that is more than its length gives.
 SPEC_PER_SLIDE, SPEC_MOST = 2, 20
-SCORES = {"compare": 4.0, "share": 3.0, "scale": 3.0, "figure": 1.5}
+SCORES = {"compare": 4.0, "share": 3.0, "scale": 3.0, "figure": 1.5, "measure": 1.0}
+# A measure's value (#1295): a figure and its unit in at most MEASURE_CHARS characters; a year alone is not one.
+MEASURE_CHARS = 24
+_YEAR = re.compile(r"^(?:1[89]|20)\d\d$")
 ACT_BONUS = {"PROBLEM": 1.5, "CRITICAL_EVALUATION": 1.5}
 BACKGROUND = "#0B101B"
 RED, GREY, TEAL, AMBER, WHITE = "#E5484D", "#8A94A6", "#5FE3D8", "#FAC822", "#FFFFFF"
@@ -75,8 +80,10 @@ _FILLER_DE = {"etwa", "rund", "ungefähr", "fast", "knapp", "ein", "eine", "eine
               "bei", "und", "zu", "ist", "war", "je", "pro", "ca"}
 _ABOUT_DE = ("etwa ", "Etwa ", "rund ", "Rund ", "ungefähr ", "Ungefähr ", "ca. ", "Ca. ")
 # The slide's kind on its header: DATA  //  COMPARE, DATEN  //  VERGLEICH.
-HEADER = {"en": ("DATA", {**{kind: kind.upper() for kind in KINDS}, "line": "TREND", "bar": "OVERVIEW", "table": "SPECS"}),
+HEADER = {"en": ("DATA", {**{kind: kind.upper() for kind in KINDS}, "measure": "FIGURE", "line": "TREND", "bar": "OVERVIEW",
+                           "table": "SPECS"}),
           "de": ("DATEN", {"compare": "VERGLEICH", "share": "ANTEIL", "scale": "GRÖSSENORDNUNG", "figure": "KENNZAHL",
+                           "measure": "KENNZAHL",
                            "line": "VERLAUF", "bar": "ÜBERSICHT", "table": "ECKDATEN"})}
 
 
@@ -137,6 +144,10 @@ def classify(graphic: Any, narration: str = "", language: str = "en") -> dict[st
     money = money_re.search(value)
     if money and _amount(money, german) >= 1e6:
         return {"kind": "figure", **base}
+    if (graphic.get("type", "METRIC_CALLOUT") == "METRIC_CALLOUT" and title and not money and len(value) <= MEASURE_CHARS
+            and re.search(r"\d", value)
+            and not _YEAR.match(re.sub(r"\s", "", value))):
+        return {"kind": "measure", **base}
     return None
 
 
@@ -392,7 +403,8 @@ def _figure(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> lis
 def slide_ass(slide: dict[str, Any], seconds: float, bar: int) -> str:
     top, bottom = bar + 44, HEIGHT - bar - 30
     rows = _grid(seconds, bar) + _header(slide, seconds, top)
-    draw = {"compare": _compare, "share": _share, "scale": _scale, "figure": _figure, **chartslides.DRAW}[slide["kind"]]
+    draw = {"compare": _compare, "share": _share, "scale": _scale, "figure": _figure, "measure": _figure,
+            **chartslides.DRAW}[slide["kind"]]
     rows += draw(slide, seconds, top, bottom)
     return graphics.ass_head() + "".join(rows)
 

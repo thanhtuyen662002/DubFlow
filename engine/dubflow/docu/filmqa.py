@@ -8,9 +8,12 @@ Seven checks, each returning time intervals of the film (seconds) and a contact 
 * **text on any frame**: the PP-OCRv4 detector on every frame at 640 px, so nothing big shows even for one frame;
 * **text read at 1080p**: detection and recognition (``Recognizer``) every ``READ_EVERY`` s and in each interval the
   first check found. Each reading is classed by looking 0.4 s either side: the same words at the same place while the
-  picture around them moves is an ``overlay`` (a caption, credit or watermark burned onto the frame, semi-transparent
-  ones included: their words read the same wherever the picture shows through), words that move with the picture are
-  ``physical`` (a sign, a ship's name, a machine's logo), anything else ``unsure``;
+  picture right around them changes is an ``overlay`` (a caption, credit or watermark burned onto the frame,
+  semi-transparent ones included: their words read the same wherever the picture shows through), words that move with
+  the picture are ``physical`` (a sign, a ship's name, a machine's logo), anything else ``unsure``. Since #1295 the box's
+  edges decide: words whose box moved as a whole, even by a few pixels, are ``physical`` (a crane's sign under a slow
+  orbit, a plate on a passing car), and words that stayed put while the picture right around them did not change (a
+  ferry the camera follows, a plate on a tracked car) are ``unsure``, not ``overlay``;
 * **black bars**: a straight dark edge (2–120 px at 1080p) on any side of a frame whose picture is otherwise lit,
   from row and column brightness (the bundled FFmpeg has no cropdetect, and cropdetect takes a logo on a bar for
   picture). Night and dark CG shots can still look like bars: review the sheet;
@@ -26,6 +29,12 @@ Seven checks, each returning time intervals of the film (seconds) and a contact 
 * **variety** (#1259): from the plan, the narration and the tagged shot sizes and marks, aerial runs, spec sentences
   without relief, look-alike repeats, long pauses on bare aerial cuts, insets, fog and the aerial share
   (``variety``, worked out by the caller and passed in).
+
+**Speed** (#1295, DE 12: 25-28 min for a 9:49 film; ``stagetime.part`` times each check). The film is decoded on the
+CPU (``GPU_DECODE``): on the Iris Xe the GPU decoder took 3.4 times the CPU's wall time for the cut scan, and it shares
+the GPU with the detector. The every-frame detector runs on the GPU and the CPU at once (``Readers.frame_detector``:
+twice the frames a second, the same boxes), the 1080p reads run ``READ_WORKERS`` frames at once, and the contact sheets
+grab their frames ``sheets.GRABS`` at a time.
 
 Spans where the film shows a generated picture (the satellite map, data slides) and, on a render with graphics on,
 the number cards and lower thirds, are skipped: their text is meant to be there.
@@ -61,7 +70,7 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 from engine.dubflow.media import hwdecode
 from engine.dubflow.ocr.runtime import ordered_map
 
-from . import clean, continuity, sheets
+from . import clean, continuity, sheets, stagetime
 from .variety import problem_times as variety_times
 from .textcheck import Readers
 
@@ -71,6 +80,16 @@ CUT_THRESHOLD = 9.0
 TEXT_WIDTH = 640
 READ_EVERY = 1.0
 NEIGHBOUR = 0.4
+# The film is decoded on the CPU (#1295): see the module notes.
+GPU_DECODE = False
+# Frames read at 1080p at once (#1295): while some wait on the detector, the others are being recognised on the CPU.
+READ_WORKERS = 8
+# The classing (#1295): thumbnails of every THUMB-th pixel, grey. Around words that stayed put, a RING of their height (at
+# least RING_MIN px) is compared with the neighbour frame's: still under RING_STILL (mean grey difference). A box edge
+# within EDGE_STILL of the frame width stayed; one shifted EDGE_MOVED or more moved.
+THUMB = 4
+RING_MIN, RING_STILL = 12, 3.0
+EDGE_STILL, EDGE_MOVED = 0.002, 0.0025
 BAR_FPS = 10
 BAR_MIN, BAR_MAX = 2, 120
 FPS = 30
@@ -254,6 +273,12 @@ def parse_scdet(text: str) -> list[float]:
     return sorted({float(t) for t in re.findall(r"lavfi\.scd\.time=([\d.]+)", text)})
 
 
+def _decoder(ffmpeg: Path, film: Path) -> hwdecode.Decode | None:
+    """How the checks decode the film: on the GPU when ``GPU_DECODE`` and it gives the same frames (#1289), else None
+    (the CPU)."""
+    return hwdecode.for_video(ffmpeg, film) if GPU_DECODE else None
+
+
 def scene_cuts(ffmpeg: Path, film: Path, threshold: float = CUT_THRESHOLD,
                windows: Sequence[Sequence[float]] | None = None) -> list[float]:
     """The film's picture cuts (s), read from FFmpeg's log; with ``windows`` (a partial check), only inside those.
@@ -286,7 +311,7 @@ def scene_cuts(ffmpeg: Path, film: Path, threshold: float = CUT_THRESHOLD,
             return result.stderr.decode("utf-8", errors="replace")
 
         # Decoded on the GPU when it gives the same frames (#1289): the same cuts.
-        found |= {round((seek or 0.0) + t, 3) for t in parse_scdet(hwdecode.run_or_cpu(log, hwdecode.for_video(ffmpeg, film)))}
+        found |= {round((seek or 0.0) + t, 3) for t in parse_scdet(hwdecode.run_or_cpu(log, _decoder(ffmpeg, film)))}
     return sorted(found)
 
 
@@ -335,7 +360,7 @@ def every_frame_text(ffmpeg: Path, film: Path, detector: Any, skip: Sequence[Seq
 
     def shown(first: float, seek: float | None, length: float | None) -> Iterator[tuple[float, Any]]:
         for index, rgb in enumerate(clean.frames(ffmpeg, film, f"scale={TEXT_WIDTH}:-2", start=seek, length=length,
-                                                 gpu=True)):
+                                                 gpu=GPU_DECODE)):
             if cancelled():
                 raise Cancelled()
             yield first + index / FPS, rgb
@@ -396,7 +421,7 @@ def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Calla
         terms = "+".join(f"eq(n,{n - base})" for n in block)
         # The length limits what is read (an input option): ``select`` passes too few frames for an output limit.
         length = round((block[-1] + 1) / FPS - seek, 3)
-        frames = clean.frames(ffmpeg, film, "null", drop=f"select='{terms}'", gpu=True, start=seek, passthrough=True,
+        frames = clean.frames(ffmpeg, film, "null", drop=f"select='{terms}'", gpu=GPU_DECODE, start=seek, passthrough=True,
                               inputs=("-reinit_filter", "0", "-t", f"{length:.3f}"), check=True)
         try:
             for got, rgb in enumerate(frames):
@@ -425,16 +450,71 @@ def is_intended(text: str, intended: Sequence[str]) -> bool:
     return any(plain in other or SequenceMatcher(None, plain, other).ratio() >= 0.7 for other in intended)
 
 
+def thumb(rgb: Any) -> Any:
+    """The classing's grey thumbnail of a frame: every ``THUMB``-th pixel."""
+    import numpy as np
+
+    small = rgb[::THUMB, ::THUMB]
+    return small.mean(axis=2).astype(np.float32) if small.ndim == 3 else small.astype(np.float32)
+
+
 def classify(reading: Sequence[Any], here: Any, neighbours: Sequence[tuple[Any, list[list[Any]]]],
              intended: Sequence[str] = ()) -> str:
     """intended, overlay, physical or unsure (see the module notes)."""
-    return _classify(reading, here.shape[:2], here[::8, ::8], [(frame[::8, ::8], found) for frame, found in neighbours],
+    return _classify(reading, here.shape[:2], thumb(here), [(thumb(frame), found) for frame, found in neighbours],
                      intended)
+
+
+def _ring(frame: Any, box: Sequence[int], pad: int, dx: int = 0, dy: int = 0) -> Any:
+    """The pixels of ``frame`` (a thumbnail) around ``box`` (thumbnail px) out to ``pad``, the box itself left out,
+    moved by (``dx``, ``dy``); None when the ring leaves the frame."""
+    import numpy as np
+
+    x0, y0, x1, y1 = box
+    height, width = frame.shape[:2]
+    a0, b0, a1, b1 = x0 - pad + dx, y0 - pad + dy, x1 + pad + dx, y1 + pad + dy
+    if a0 < 0 or b0 < 0 or a1 > width or b1 > height or a1 - a0 < 3 or b1 - b0 < 3:
+        return None
+    patch = frame[b0:b1, a0:a1].astype(np.float32)
+    mask = np.ones(patch.shape, bool)
+    mask[pad:pad + (y1 - y0), pad:pad + (x1 - x0)] = False
+    return patch[mask]
+
+
+def _move(a: float, b: float, still: float, moved: float) -> int:
+    """How two edge shifts (px) of a matched reading agree: 0 when both are within ``still``, 1 when both moved at least
+    ``moved`` the same way by about as much (the box went with the picture), -1 otherwise."""
+    if abs(a) <= still and abs(b) <= still:
+        return 0
+    if min(abs(a), abs(b)) >= moved and a * b > 0 and abs(a - b) <= max(2 * still, 0.5 * max(abs(a), abs(b))):
+        return 1
+    return -1
+
+
+def _verdict(here: Any, frame: Any, box: Sequence[int], background: float) -> str:
+    """One neighbour's word on words that stayed put (thumbnail px ``box``): ``overlay`` when the picture right around
+    them changed, ``unsure`` when it or the whole picture did not (a ferry the camera follows, a plate on a tracked car)."""
+    import numpy as np
+
+    if background < 3.0:
+        return "unsure"
+    x0, y0, x1, y1 = box
+    pad = max(RING_MIN // THUMB, y1 - y0)
+    own = _ring(here, box, pad)
+    still = _ring(frame, box, pad)
+    if own is None or still is None:
+        return "overlay"
+    return "overlay" if float(np.abs(own - still).mean()) >= RING_STILL else "unsure"
 
 
 def _classify(reading: Sequence[Any], size: Sequence[int], here: Any, neighbours: Sequence[tuple[Any, list[list[Any]]]],
               intended: Sequence[str] = ()) -> str:
-    """``classify`` from the frames' every-8th-pixel thumbnails and the full frame's ``size`` (height, width)."""
+    """``classify`` from the frames' grey thumbnails (``thumb``) and the full frame's ``size`` (height, width).
+
+    Per neighbour with the same words: top and bottom edges within ``EDGE_STILL`` of the width and one side too (a
+    partial reading moves the other) is words that stayed put; both side edges, or top and bottom, shifted at least
+    ``EDGE_MOVED`` the same way is words that moved with the picture; anything else is words that moved when their
+    middle went further than 1.5 % of the width and no word when it did not. Overlay beats physical beats unsure."""
     import numpy as np
 
     text, _score, (x0, y0, x1, y1) = reading
@@ -442,27 +522,27 @@ def _classify(reading: Sequence[Any], size: Sequence[int], here: Any, neighbours
         return "intended"
     height, width = size
     centre, tall = ((x0 + x1) / 2, (y0 + y1) / 2), max(1, y1 - y0)
-    static = moved_text = False
-    background = 0.0
+    still, moved = EDGE_STILL * width, EDGE_MOVED * width
+    box = (int(x0) // THUMB, int(y0) // THUMB, -(-int(x1) // THUMB), -(-int(y1) // THUMB))
+    verdicts = set()
     for frame, readings in neighbours:
         match = next((r for r in readings if _similar(r[0], text)), None)
-        if match is None:
+        if match is None or frame is None:
             continue
         mx0, my0, mx1, my1 = match[2]
-        distance = max(abs((mx0 + mx1) / 2 - centre[0]), abs((my0 + my1) / 2 - centre[1]))
-        if distance <= 0.015 * width and 0.7 <= (my1 - my0) / tall <= 1.4:
-            static = True
-            a = here.mean(axis=2)
-            b = frame.mean(axis=2)
-            mask = np.ones(a.shape, bool)
-            mask[max(0, y0 // 8 - 1):y1 // 8 + 2, max(0, x0 // 8 - 1):x1 // 8 + 2] = False
-            background = max(background, float(np.abs(a - b)[mask].mean()) if mask.any() else 0.0)
-        else:
-            moved_text = True
-    if static and background >= 3.0:
-        return "overlay"
-    if moved_text and not static:
-        return "physical"
+        sides = _move(mx0 - x0, mx1 - x1, still, moved)
+        rows = _move(my0 - y0, my1 - y1, still, moved)
+        stayed = rows == 0 and (sides == 0 or min(abs(mx0 - x0), abs(mx1 - x1)) <= still)
+        if stayed and 0.7 <= (my1 - my0) / tall <= 1.4:
+            mask = np.ones(here.shape[:2], bool)
+            mask[max(0, box[1] - 1):box[3] + 1, max(0, box[0] - 1):box[2] + 1] = False
+            background = float(np.abs(here - frame)[mask].mean()) if mask.any() else 0.0
+            verdicts.add(_verdict(here, frame, box, background))
+        elif sides == 1 or rows == 1 or max(abs((mx0 + mx1) / 2 - centre[0]), abs((my0 + my1) / 2 - centre[1])) > 0.015 * width:
+            verdicts.add("physical")
+    for kind in ("overlay", "physical"):
+        if kind in verdicts:
+            return kind
     return "unsure"
 
 
@@ -476,13 +556,13 @@ def reading(r: Sequence[Any], t: float, here: Any, neighbours: Sequence[tuple[An
             intended: Sequence[str], own: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """One reading as the report keeps it: its words, score, box (frame fractions) and kind; a reading inside words
     the film drew (``own``) is ``intended`` and says what drew it."""
-    return _reading(r, t, here.shape[:2], here[::8, ::8], [(frame[::8, ::8], found) for frame, found in neighbours],
+    return _reading(r, t, here.shape[:2], thumb(here), [(thumb(frame), found) for frame, found in neighbours],
                     intended, own)
 
 
 def _reading(r: Sequence[Any], t: float, size: Sequence[int], here: Any, neighbours: Sequence[tuple[Any, list[list[Any]]]],
              intended: Sequence[str], own: Sequence[dict[str, Any]]) -> dict[str, Any]:
-    """``reading`` from every-8th-pixel thumbnails of the frames and the full frame's ``size`` (height, width)."""
+    """``reading`` from the frames' grey thumbnails (``thumb``) and the full frame's ``size`` (height, width)."""
     height, width = size
     box = [round(r[2][0] / width, 4), round(r[2][1] / height, 4), round(r[2][2] / width, 4), round(r[2][3] / height, 4)]
     found = {"text": r[0], "score": r[1], "box": box, "kind": _classify(r, size, here, neighbours, intended)}
@@ -498,14 +578,16 @@ def read_text(ffmpeg: Path, film: Path, times: Sequence[float], readers: Readers
     """Real readings at the given times, each classed against the frames ``NEIGHBOUR`` s either side and against the
     film's own words (``own``: ``owntext.items``).
 
-    The frames are those ``frame_at`` reads, decoded in blocks (``frames_at``) and read ``readers.workers`` at a time:
-    first the given times, then the neighbours of the times that read something. Only every 8th pixel of a frame is
-    kept for the classing."""
-    workers = getattr(readers, "workers", 1)
+    The frames are those ``frame_at`` reads, decoded in blocks (``frames_at``) and read ``READ_WORKERS`` (or
+    ``readers.workers``, if more) at a time:
+    first the given times, then the neighbours of the times that read something. Only a grey thumbnail (``thumb``)
+    of a frame that read something is kept for the classing."""
+    workers = max(int(getattr(readers, "workers", 1)), READ_WORKERS)
 
     def read(item: tuple[int, Any]) -> tuple[int, tuple[int, int], Any, list[list[Any]]]:
         n, rgb = item
-        return n, rgb.shape[:2], rgb[::8, ::8].copy(), readers.read(rgb)
+        found = readers.read(rgb)
+        return n, rgb.shape[:2], thumb(rgb) if found else None, found
 
     def read_all(indexes: Iterable[int]) -> dict[int, tuple[tuple[int, int], Any, list[list[Any]]]]:
         return {n: (size, small, readings)
@@ -642,7 +724,7 @@ def black_bars(ffmpeg: Path, film: Path, skip: Sequence[Sequence[float]] = (),
     for first, seek, length in _spans(windows):
         span = [] if seek is None else ["-ss", f"{seek:.3f}", "-t", f"{length:.3f}"]
         # Decoded on the GPU when it gives the same frames (#1289).
-        for index, data in enumerate(hwdecode.resilient(lambda decode: bars(span, decode), hwdecode.for_video(ffmpeg, film))):
+        for index, data in enumerate(hwdecode.resilient(lambda decode: bars(span, decode), _decoder(ffmpeg, film))):
             if cancelled():
                 raise Cancelled()
             t = round(first + index / BAR_FPS, 3)
@@ -696,9 +778,9 @@ def frame_look(gray: Any) -> tuple[float, float, float]:
 def gray_frames(ffmpeg: Path, film: Path, width: int = 1920, height: int = 1080, *, start: float | None = None,
                 length: float | None = None) -> Iterator[Any]:
     """Every frame of ``film`` (``length`` s of it from the seek ``start``) as a grey ``height`` x ``width`` array;
-    decoded on the GPU when it gives the same frames (#1289)."""
+    decoded as the module notes say (``GPU_DECODE``)."""
     yield from hwdecode.resilient(lambda decode: _gray_frames(ffmpeg, film, width, height, start, length, decode),
-                                  hwdecode.for_video(ffmpeg, film))
+                                  _decoder(ffmpeg, film))
 
 
 def _gray_frames(ffmpeg: Path, film: Path, width: int, height: int, start: float | None, length: float | None,
@@ -802,6 +884,12 @@ def blur(ffmpeg: Path, film: Path, spans: Sequence[Sequence[float]] = (), skip: 
 
 
 # ------------------------------------------------------------------------------------------------------------ check
+def _sheets(*args: Any, **kwargs: Any) -> list[str]:
+    """``sheets.build``, timed as check_film's "sheets" part (#1295)."""
+    with stagetime.part("sheets"):
+        return sheets.build(*args, **kwargs)
+
+
 def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None, out: Path,
           skip: Sequence[Sequence[float]] = (), checks: Sequence[str] = CHECKS, every: float = READ_EVERY,
           intended: Sequence[str] = (), cancelled: Callable[[], bool] = lambda: False,
@@ -845,14 +933,17 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
     made: dict[str, list[str]] = {}
     if "flashes" in checks:
         # The film's own picture cuts; ``cuts`` stays each source's shot cuts for the continuity check.
-        film_cuts = scene_cuts(ffmpeg, film, windows=windows)
+        with stagetime.part("flashes"):
+            film_cuts = scene_cuts(ffmpeg, film, windows=windows)
         result["flashes"] = merged(previous.get("flashes"), flashes(film_cuts, skip))
         result["steps"] = merged(previous.get("steps"), steps(film_cuts, skip))
     # [a, b, most boxes, boxes]: boxes only for what this check saw (check.json keeps [a, b, most boxes]).
     text_items: list[list[Any]] = []
     fresh: list[list[Any]] = []
     if "text" in checks and readers is not None:
-        frames, fresh = every_frame_text(ffmpeg, film, readers.detector, skip, cancelled, windows=windows_text)
+        with stagetime.part("text"):
+            detector = getattr(readers, "frame_detector", None) or readers.detector
+            frames, fresh = every_frame_text(ffmpeg, film, detector, skip, cancelled, windows=windows_text)
         earlier = [[a, b, n, []] for a, b, n, *_ in (previous.get("text") or {}).get("intervals", [])]
         text_items = merged(earlier, fresh, answered_text)
         result["text"] = {"frames": frames, "frames_with_text": sum(round((b - a) * FPS) + 1 for a, b, *_ in text_items),
@@ -862,24 +953,28 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         times |= {round((a + b) / 2, 3) for a, b, *_ in fresh}
         times = sorted(t for t in times if t < duration - 0.05 and not _skipped(t, skip)
                        and (answered_text is None or _within(t, answered_text)))
-        result["reads"] = merged(previous.get("reads"), read_text(ffmpeg, film, times, readers, duration, cancelled, intended,
-                                                                  own.get("items") or ()), answered_text)
+        with stagetime.part("read"):
+            found_reads = read_text(ffmpeg, film, times, readers, duration, cancelled, intended, own.get("items") or ())
+        result["reads"] = merged(previous.get("reads"), found_reads, answered_text)
         result["read_frames"] = len(times)
         if own.get("foreign") and own.get("slides"):
             # A German film's maps and data slides, read once each for the engine's English words.
             result["slide_reads"] = read_slides(ffmpeg, film, own["slides"], readers, cancelled)
     if "bars" in checks:
-        result["bars"] = merged(previous.get("bars"), black_bars(ffmpeg, film, skip, cancelled, windows=windows))
+        with stagetime.part("bars"):
+            result["bars"] = merged(previous.get("bars"), black_bars(ffmpeg, film, skip, cancelled, windows=windows))
     if "blur" in checks:
         spans = [(float(piece["at"]), float(piece["at"]) + float(piece["end"]) - float(piece["start"]))
                  for piece in continuity.footage(plan or {}) if not piece.get("kind")]
         if partial is None:
-            result["blur"] = blur(ffmpeg, film, spans, skip, cancelled)
+            with stagetime.part("blur"):
+                result["blur"] = blur(ffmpeg, film, spans, skip, cancelled)
         else:
             # Only the changed slices are judged, against the film's sharpness from the earlier check.
             before = previous.get("blur") or {}
             spans = [span for span in spans if any(min(span[1], hi) - max(span[0], lo) > 1e-3 for lo, hi in judged)]
-            found = blur(ffmpeg, film, spans, skip, cancelled, windows=windows, film_norm=before.get("norm"))
+            with stagetime.part("blur"):
+                found = blur(ffmpeg, film, spans, skip, cancelled, windows=windows, film_norm=before.get("norm"))
             result["blur"] = {"norm": found["norm"], "frames": found["frames"],
                               "slices": merged(before.get("slices"), found["slices"], judged),
                               "intervals": merged(before.get("intervals"), found["intervals"], judged)}
@@ -893,40 +988,40 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         result["english_text"] = english_text(result.get("reads", []), result.get("slide_reads", []), own["foreign"],
                                               own.get("fixed") or ())
     if "flashes" in result:
-        made["flashes"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s flash ({round((b - a) * FPS)} fr)")
+        made["flashes"] = _sheets(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s flash ({round((b - a) * FPS)} fr)")
                                                       for a, b in result["flashes"]], out, "flashes")
-        made["steps"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s {n} steps (timelapse?)")
+        made["steps"] = _sheets(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s {n} steps (timelapse?)")
                                                     for a, b, n in result["steps"]], out, "steps")
     if "text" in result:
-        made["text"] = sheets.build(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s ({round((b - a) * FPS) + 1} fr)",
+        made["text"] = _sheets(ffmpeg, film, [sheets.Item((a + b) / 2, f"{a:.2f}-{b:.2f}s ({round((b - a) * FPS) + 1} fr)",
                                                                [[x, y, x + w, y + h] for x, y, w, h in boxes])
                                                    for a, b, _n, boxes in text_items], out, "text")
     if "reads" in result:
         flagged = [item for item in result["reads"] if any(r["kind"] in ("overlay", "unsure") for r in item["reads"])]
-        made["reads"] = sheets.build(ffmpeg, film, [sheets.Item(item["time"], f"{item['time']:.2f}s " + " / ".join(
+        made["reads"] = _sheets(ffmpeg, film, [sheets.Item(item["time"], f"{item['time']:.2f}s " + " / ".join(
             f"{r['kind']}: {r['text']}" for r in item["reads"] if r["kind"] != "intended"),
             [r["box"] for r in item["reads"] if r["kind"] in ("overlay", "unsure")]) for item in flagged], out, "reads")
     if "bars" in result:
-        made["bars"] = sheets.build(ffmpeg, film, [sheets.Item((item["start"] + item["end"]) / 2,
+        made["bars"] = _sheets(ffmpeg, film, [sheets.Item((item["start"] + item["end"]) / 2,
                                                                f"{item['start']:.2f}-{item['end']:.2f}s {item['edges']}", bar_marks(item["edges"]))
                                                    for item in result["bars"]], out, "bars")
     if "blur" in result:
         found = result["blur"]
-        made["blur"] = sheets.build(ffmpeg, film, [
+        made["blur"] = _sheets(ffmpeg, film, [
             *(sheets.Item((item["start"] + item["end"]) / 2, f"{item['start']:.2f}-{item['end']:.2f}s {item['kind']} "
                           f"blocks {item['blocks']:.2f} detail {item['detail']:.1f}") for item in found["intervals"]),
             *(sheets.Item((item["start"] + item["end"]) / 2, f"{item['start']:.2f}-{item['end']:.2f}s soft slice "
                           f"{item['sharpness']:.3f} < film {item['film_sharpness']:.3f}") for item in found["slices"])],
             out, "blur")
     if "continuity" in result:
-        made["continuity"] = sheets.build(ffmpeg, film, [sheets.Item(t + 0.2, f"{t:.2f}s {label}")
+        made["continuity"] = _sheets(ffmpeg, film, [sheets.Item(t + 0.2, f"{t:.2f}s {label}")
                                                          for t, label in continuity.problem_times(result["continuity"])],
                                           out, "continuity")
     if "variety" in result:
-        made["variety"] = sheets.build(ffmpeg, film, [sheets.Item(t, f"{t:.2f}s {label}")
+        made["variety"] = _sheets(ffmpeg, film, [sheets.Item(t, f"{t:.2f}s {label}")
                                                       for t, label in variety_times(result["variety"])], out, "variety")
     if result.get("english_text"):
-        made["english_text"] = sheets.build(ffmpeg, film, [
+        made["english_text"] = _sheets(ffmpeg, film, [
             sheets.Item(float(item.get("time", (float(item.get("start", 0.0)) + float(item.get("end", 0.0))) / 2)),
                         f"{item['where']}: {' '.join(item['words'])}") for item in result["english_text"]], out, "english_text")
     overlay = [r for item in result.get("reads", []) for r in item["reads"] if r["kind"] == "overlay"]

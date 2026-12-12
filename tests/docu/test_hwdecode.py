@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+import time
 import unittest
 from unittest import mock
 
@@ -267,6 +268,28 @@ class StageTimeTests(unittest.TestCase):
         with stagetime.Stage("plan_visuals", Path("missing-folder")) as stage:
             pass
         self.assertGreaterEqual(stage.timing["wall_s"], 0.0)
+
+    def test_a_stage_times_its_parts(self) -> None:
+        # DE 12 (#1295): check_film took 25-28 min and its line said nothing about where.
+        with stagetime.part("outside"):
+            pass  # no stage being timed: nothing kept
+        with stagetime.Stage("check_film", Path("missing-folder")) as stage:
+            for _ in range(2):
+                with stagetime.part("text"):
+                    end = time.perf_counter() + 0.05
+                    while time.perf_counter() < end:
+                        pass
+            with stagetime.part("read"):
+                pass
+        parts = stage.timing["parts"]
+        self.assertEqual(sorted(parts), ["read", "text"])
+        self.assertGreaterEqual(parts["text"]["wall_s"], 0.1)
+        self.assertLessEqual(parts["text"]["wall_s"], stage.timing["wall_s"] + 0.05)
+        with stagetime.Stage("plan_visuals", Path("missing-folder")) as plain:
+            pass
+        self.assertNotIn("parts", plain.timing)
+        out = stagetime.attach([{"type": "text", "text": "{}"}], stage.timing)
+        self.assertEqual(json.loads(out[0]["text"])["timing"]["parts"], parts)
 
     def test_attach_adds_timing_to_the_result(self) -> None:
         content = [{"type": "text", "text": json.dumps({"state": "COMPLETED"})}, {"type": "image", "data": "x"}]

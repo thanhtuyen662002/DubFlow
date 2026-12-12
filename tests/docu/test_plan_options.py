@@ -216,10 +216,11 @@ class WiringTests(unittest.TestCase):
                                                replan=False, replanner=replanned.append)
             self.assertTrue(card["needs_review"])
             self.assertTrue(any("999" in note for note in card["review_notes"]))
+            self.assertEqual(card["replan_needed"], ["đồ họa cảnh sc_001 đã đổi"], "a titled figure may be a measure slide (#1295)")
             broken = mcp_tools.set_scene_graphic(run, "sc_001", {"type": "CHART", "title": "Riders", "value": "", "chart": {"kind": "pie"}},
                                                  replan=False, replanner=replanned.append)
             self.assertEqual(broken["on_screen_graphic"]["type"], "METRIC_CALLOUT")
-            self.assertNotIn("replan_needed", mcp_tools.inspect(run), "number cards make no slide here")
+            self.assertIsNone(infographic.classify(broken["on_screen_graphic"]), "a card without a figure makes no slide")
             # A chart that draws is a data slide the plan must place.
             chart = mcp_tools.set_scene_graphic(run, "sc_001", CHART, replan=False, replanner=replanned.append)
             self.assertEqual(chart["replan_needed"], ["đồ họa cảnh sc_001 đã đổi"])

@@ -122,6 +122,36 @@ class NonCommercialTests(unittest.TestCase):
             self.assertIn("Attribution-NonCommercial CC", warning)
             self.assertEqual(len(load_spec(spec_path(run)).sources), 4)
 
+    def test_new_videos_of_a_clean_project_get_their_windows(self):
+        # Film 13 (#1295): add_sources left the new source without windows until find_clean_windows was run by hand.
+        with TemporaryDirectory() as temp:
+            base = Path(temp)
+            run = make_run(base)
+            added = _add(run, base, "late")["added"]
+            calls = []
+
+            def find(source_id):
+                calls.append(source_id)
+                return {"seconds": {"1.0": 14.0}, "windows": [{"start": 8.0}], "soft_seconds": 0.0,
+                        "watermarks": [{"box": [0.46, 0.47, 0.09, 0.06], "shots": 4}]}
+
+            self.assertEqual(clean_tools.new_source_windows(run, [item["id"] for item in added], find), [], "not the clean framing")
+            raw = json.loads(spec_path(run).read_text(encoding="utf-8"))
+            raw["cinematic_framing_preset"] = "clean"
+            write_json(spec_path(run), raw)
+            (row,) = clean_tools.new_source_windows(run, ["src_03", "src_99"], find)
+            self.assertEqual(calls, ["src_03"])
+            self.assertEqual((row["source_id"], row["windows"], row["watermarks"][0]["shots"]), ("src_03", 1, 4))
+
+            def broken(source_id):
+                raise DocuError("Không tìm thấy video của src_03")
+
+            self.assertIn("Không tìm thấy", clean_tools.new_source_windows(run, ["src_03"], broken)[0]["error"])
+            self.assertIn("error", clean_tools.new_source_windows(run, ["src_03"], None)[0])
+        from engine.dubflow.mcp.server import TOOLS
+        tool = next(item for item in TOOLS if item["name"] == "add_sources")
+        self.assertIn("clean_windows", tool["inputSchema"]["properties"])
+
     def test_an_nc_licence_from_the_download_record_is_kept(self):
         # A site's own terms are not credited, but a NonCommercial licence is kept however it is worded, so it is flagged.
         with TemporaryDirectory() as temp:

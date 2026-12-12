@@ -35,10 +35,13 @@ BLOCK_PAD = 0.5
 
 
 class Readers:
-    """The detector and the recogniser, made on first use (each loads an ONNX model)."""
+    """The detector and the recogniser, made on first use (each loads an ONNX model). ``frame_detector``: the
+    detector check_film runs on every frame of a film (#1295: on the GPU and the CPU at once), the detector itself
+    when not given."""
 
-    def __init__(self, detector: Callable[[], Any], recognizer: Callable[[], Any]) -> None:
-        self._detector, self._recognizer = detector, recognizer
+    def __init__(self, detector: Callable[[], Any], recognizer: Callable[[], Any],
+                 frame_detector: Callable[[], Any] | None = None) -> None:
+        self._detector, self._recognizer, self._frame_detector = detector, recognizer, frame_detector
         self._made: dict[str, Any] = {}
 
     @property
@@ -46,6 +49,14 @@ class Readers:
         if "det" not in self._made:
             self._made["det"] = self._detector()
         return self._made["det"]
+
+    @property
+    def frame_detector(self) -> Any:
+        if self._frame_detector is None:
+            return self.detector
+        if "frame" not in self._made:
+            self._made["frame"] = self._frame_detector()
+        return self._made["frame"]
 
     @property
     def recognizer(self) -> Any:

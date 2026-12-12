@@ -129,6 +129,23 @@ class PlanTests(unittest.TestCase):
         cited = sum(piece.duration for piece in _flat(planned) if piece.source_id == "src_01")
         self.assertGreater(cited, 45.0)
 
+    def test_a_thin_act_takes_soft_filler_before_stringing_aerials(self):
+        # #1295: the strict round has only the cited aerials; the medium footage is soft, so only the next round may
+        # use it. Before, the strict round took an aerial that broke the run rules.
+        aerial = _tagged("src_01", 240.0, 6, "aerial")
+        ground = matcher.Source("src_02", 240.0, tuple(float(t) for t in range(6, 240, 6)), sizes=((0.0, 240.0, "medium"),),
+                                soft=((0.0, 240.0),))
+        sources = {source.id: source for source in (aerial, ground)}
+        scenes = [matcher.Scene(f"sc_{n:03d}", n * 15.0, (n + 1) * 15.0, (matcher.Ref("src_01", n * 30.0, n * 30.0 + 30),))
+                  for n in range(4)]
+        planned = matcher.plan(scenes, sources.values())
+        for shots, seconds in _runs(_flat(planned), sources, matcher.AERIAL):
+            self.assertLessEqual(shots, matcher.MAX_AERIAL_RUN)
+            self.assertLessEqual(seconds, matcher.AERIAL_SECONDS + 1e-6)
+        self.assertTrue(any(piece.source_id == "src_02" and "soft" in piece.flags for piece in _flat(planned)))
+        self.assertEqual([rules.varied for rules in matcher.PASSES[:matcher.GATED]], [False] * matcher.GATED)
+        self.assertTrue(all(rules.varied for rules in matcher.PASSES[matcher.GATED:]))
+
     def test_water_runs_and_spec_sentences(self):
         water = _tagged("src_01", 240.0, 6, "aerial_water")
         aerial = _tagged("src_02", 240.0, 6, "aerial")

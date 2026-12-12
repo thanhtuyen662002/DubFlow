@@ -437,6 +437,47 @@ class RecurringTagTests(unittest.TestCase):
         self.assertGreaterEqual(crop[1], TOP_BAND[1] + TOP_BAND[3])
 
 
+class WatermarkTests(unittest.TestCase):
+    MARK = [0.47, 0.48, 0.06, 0.02]  # ©CLOUDPEAK, film 13 src_07 (#1295)
+
+    def _samples(self, shots_with_mark=(0, 2, 5, 6), shots=8, seconds=4.0, caught=6):
+        samples = []
+        for k in range(int(shots * seconds * 2)):
+            t = k / 2
+            shot, index = int(t // seconds), k % int(seconds * 2)
+            boxes = []
+            if shot in shots_with_mark and index < caught:
+                boxes.append([self.MARK[0] + 0.004 * (k % 2), self.MARK[1], self.MARK[2] - 0.006 * (k % 3), self.MARK[3]])
+            samples.append((t, boxes))
+        return samples, [seconds * n for n in range(1, shots)]
+
+    def test_a_faint_mark_in_the_middle_of_shot_after_shot_is_a_watermark(self):
+        samples, cuts = self._samples()
+        self.assertEqual(clean.persistent(samples), [], "the middle of the frame is never a logo region")
+        self.assertEqual(clean.recurring(samples), [], "nor a recurring tag's spot")
+        (box, shots), = clean.stamps(samples, cuts)
+        self.assertEqual(shots, 4)
+        self.assertLessEqual(box[0], self.MARK[0])
+        # No crop keeps the middle out: the source has no clean window, a physical_text stretch included.
+        self.assertEqual(clean.runs(_scan(samples), cuts, 32.0), [])
+        self.assertEqual(clean.runs(_scan(samples), cuts, 32.0, physical=[[0.0, 32.0]]), [])
+        self.assertIsNone(clean.crop_for_span(_scan(samples), cuts, 32.0, 13.0, 15.0, physical=[[0.0, 32.0]]))
+        # Before #1295 a physical_text stretch showed it, and the shots where the scan never caught it were clean.
+        clear, _cuts = self._samples(shots_with_mark=())
+        self.assertTrue(clean.runs(_scan(clear), cuts, 32.0))
+
+    def test_a_sign_landing_on_one_spot_in_a_few_views_of_a_montage_is_not(self):
+        # 27 shots of 6 s (film 13 src_02); a tower's sign falls on one spot in 3 of them, once each.
+        samples, cuts = self._samples(shots_with_mark=(3, 11, 20), shots=27, seconds=6.0, caught=1)
+        self.assertEqual(clean.stamps(samples, cuts), [])
+        # Caught on most samples, but in 3 of 27 shots: still the scene, not the frame.
+        samples, cuts = self._samples(shots_with_mark=(3, 11, 20), shots=27, seconds=6.0, caught=10)
+        self.assertEqual(clean.stamps(samples, cuts), [])
+        # Captions in the centred lower band come and go with speech: never a watermark.
+        captions = [(k / 2, [[0.35, 0.86, 0.3, 0.06]] if k % 3 else []) for k in range(64)]
+        self.assertEqual(clean.stamps(captions, [4.0 * n for n in range(1, 8)]), [])
+
+
 class HandPickTests(unittest.TestCase):
     def test_a_hand_pick_without_a_clean_crop_says_so(self):
         with TemporaryDirectory() as temp:

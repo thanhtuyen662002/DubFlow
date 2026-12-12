@@ -807,12 +807,19 @@ def scan_sources(run_dir: Path, source_ids: Any = None, *, ffmpeg: Path, framer:
             covered = sum(max(0.0, min(b, y) - max(a, x)) for a, b, *_ in found for x, y in seen)
             row["clean_seconds"] = round(total, 1)
             row["clean_without_faces"] = round(max(0.0, total - covered), 1)
+            marked = clean.stamps([(float(t), list(boxes)) for t, boxes in (load_clean_scan(run_dir, source.id) or {}).get("samples") or []],
+                                  list(cuts))
+            if marked:
+                # A watermark anywhere in the frame (#1295), the middle too: no window shows it.
+                row["watermarks"] = [{"box": box, "shots": shots} for box, shots in marked[:10]]
         rows.append(row)
     usable = [row for row in rows if not row.get("nc") and "clean_seconds" in row]
     return {"sources": rows,
             "summary": {"sources": len(rows), "nc": sorted(row["source_id"] for row in rows if row.get("nc")),
                         "banned_seconds": round(sum(row.get("banned_seconds", 0.0) for row in rows), 1),
                         "with_marks": sum(1 for row in rows if row.get("marks")),
+                        **({"watermarks": [row["source_id"] for row in rows if row.get("watermarks")]}
+                           if any(row.get("watermarks") for row in rows) else {}),
                         **({"clean_seconds": round(sum(row["clean_seconds"] for row in usable), 1),
                             "clean_without_faces": round(sum(row["clean_without_faces"] for row in usable), 1)}
                            if usable else {})}}
