@@ -238,6 +238,30 @@ class PlannerTests(unittest.TestCase):
                 self.assertNotIn("duration=longest", graph)
                 self.assertNotIn("apad", graph)
 
+    def test_an_edited_script_keeps_the_films_music(self):
+        # Mega Project style re-voice (#1299): the pick hashed script_sha256, so a single-word edit swapped every track.
+        # The tracks a project took are kept in music_plan.json; a stretch whose track left the library picks again.
+        library = _Library(self.base, music={folder: 5 for folder in audiolib.MUSIC})
+        os.environ[audiolib.LIBRARY_ENV] = str(library.root)
+        run = self.base / "run"
+        (run / ".dubflow-work").mkdir(parents=True)
+        film, timeline = _film(12)
+        first = [span.track for span in automix.Planner(run, film, timeline, timeline["duration"]).music()[1]]
+        saved = json.loads((run / ".dubflow-work" / automix.MUSIC_PLAN).read_text(encoding="utf-8"))
+        self.assertEqual(sorted(saved["tracks"].values()), sorted(track.name for track in first))
+        self.assertEqual(first, [span.track for span in automix.Planner(None, film, timeline, timeline["duration"]).music()[1]],
+                         "the first pick is the one before #1299")
+        edited = {**film, "script_sha256": "one word changed"}
+        fresh = [span.track for span in automix.Planner(None, edited, timeline, timeline["duration"]).music()[1]]
+        self.assertNotEqual(fresh, first, "without the plan the edit would swap the music")
+        self.assertEqual([span.track for span in automix.Planner(run, edited, timeline, timeline["duration"]).music()[1]], first)
+        first[0].unlink()
+        again = [span.track for span in automix.Planner(run, edited, timeline, timeline["duration"]).music()[1]]
+        self.assertNotEqual(again[0], first[0], "a track gone from the library is picked again")
+        self.assertEqual(again[1:], first[1:])
+        (run / ".dubflow-work" / automix.MUSIC_PLAN).write_text("{broken", encoding="utf-8")
+        self.assertEqual(automix.music_plan(run), {}, "an unreadable plan is no plan")
+
     def test_the_library_drives_music_ambience_hits_and_clicks(self):
         hit = {"measurement_mode": "max_momentary_lufs", "measured_level": -12.0, "true_peak_dbtp": -1.0, "duration_sec": 1.5, "r_vocal": 0.3}
         click = {"measurement_mode": "sample_peak_dbfs", "measured_level": -2.0, "true_peak_dbtp": -1.5, "duration_sec": 0.3, "r_vocal": 0.6}

@@ -1163,16 +1163,34 @@ def ensure_sources(run_dir: Path, plan: dict[str, Any], source_ids: Iterable[Any
     return missing
 
 
+def shown_source(piece: dict[str, Any], graphics: Any) -> Any:
+    """The project source a slice shows: a footage slice's or a CTA insert's own (#1223), or the source of a data
+    slide's blurred backdrop (``graphics[ref]["backdrop"]``). EN 14 (#1299): src_31 showed only behind slide
+    info_02 and was left out of the credits. None for a map or route, which is drawn on satellite imagery, and for a
+    slide without a backdrop."""
+    kind = piece.get("kind")
+    if kind in (None, "cta"):
+        return piece.get("source_id")
+    if kind != "infographic" or not isinstance(graphics, dict):
+        return None
+    graphic = graphics.get(str(piece.get("ref")))
+    backdrop = graphic.get("backdrop") if isinstance(graphic, dict) else None
+    return backdrop.get("source_id") if isinstance(backdrop, dict) else None
+
+
 def nc_sources(spec: Spec, plan: dict[str, Any]) -> list[dict[str, Any]]:
     """The project sources whose licence forbids commercial use (``archives.noncommercial``, #1229) that the plan's
-    footage shows, each with its licence and the slices showing it ("scene_id:index", a CTA insert's too)."""
+    pictures show, each with its licence and the slices showing it ("scene_id:index"). That includes a CTA insert,
+    and a data slide drawn over the source's footage (``shown_source``)."""
     licences = {source.id: (source.credit or {}).get("licence") for source in spec.sources if isinstance(source.credit, dict)}
     flagged = {source_id: licence for source_id, licence in licences.items() if archives.noncommercial(licence)}
     found: dict[str, list[str]] = {}
+    graphics = plan.get("graphics") if isinstance(plan, dict) else None
     for scene in plan.get("scenes", []) if isinstance(plan, dict) else []:
         for index, piece in enumerate(scene.get("slices", []) if isinstance(scene, dict) else []):
-            if isinstance(piece, dict) and piece.get("kind") in (None, "cta") and piece.get("source_id") in flagged:
-                found.setdefault(piece["source_id"], []).append(f"{scene.get('scene_id')}:{index}")
+            source_id = shown_source(piece, graphics) if isinstance(piece, dict) else None
+            if isinstance(source_id, str) and source_id in flagged:
+                found.setdefault(source_id, []).append(f"{scene.get('scene_id')}:{index}")
     return [{"source_id": source_id, "licence": licence_name(flagged[source_id]), "slices": found[source_id]}
             for source_id in sorted(found)]
 

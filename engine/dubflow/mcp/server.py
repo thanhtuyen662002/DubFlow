@@ -511,7 +511,9 @@ TOOLS = [
     _tool("set_render_options", "What the next render_rough_cut draws and plays: the script's number cards and lower-thirds "
           "(graphics, on by default), the film's captions burned in (captions, off by default: YouTube takes captions_en.srt, "
           "captions_de.srt for a German film), "
-          "the music bed (music: generated per chapter mood, file with music_path, or none), ducked under the narration, "
+          "the music bed (music: generated per chapter mood, file with music_path, or none; the tracks the library gave each "
+          "stretch are kept in .dubflow-work/music_plan.json, so an edited script keeps the film's music: delete that file to "
+          "pick again), ducked under the narration, "
           "each scene's ambient sound with a hit between acts (sfx, on by default), and the mix: auto (default) sets the music, "
           "ambience, transition hits and UI sounds from the narrator's loudness, the act and the pauses, with the real-audio "
           "library when installed (render/audio_mix_report.json lists every level); standard and mega are the earlier mixes.",
@@ -631,7 +633,9 @@ TOOLS = [
           "Hand-picked slices are only reported. Can take many minutes on a long film.",
           {"project": _PROJECT, "fix": {"type": "boolean"}, "rounds": {"type": "integer", "minimum": 0, "maximum": 5}}, ["project"]),
     _tool("check_film", "Check a render frame by frame before anyone sees it: flash frames (cuts under 0.45 s apart; 3 or more "
-          "such short shots back to back are a timelapse's or hyperlapse's steps, reported apart and not a fault), text on any "
+          "such short shots back to back are a timelapse's or hyperlapse's steps, reported apart and not a fault; a cut whose "
+          "frame is mostly the frame before it, moved, is the camera's own jump, e.g. fast 25 fps drone footage at 30 fps, "
+          "listed in camera_moves and not counted), text on any "
           "frame (detector on every frame), text read at 1080p classed overlay (burned on: captions, credits, watermarks, "
           "semi-transparent too) / physical (signs, a ship's name) / unsure, black bars, blur (every frame: 8-px compression "
           "blocks, frames much softer than their slice, slices much softer than the film) and continuity (from the plan the "
