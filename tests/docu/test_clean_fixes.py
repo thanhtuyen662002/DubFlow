@@ -265,7 +265,8 @@ def _clip(fps: float, length: float, tag: tuple[float, float], size=(64, 36)):
     """A fake ``clean.frames``: a ``length`` s grey clip at ``fps`` whose top-right corner shows a tag (pure red, which
     the fake detector reads) during [tag[0], tag[1]) of the source, decoded as the filter asks (``fps=N`` or every
     frame)."""
-    def frames(ffmpeg, video, vf, *, start=None, length=None, passthrough=False):
+    def frames(ffmpeg, video, vf, *, start=None, length=None, passthrough=False, drop="", gpu=False):
+        vf = ",".join(part for part in (drop, vf) if part)  # the frames chosen (#1289), then the picture
         rate = re.search(r"fps=([\d.]+)", vf)
         step = 1 / float(rate.group(1)) if rate else 1 / fps
         t = start or 0.0
@@ -325,7 +326,7 @@ class DenseReadTests(unittest.TestCase):
             seen = []
 
             def frames(ffmpeg, video, vf, **kwargs):
-                seen.append(("fps=" in vf, kwargs.get("passthrough")))
+                seen.append(("fps=" in vf + kwargs.get("drop", ""), kwargs.get("passthrough")))
                 return _clip(30.0, 60.0, (2.5, 3.0))(ffmpeg, video, vf, **kwargs)
 
             with mock.patch.object(clean, "frames", frames):

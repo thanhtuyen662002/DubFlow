@@ -67,6 +67,61 @@ Constant quality spends the bits where the picture needs them: on a 10 min
 documentary of mostly calm construction footage the film averages about
 8 Mb/s, while its most detailed slices get 23–32 Mb/s.
 
+## GPU decoding with the CPU decoder's frames (`hwdecode.py`, #1289)
+
+The documentary reads (shots, the frame, look, layout and face scans, the
+text scan of the clean framing, the plan check's windows, `check_film`) and
+the render's footage slices decode on the GPU through D3D11VA (Windows' own
+video API, any vendor). Every frame comes back to system memory in the CPU
+decoder's own pixel format (`hwdownload,format=nv12,format=yuv420p`) before
+any other filter, so each read gives the CPU decode's bytes. Only a
+frame-dropping filter (`fps`, `select` on times or frame numbers) runs before
+the download.
+
+- **Checked per video.** The first 6 frames must hash the same both ways
+  (`framemd5`, two FFmpeg runs, about 1–2 s, once per FFmpeg, file and file
+  version in a process). A source in another format (4:2:2, full range,
+  `yuvj420p`), a driver that decodes differently, or a machine without
+  D3D11VA keeps the CPU decoder. `DUBFLOW_ACCELERATOR=cpu` never probes.
+- **Not used:** scaling on the GPU (`vpp_qsv`, `scale_d3d11`) changed the
+  pixels (a mean of 3.6 grey levels on 4K scaled to 384×216), and so did
+  reading grey straight from NV12 at a 1:1 scale.
+- **A decoder change part-way.** Where a stream's parameters change (a joined
+  file whose second half is tagged BT.601, a new H.264 sequence header), the
+  GPU decoder starts a new frame pool and FFmpeg rebuilds the filters, even
+  under `-reinit_filter 0`. A rebuilt `scdet`, `fps` or `select` restarts,
+  so the cuts and frames after it could differ from the CPU's. A GPU read
+  logs at info level into a file read alongside its frames. FFmpeg writes
+  `Reconfiguring filter graph because … hwaccel changed` before the first
+  frame through the new filters, so the read stops before using that frame
+  and the CPU read continues from it (`read`, `resilient`). A whole run
+  (shots, a render slice) is run again on the CPU when its log has that line.
+- **Failures.** A GPU read that fails goes on from the CPU, skipping the
+  frames it already gave; the video stays on the CPU for the process. A
+  render slice retries the same encoder with the CPU decoding (`_encode`).
+  NVENC keeps its own CUDA decode.
+
+CPU seconds (FFmpeg `-benchmark`, user + system) on the shipped FFmpeg,
+i7-12700H with Iris Xe, idle priority beside two docu jobs; every GPU output
+byte-identical to the CPU's:
+
+| Read | Source | CPU decode | D3D11VA |
+| --- | --- | --- | --- |
+| frame scan, every frame, 384×216 grey | 15 s 4K60 VP9 | 45.4 s | 22.5 s |
+| text scan, 2 fps, 960 px | 15 s 4K60 VP9 | 39.8 s | 2.8 s |
+| look scan, 1 fps, ≤1920 grey | 15 s 4K60 VP9 | 40.8 s | 2.5 s |
+| layout scan, 1 fps, 16×9 | 15 s 4K60 VP9 | 40.4 s | 1.1 s |
+| face scan, 1 fps, 640 px | 15 s 4K60 VP9 | 43.4 s | 2.3 s |
+| shots (`scdet` + slow thumbnails) | 20 s 4K25 VP9 | 32.5 s | 14.0 s |
+| plan-check windows, 4 seeks of 1.2–4 s | 4K60 VP9 | 62.0 s | 7.6 s |
+| `check_film` bars, 10 fps grey | 30 s of a 1080p film | 27.5 s | 4.8 s |
+| `check_film` blur, every frame, 1080p grey | 30 s of a 1080p film | 34.4 s | 19.5 s |
+
+A full-rate 1080p read is the one case slower in wall time when cores are
+free (4.2 s instead of 5.8 s for 30 s of film): copying every frame back
+caps it near 155 frames a second. It still frees half its CPU for the other
+job.
+
 The production worker supplies the probed video stream to audio extraction.
 `source-video-origin-pcm-v1` preserves input timestamps and aligns PCM zero
 to the exact first video point rescaled with floor rounding. Late audio is

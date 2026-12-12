@@ -15,7 +15,7 @@ from typing import Any, Callable, TextIO
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, client_name, default_path
 from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, filmvoice, intake, mcp_tools, motion, overlays,
-                                 planopts, roughcut, screenrec, stills, visual)
+                                 planopts, roughcut, screenrec, stagetime, stills, visual)
 from engine.dubflow.docu import script as docu_script
 from engine.dubflow.docu.project import DocuError, load_spec, script_path, set_language, spec_path
 
@@ -1073,6 +1073,18 @@ class Server:
         return faces.facer(self.install.ffmpeg, detector)
 
     def call(self, name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
+        """One tool call; a documentary stage's result carries its wall and CPU seconds (#1289, ``stagetime``)."""
+        if name not in stagetime.STAGES:
+            return self._call(name, args)
+        try:
+            run: Path | None = mcp_tools.project(args.get("project"), self.allowed_roots())
+        except (DocuError, OSError, TypeError, ValueError):
+            run = None
+        with stagetime.Stage(name, run) as stage:
+            content = self._call(name, args)
+        return stagetime.attach(content, stage.timing)
+
+    def _call(self, name: str, args: dict[str, Any]) -> list[dict[str, Any]]:
         install = self.install
         if name == "discover_videos":
             return _text(intake.discover(args.get("platform"), args.get("query"), args.get("page") or 1))

@@ -11,6 +11,8 @@ from pathlib import Path
 import re
 from typing import Any, Callable, Sequence
 
+from engine.dubflow.media import hwdecode
+
 from .project import DocuError, write_json
 
 # 8.5: a hard cut between two similar grey interiors scored 9.7 (Hubei, Tier-3) and was missed at 10.
@@ -124,18 +126,36 @@ def detect(video: Path, duration: float, cache: Path, *, ffmpeg: Path, run: Runn
     work = cache.parent
     work.mkdir(parents=True, exist_ok=True)
     log = work / "scdet.txt"
-    log.unlink(missing_ok=True)
     # metadata=print takes a file name; a relative one avoids escaping the drive colon in a filter.
     thumbs = work / "thumbs.gray"
-    thumbs.unlink(missing_ok=True)
-    # -reinit_filter 0: a source whose colour tags change mid-stream made FFmpeg rebuild the filters there, which emptied
-    # the metadata file (only the cuts after the last change were kept) and missed the cut at the change itself.
-    run([str(ffmpeg), "-hide_banner", "-nostats", "-nostdin", "-reinit_filter", "0", "-i", str(video), "-an", "-sn", "-dn",
-         "-filter_complex",
-         f"[0:v]scale={ANALYSIS_WIDTH}:-2,split=2[cut][slow];"
-         f"[cut]scdet=threshold={threshold},metadata=mode=print:key=lavfi.scd.time:file={log.name}[cuts];"
-         f"[slow]fps={SLOW_FPS},scale={SLOW_W}:{SLOW_H}:flags=area,format=gray[thumbs]",
-         "-map", "[cuts]", "-f", "null", "-", "-map", "[thumbs]", "-f", "rawvideo", thumbs.name], work, cancelled)
+
+    def scan(decode: hwdecode.Decode | None) -> None:
+        from engine.dubflow.product.job import Cancelled
+
+        log.unlink(missing_ok=True)
+        thumbs.unlink(missing_ok=True)
+        # -reinit_filter 0: a source whose colour tags change mid-stream made FFmpeg rebuild the filters there, which
+        # emptied the metadata file (only the cuts after the last change were kept) and missed the cut at the change.
+        try:
+            run([str(ffmpeg), "-hide_banner", "-nostats", "-nostdin", "-reinit_filter", "0", *hwdecode.inputs(decode),
+                 "-i", str(video), "-an", "-sn", "-dn", "-filter_complex",
+                 f"[0:v]{hwdecode.chain(decode, f'scale={ANALYSIS_WIDTH}:-2')},split=2[cut][slow];"
+                 f"[cut]scdet=threshold={threshold},metadata=mode=print:key=lavfi.scd.time:file={log.name}[cuts];"
+                 f"[slow]fps={SLOW_FPS},scale={SLOW_W}:{SLOW_H}:flags=area,format=gray[thumbs]",
+                 "-map", "[cuts]", "-f", "null", "-", "-map", "[thumbs]", "-f", "rawvideo", thumbs.name], work, cancelled)
+        except Cancelled:
+            raise
+        except Exception as error:
+            if decode is None:
+                raise
+            raise hwdecode.Failed(str(error)) from error
+        if decode is not None and (work / "ffmpeg-error.log").is_file() and \
+                hwdecode.CHANGE in (work / "ffmpeg-error.log").read_bytes():
+            # The GPU decoder changed part-way and FFmpeg rebuilt scdet there (run_ffmpeg logs at info level here).
+            raise hwdecode.Failed("the GPU decoder changed")
+
+    # Decoded on the GPU when it gives the same frames (#1289); the cuts and thumbnails are the CPU decode's.
+    hwdecode.run_or_cpu(scan, hwdecode.for_video(ffmpeg, video))
     try:
         text = log.read_text(encoding="utf-8", errors="replace")
     except OSError as error:
