@@ -451,3 +451,34 @@ Changes:
   - chart labels too long for their place on the slide.
 
   These notes flag the scene for review; they never block the render.
+
+## Lower thirds only over the footage they name (Issue #1285)
+
+Shipped films showed place labels over footage of something else: "Niederfinow ship lift" over an ice-cream robot
+from a compilation, "Wendelstein 7-X" over ITER. A scene whose cited footage ran out was filled from another source
+(the rest of a cited source and any other source ranked alike), and the render drew the scene's LOWER_THIRD for its
+first 5 s whatever the picture was.
+
+- **Plan.** `matcher.Scene.label` is the label's window: 0.4–5.4 s into the scene, after the cold open's cut
+  (`labels.windows`, the same times `overlays.graphic_events` uses).
+  - A slice starting inside the window, by more than `LABEL_SLACK` (0.25 s, the fade), searches the scene's cited
+    sources first, anywhere in them.
+  - That search runs through the first `LABEL_ROUNDS` (6) rounds: strict, soft, short, revisit, repeat, sooner
+    revisit. Only then does the usual search run, other sources included.
+  - `repair` does the same for a replaced slice under a label.
+- **Render.** `labels.place` decides where each label goes.
+  - **default:** its usual window, when every picture under it is footage of a cited source.
+  - **moved:** onto the scene's first run of cited footage that leaves at least `LABEL_MIN` (2.5 s) of label, from
+    0.4 s after the run starts until the run ends or 5 s pass.
+  - **held:** not drawn, when there is no such run.
+  - A generated picture (map, data slide) is never cited footage.
+  - The render, the editor's layers and the own-text check all draw labels by this placement. The render's status and
+    a kept render's receipt carry `label_rule` (1).
+- **Check.** check_film's `labels` check is in the defaults. It reads the film's own plan.
+  - A render without `label_rule` drew every label in its usual window, and is judged that way.
+  - Findings: `over_other` (other_sources) and `held`, each with scene, label, film times and the pictures under it.
+  - It also lists slices that show an `off_topic` stretch.
+  - Any finding leaves the film unclean.
+  - inspect_timeline_state gives each scene's `lower_third` placement, and `lower_thirds` in all.
+- **off_topic.** A new `set_shot_sizes` mark for a clip of something else inside a mixed source (`Source.off`). No slice
+  shows it, not even the rescue or a repair.

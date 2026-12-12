@@ -127,7 +127,7 @@ _MOTION = {"type": ["object", "null"], "additionalProperties": False,
 _CUT_SOURCE = {"type": "string", "description": "src_01… (inspect_timeline_state lists the sources and their durations)"}
 # Shot sizes a source stretch is tagged with (#1254, ``matcher.SIZES``).
 SHOT_SIZES = ("aerial", "aerial_water", "ground_wide", "medium", "close")
-SHOT_MARKS = ("inset", "fog", "physical_text")
+SHOT_MARKS = ("inset", "fog", "physical_text", "off_topic")
 def _option(name: str) -> dict[str, Any]:
     about = {key: value for key, value in planopts.ABOUT[name].items() if key != "about"}
     kind = about.pop("type")
@@ -320,7 +320,11 @@ TOOLS = [
           "(scan_sources, made here when missing): no non-commercial (NC) source, no flash, fade, transition, jump or stepped "
           "time-lapse, no logo or watermark in a crop (marks), no face filling a tenth of the picture unless the scene asks for "
           "people, a shot on screen at most twice (the second time 150 s or more after its footage was shown, never within "
-          "36 s: no A/B/A). Each slice says what it needed (flags: soft, short, revisit, off_subject, person, banned, rescue; "
+          "36 s: no A/B/A), no stretch marked off_topic. Under a scene's LOWER_THIRD (its first 5.4 s) footage of the "
+          "sources the scene cites comes first, soft, short, revisited or repeated if need be, before any other source's; "
+          "where none is left the render moves the label onto the scene's first run of cited footage of 2.5 s or more, or "
+          "holds it (inspect_timeline_state lower_thirds, check_film labels). "
+          "Each slice says what it needed (flags: soft, short, revisit, off_subject, person, banned, rescue; "
           "the last three only when nothing clean was left); when the pool runs short the warnings ask for more sources "
           "(add_sources). The plan's flow gives A/B/A splits, jump cuts, short slices and repeats; subjects gives each "
           "source's subject; inspect_timeline_state's risks lists every slice that breaks a hard rule. "
@@ -383,8 +387,10 @@ TOOLS = [
           "fog (a grey cloud or fog fly-through), which check_film's variety check reports; or physical_text: text in the "
           "picture itself (a logo painted on a rocket, NO STEP on a panel, a sign), which the clean framing's crops, "
           "replace_timeline_clip's mark check and verify_clean_plan then allow inside the picture (away from the frame's "
-          "edges, corners and bottom band, where tags, camera ids and captions still count); re-plan to use it. mark null "
-          "unmarks. Read the shots with get_source_sheet.",
+          "edges, corners and bottom band, where tags, camera ids and captions still count); re-plan to use it; or "
+          "off_topic: a clip of something else inside a mixed source (a compilation's ice-cream robot in a dam film), "
+          "which no slice ever shows (not even the plan's last-resort rescue or a repair) and check_film's labels check "
+          "reports where a slice still shows it. mark null unmarks. Read the shots with get_source_sheet.",
           {"project": _PROJECT, "source_id": _CUT_SOURCE,
            "sizes": {"type": "array", "maxItems": 2000, "items": {
                "type": "object", "properties": {"start": {"type": "number", "minimum": 0}, "end": {"type": "number", "minimum": 0},
@@ -418,7 +424,11 @@ TOOLS = [
           "with its reasons (also on the slice). unplaced_graphics: "
           "planned maps and data slides no slice draws (e.g. a cut edit took them out); they are not in the film, and a "
           "data slide's scene shows its number card instead. narration_pace: the narration's words per minute. "
-          "cold_open: the take the film opens on (plan option cold_open: source, start, length, how, size, motion).",
+          "cold_open: the take the film opens on (plan option cold_open: source, start, length, how, size, motion). "
+          "lower_third (on a scene with a LOWER_THIRD): where the next render draws it, status default (its usual window, "
+          "0.4-5.4 s into the scene), moved (onto the scene's first run of footage from the sources it cites, 2.5 s or "
+          "more) or held (not drawn: no such run), with the pictures under it and whether each is cited footage; "
+          "lower_thirds: how many, which are moved or held, and the slices showing a stretch marked off_topic.",
           {"project": _PROJECT}, ["project"], read_only=True),
     _tool("replace_timeline_clip", "Point one B-roll slice of a scene at other footage (another source or time). The slice keeps its "
           "length, set by the narration. The choice survives a new plan (pacing, framing). A source added after the plan "
@@ -650,11 +660,16 @@ TOOLS = [
           "the film is then not clean: a monetized channel must replace them. cta_pictures judges what each CTA insert "
           "shows by the rules every slice keeps (reasons: face, presenter for a talking head or interview, banned, mark, "
           "blocked, crossed, nc, no_crop); a picture with reasons is counted in summary.cta_pictures and the film is not "
-          "clean.",
+          "clean. labels (read from the film's plan, the whole film): each LOWER_THIRD drawn over footage of a source its "
+          "scene does not cite (kind over_other, other_sources) or held for lack of cited footage (kind held), with scene, "
+          "label, film start/end, its usual window and every picture under it; off_topic lists slices showing a stretch "
+          "marked off_topic. A render made before 1.2.38 drew every label in its usual window (labels.rule null). Any of "
+          "them leaves the film unclean (summary.labels, summary.off_topic).",
           {"project": _PROJECT, "render": {"type": "string", "description": "A name from list_renders; default documentary.mp4"},
            "checks": {"type": "array", "items": {"type": "string",
-                                                 "enum": ["flashes", "text", "read", "bars", "blur", "continuity", "variety"]},
-                      "description": "Default all seven"},
+                                                 "enum": ["flashes", "text", "read", "bars", "blur", "continuity", "variety",
+                                                          "labels"]},
+                      "description": "Default all eight"},
            "every": {"type": "number", "minimum": 0.25, "maximum": 5, "description": "Seconds between 1080p reads (default 1)"},
            "only_changed": {"type": "boolean", "description": "Re-check only around the slices changed since the project's "
                                                                "last saved check (default false: the whole film)"},

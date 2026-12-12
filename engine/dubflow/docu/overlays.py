@@ -9,7 +9,7 @@ off).
 
 * graphics: METRIC_CALLOUT cards (top right, a yellow accent bar beside them,
   sliding in) and LOWER_THIRD bars (bottom left) while their scene is
-  narrated. The hook's first number and any number compared with a US landmark
+  narrated; a LOWER_THIRD only over footage of the sources its scene cites (#1285, ``labels``). The hook's first number and any number compared with a US landmark
   ("≈ 150 American football fields") get the big "hero" callout instead: a
   large value at the left, after an accent bar, at most one per act. Their words are never cut (#1269): a title or a
   note too long for its room goes onto a second line and is set smaller (``textfit``);
@@ -30,7 +30,7 @@ import json
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import textfit
+from . import labels as label_rule, textfit
 from .context import parse_srt
 from .project import DocuError, captions_name, work_dir, write_json
 from .units import BENCHMARKS, BENCHMARKS_DE
@@ -53,7 +53,7 @@ MEGA_SFX_CEILING = 0.178  # -15 dBFS
 # Light: about 2.5:1 above -18 dBFS, with the level it took back made up.
 VOICE_COMPRESSOR = "acompressor=threshold=0.125:ratio=2.5:attack=15:release=250:makeup=1.4"
 CALLOUT_SECONDS = 6.0
-LOWER_THIRD_SECONDS = 5.0
+LOWER_THIRD_SECONDS = label_rule.SECONDS
 # A tutorial's STEP banner (#1201): the whole scene, top left, its instruction broken onto a second line past this.
 STEP_LINE_CHARS = 34
 STEP_WORD = {"en": "STEP", "de": "SCHRITT"}
@@ -198,13 +198,15 @@ def opening(plan: dict[str, Any] | None) -> float:
 
 
 def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, skip: frozenset[str] = frozenset(),
-                   language: str = "en", opening: float = 0.0) -> list[Event]:
+                   language: str = "en", opening: float = 0.0,
+                   labels: dict[str, label_rule.Placement] | None = None) -> list[Event]:
     """The script's on-screen graphics while their scene is narrated; inside the picture when there are letterbox bars.
 
     Scenes in ``skip`` show their figure as a full-screen data slide (Tier-3), so their card is not drawn. A STEP
     (#1201) is a large banner for its whole scene: "STEP n" ("SCHRITT n") over its instruction, numbered in film order
     unless its value is the number. Nothing starts before ``opening`` (the cold open's cut, #1257): the first scene's
-    cards go on the shot after it."""
+    cards go on the shot after it. ``labels`` (#1285, ``labels.place``): where each lower third goes, moved onto its
+    scene's cited footage or held; without it every lower third takes its usual window."""
     times = {scene["scene_id"]: scene for scene in timeline.get("scenes", [])}
     events: list[Event] = []
     steps = 0
@@ -227,7 +229,12 @@ def graphic_events(script: dict[str, Any], timeline: dict[str, Any], bar: int, s
                     events.append(Event(begin + 0.2, stop, "StepText", step_lines(title), (72, y + 84)))
                 continue
             if graphic.get("type") == "LOWER_THIRD":
-                start, end = begin + 0.4, min(stop, begin + 0.4 + LOWER_THIRD_SECONDS)
+                start, end = label_rule.window(begin, stop)
+                placed = (labels or {}).get(str(scene.get("scene_id")))
+                if placed is not None:
+                    if placed.start is None or placed.end is None:
+                        continue
+                    start, end = placed.start, placed.end
                 y = HEIGHT - bar - 120
                 if title:
                     text, size, _ = fitted("ThirdTitle", title, THIRD_ROOM)
@@ -295,9 +302,10 @@ def clear_spans(events: Sequence[Event], spans: Sequence[tuple[float, float]]) -
 
 
 def all_events(run_dir: Path, script: dict[str, Any], timeline: dict[str, Any], options: dict[str, Any], bar: int,
-               skip: frozenset[str] = frozenset(), language: str = "en", opening: float = 0.0) -> list[Event]:
+               skip: frozenset[str] = frozenset(), language: str = "en", opening: float = 0.0,
+               labels: dict[str, label_rule.Placement] | None = None) -> list[Event]:
     """The cards and, when burned in, the captions of the film's language (``captions_de.srt`` for a German film)."""
-    events = graphic_events(script, timeline, bar, skip, language, opening) if options["graphics"] else []
+    events = graphic_events(script, timeline, bar, skip, language, opening, labels) if options["graphics"] else []
     if options["captions"]:
         try:
             events += caption_events((run_dir / captions_name(language)).read_text(encoding="utf-8"), options.get("caption_size", "normal"))

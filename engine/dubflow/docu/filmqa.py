@@ -73,7 +73,8 @@ NEIGHBOUR = 0.4
 BAR_FPS = 10
 BAR_MIN, BAR_MAX = 2, 120
 FPS = 30
-CHECKS = ("flashes", "text", "read", "bars", "blur", "continuity", "variety")
+# "labels" (#1285): lower thirds over footage of another source, read from the plan by check_film (``labels``).
+CHECKS = ("flashes", "text", "read", "bars", "blur", "continuity", "variety", "labels")
 # Where each frame check keeps its findings in check.json (a partial check needs the earlier ones).
 REPORT_KEYS = {"flashes": "flashes", "text": "text", "read": "reads", "bars": "bars", "blur": "blur"}
 # A partial check reads this many seconds either side of a changed slice and answers for EDGE s of them.

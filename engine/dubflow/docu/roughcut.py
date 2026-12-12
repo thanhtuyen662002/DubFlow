@@ -21,7 +21,9 @@ from typing import Any, Callable, NamedTuple, Sequence
 from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import archives, audiolib, automix, clean, cta, graphics, infographic, mapgen, motion, overlays, routemap, safezone, soundscape, stills
+from . import (archives, audiolib, automix, clean, cta, graphics, infographic, mapgen, motion, overlays, routemap,
+               safezone, soundscape, stills)
+from . import labels as label_rule
 from .narration import _Status
 from .project import DocuError, Spec, replace, script_path, work_dir, write_json
 from .script import CHAPTERS, load_draft
@@ -743,7 +745,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         drawn = _drawn(plan)
         # A scene shown as a data slide does not also get its number card (Tier-3).
         events = overlays.clear_spans(overlays.all_events(run_dir, script, timeline, options, bar, slide_scenes(plan), spec.language,
-                                                          overlays.opening(plan)), generated_spans(plan))
+                                                          overlays.opening(plan), label_rule.place(script, timeline, plan,
+                                                                                               overlays.opening(plan))),
+                                      generated_spans(plan))
         scene_of = {id(piece): (scene["scene_id"], index) for scene in plan["scenes"] for index, piece in enumerate(scene["slices"])}
         encoder = encoders[0]
         parts: list[str] = []
@@ -1093,7 +1097,8 @@ def _finish(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
     (run_dir / "description.txt").write_text(description(script, timeline, spec), encoding="utf-8", newline="\n")
     record = cta.write_record(run_dir, inserts, graphics=bool(options.get("graphics")), language=spec.language)
     status.write(state="COMPLETED", done=status.value["total"], message="Đã dựng bản nháp", path=str(run_dir / VIDEO),
-                 duration=round(seconds, 3), overlays=overlays.describe(options), cta=cta.summary(record))
+                 duration=round(seconds, 3), overlays=overlays.describe(options), cta=cta.summary(record),
+                 label_rule=label_rule.RULE)
     return status.value
 
 

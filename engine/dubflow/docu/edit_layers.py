@@ -39,6 +39,7 @@ import time
 from typing import Any, Callable, Sequence
 
 from . import audiolib, automix, cta, overlays, roughcut, soundscape, visual
+from . import labels as label_rule
 from .project import LANGUAGE_NAMES, DocuError, captions_name, project_language, work_dir, write_json
 
 RENDERS = "renders"
@@ -336,13 +337,18 @@ def cue_layers(run: Path, report: dict[str, Any], folder: Path, probe: Probe) ->
 
 
 # ----------------------------------------------------------------------------------------------------------- texts
-def graphic_events(script: dict[str, Any], timeline: dict[str, Any], plan: dict[str, Any], language: str = "en") -> list[overlays.Event]:
-    """The number cards, hero card and lower thirds the full render drew, at their film times (roughcut.run's events)."""
+def graphic_events(script: dict[str, Any], timeline: dict[str, Any], plan: dict[str, Any], language: str = "en",
+                   rule: Any = label_rule.RULE) -> list[overlays.Event]:
+    """The number cards, hero card and lower thirds the full render drew, at their film times (roughcut.run's events).
+    ``rule``: the render's ``label_rule`` (#1285); a render without one drew every lower third in its usual window."""
     bar = max((roughcut._even(float(item["framing"].get("letterbox") or 0.0) * roughcut.HEIGHT)
                for item in plan.get("sources", []) if isinstance(item.get("framing"), dict) and item["framing"].get("letterbox")), default=0)
     # A scene shown as a data slide a slice still draws gets no card, as in the render (#1173).
     return overlays.clear_spans(overlays.graphic_events(script, timeline, bar, roughcut.slide_scenes(plan), language,
-                                                        overlays.opening(plan)), roughcut.generated_spans(plan))
+                                                        overlays.opening(plan),
+                                                        label_rule.place(script, timeline, plan, overlays.opening(plan))
+                                                        if rule else None),
+                                roughcut.generated_spans(plan))
 
 
 def text_items(events: Sequence[overlays.Event]) -> list[dict[str, Any]]:
@@ -715,7 +721,8 @@ def build(run: Path, *, full: Any, clean: Any = None, ffmpeg: Path, ffprobe: Pat
         dropped = set(order[:len(clips) - MAX_AUDIO])
         notes.append(f"Chỉnh sửa giữ tối đa {MAX_AUDIO} âm thanh: bỏ {len(dropped)} tiếng nhỏ nhất")
         clips = [clip for index, clip in enumerate(clips) if index not in dropped]
-    texts = text_items(graphic_events(script, timeline, plan, project_language(run))) if full_options["graphics"] else []
+    texts = (text_items(graphic_events(script, timeline, plan, project_language(run), full_info.get("label_rule")))
+             if full_options["graphics"] else [])
     if len(texts) > MAX_TEXTS:
         notes.append(f"Chỉnh sửa giữ tối đa {MAX_TEXTS} chữ: bỏ {len(texts) - MAX_TEXTS} thẻ cuối")
         texts = texts[:MAX_TEXTS]

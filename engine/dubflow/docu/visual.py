@@ -14,8 +14,8 @@ import traceback
 from typing import Any, Callable, Iterable
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
-from . import (archives, clean, continuity, faces, infographic, ingest, keywords, look, mapgen, matcher, motion, planopts,
-               routemap, safezone, shots, stills, subject)
+from . import (archives, clean, continuity, faces, infographic, ingest, keywords, labels, look, mapgen, matcher, motion,
+               planopts, routemap, safezone, shots, stills, subject)
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
@@ -573,9 +573,10 @@ def set_shot_sizes(run_dir: Path, source_id: Any, sizes: Any = None, *, marks: A
                    clear: bool = False) -> dict[str, Any]:
     """Tag stretches of a source with a shot size (#1254): ``sizes`` [{start, end, size}] in source seconds, ``size``
     one of ``matcher.SIZES`` or null to untag. ``marks`` [{start, end, mark}] (#1259): ``mark`` one of
-    ``matcher.MARKS`` (inset, fog, physical_text) or null. A later tag replaces what it covers of an older one;
+    ``matcher.MARKS`` (inset, fog, physical_text, off_topic) or null. A later tag replaces what it covers of an older one;
     ``clear`` forgets the source's sizes and marks first. Sizes are used by the next plan (the matcher's aerial, water
-    and relief rules); sizes and marks by check_film's variety check; physical_text by the clean framing (#1272)."""
+    and relief rules); sizes and marks by check_film's variety check; physical_text by the clean framing (#1272);
+    off_topic by the next plan, which never shows it, and check_film's labels check (#1285)."""
     spec = load_spec(spec_path(run_dir))
     if source_id not in {source.id for source in spec.sources}:
         raise DocuError(f"Không có nguồn {source_id} trong dự án")
@@ -592,17 +593,22 @@ def set_shot_sizes(run_dir: Path, source_id: Any, sizes: Any = None, *, marks: A
     _plan_physical(run_dir, source_id, [[a, b] for a, b, mark in marked if mark == "physical_text"])
     seconds = {size: round(sum(b - a for a, b, value in spans if value == size), 1) for size in matcher.SIZES}
     return {"source_id": source_id, "sizes": spans, "seconds": {key: value for key, value in seconds.items() if value},
-            "marks": marked, "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng cỡ cảnh và physical_text; "
-                                     "check_film đọc cả cỡ cảnh và nhãn (inset, fog)"}
+            "marks": marked, "note": "Lập lại kế hoạch hình ảnh (plan_visuals) để áp dụng cỡ cảnh, physical_text và "
+                                     "off_topic; check_film đọc cả cỡ cảnh và nhãn (inset, fog, off_topic)"}
 
 
 def with_sizes(run_dir: Path, sources: list[matcher.Source]) -> list[matcher.Source]:
-    """``sources`` with the shot sizes tagged for them (#1254) and the colour layouts their look scans cached (#1255)."""
+    """``sources`` with the shot sizes tagged for them (#1254), the colour layouts their look scans cached (#1255) and
+    their stretches marked off_topic (#1285), which no slice shows."""
     tagged = load_shot_sizes(run_dir)
+    marked = load_shot_marks(run_dir)
     result = []
     for source in sources:
         if source.id in tagged:
             source = replace(source, sizes=tuple((float(a), float(b), str(size)) for a, b, size in tagged[source.id]))
+        off = tuple((float(a), float(b)) for a, b, mark in marked.get(source.id, []) if mark == "off_topic")
+        if off:
+            source = replace(source, off=off)
         layout = look.layout_of(look.load_layout(context_path(run_dir, source.id).with_name(look.LAYOUT_SCAN)))
         result.append(replace(source, layout=layout) if layout is not None else source)
     return result
@@ -1473,6 +1479,18 @@ def _scenes(script: dict[str, Any], timeline: dict[str, Any], paces: dict[str, f
     return result
 
 
+def with_labels(scenes: list[matcher.Scene], script: dict[str, Any], timeline: dict[str, Any],
+                cold: dict[str, Any] | None) -> list[matcher.Scene]:
+    """``scenes`` with their lower thirds' windows (#1285, ``labels.windows``), after the cold open's cut: the matcher
+    fills them from the cited sources first."""
+    try:
+        opening = float(cold["length"]) if isinstance(cold, dict) else 0.0
+    except (KeyError, TypeError, ValueError):
+        opening = 0.0
+    found = labels.windows(script, timeline, opening)
+    return [replace(scene, label=found[scene.scene_id]) if scene.scene_id in found else scene for scene in scenes]
+
+
 def variety(plan: dict[str, Any], sources: dict[str, matcher.Source], spec: list[tuple[float, float]]) -> dict[str, Any]:
     """Each footage slice's tagged shot size (``size``) and the film's picture variety (#1254): how much of the
     picture is tagged, aerial and water-only aerial, the longest aerial run, and the spec sentences."""
@@ -1741,8 +1759,8 @@ def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
         raise DocuError("Kế hoạch hình ảnh đã cũ so với kịch bản: gọi plan_visuals trước")
     kinds = {source.id: source.kind for source in spec.sources}
     subjects = subjects_of(run_dir, spec, script)
-    scenes = _scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects, tuple(source.id for source in sources),
-                     spec.language)
+    scenes = with_labels(_scenes(script, timeline, load_pacing(run_dir)["max_slice"], subjects,
+                                 tuple(source.id for source in sources), spec.language), script, timeline, plan.get("cold_open"))
     placed: list[tuple[str, int, matcher.Slice]] = []
     by_key: dict[tuple[str, int], dict[str, Any]] = {}
     for scene in plan.get("scenes", []):
@@ -1970,6 +1988,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         cold, cold_warnings = cold_open(options["cold_open"], script, base, {source.id: source for source in cut_from}, kinds)
         warnings += cold_warnings
         scenes, graphics = add_graphics(base, script, timeline, place, language=spec.language, options=options, cold=cold)
+        scenes = with_labels(scenes, script, timeline, cold)
         routes = [item for item in graphics.values() if item.get("kind") == "route" and item.get("look") != "chart"]
         if routes:
             # The route maps' tiles too, so the render works offline (ADR-0070).

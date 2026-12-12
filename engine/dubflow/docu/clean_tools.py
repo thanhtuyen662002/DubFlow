@@ -28,6 +28,7 @@ from urllib.parse import urlsplit
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
 from . import (archives, automix, clean, cta, filmqa, filmvoice, ingest, look, overlays, owntext, risks, roughcut, sheets, shots,
                textcheck, variety, visual)
+from . import labels as label_rule
 from .project import DocuError, captions_name, context_path, load_spec, script_path, spec_path, work_dir, write_json
 
 RENDERS = "renders"
@@ -261,9 +262,57 @@ def _length(piece: dict[str, Any]) -> float:
         return 0.0
 
 
+def label_rule_of(run: Path, film: Path) -> int | None:
+    """The rule ``film`` placed its lower thirds by (#1285, ``labels.RULE``): a kept render's receipt says it, and
+    documentary.mp4's is the last finished render's status; None for a render made before (every label in its usual
+    window)."""
+    receipt = _receipt(film)
+    if receipt is not None:
+        rule = receipt.get("label_rule")
+    else:
+        status = _json(work_dir(run) / "render" / "status.json")
+        rule = status.get("label_rule") if isinstance(status, dict) and status.get("state") == "COMPLETED" else None
+    return rule if isinstance(rule, int) and not isinstance(rule, bool) else None
+
+
 def _render_options(run: Path, film: Path) -> dict[str, Any]:
+    """The overlay options ``film`` was drawn with, and the rule it placed its lower thirds by (``label_rule``)."""
     options = (_receipt(film) or {}).get("options")
-    return options if isinstance(options, dict) else overlays.load_options(run)
+    options = options if isinstance(options, dict) else overlays.load_options(run)
+    return {**options, "label_rule": label_rule_of(run, film)}
+
+
+def _shifted(entry: dict[str, Any], moved: Sequence[tuple[float, float]]) -> dict[str, Any]:
+    """A label entry (``labels.Placement.to_dict``) at the film's times, past the CTA inserts."""
+    def at(value: Any) -> Any:
+        return round(cta.shift(float(value), moved), 3) if isinstance(value, (int, float)) else value
+    return {**entry, "start": at(entry.get("start")), "end": at(entry.get("end")),
+            "usual": [at(value) for value in entry.get("usual", [])],
+            "under": [{**item, "start": at(item["start"]), "end": at(item["end"])} for item in entry.get("under", [])]}
+
+
+def film_labels(run: Path, film: Path, raw: dict[str, Any], inserts: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """check_film's labels check (#1285): where ``film`` drew each lower third (moved, held, or in its usual window by
+    a render made before the rule), the findings (a label over footage of a source its scene does not cite, a label
+    held), and the slices showing a stretch marked off_topic; all at the film's times."""
+    path = run / "master_audio_timeline.json"
+    timeline, script = _json(path), _json(script_path(run))
+    marks = visual.load_shot_marks(run)
+    off = label_rule.off_topic(cta.film_plan(raw, inserts), marks) if raw else []
+    if not raw or not isinstance(timeline, dict) or not isinstance(script, dict) or (
+            raw.get("timeline_sha256") and raw["timeline_sha256"] != hashlib.sha256(path.read_bytes()).hexdigest()):
+        return {"placements": [], "findings": [], "off_topic": off, "rule": None, "known": False}
+    options = _render_options(run, film)
+    rule = options.get("label_rule")
+    if not options.get("graphics"):
+        return {"placements": [], "findings": [], "off_topic": off, "rule": rule, "known": True}
+    opening = overlays.opening(raw)
+    placed = (label_rule.place(script, timeline, raw, opening) if rule
+              else label_rule.drawn_as_before(script, timeline, raw, opening))
+    moved = cta.shifts_of(inserts)
+    return {"placements": [_shifted(item.to_dict(), moved) for item in placed.values()],
+            "findings": [_shifted(item, moved) for item in label_rule.findings(placed)], "off_topic": off, "rule": rule,
+            "known": True}
 
 
 def check_basis(run: Path, film: Path, plan: dict[str, Any], duration: float, intended: Sequence[str]) -> dict[str, Any]:
@@ -624,6 +673,12 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
     voiced = filmvoice.report(run, load_spec(spec_path(run)).language)
     if voiced["voice_findings"]:
         summary.update(voice=len(voiced["voice_findings"]), clean=False)
+    # Lower thirds over footage of another source, or held (#1285), and slices showing an off_topic stretch.
+    labelled = film_labels(run, film, raw, inserts) if "labels" in chosen else None
+    if labelled is not None:
+        summary.update(labels=len(labelled["findings"]), off_topic=len(labelled["off_topic"]))
+        if labelled["findings"] or labelled["off_topic"]:
+            summary["clean"] = False
     flagged = [{"time": item["time"], "reads": [r for r in item["reads"] if r["kind"] in ("overlay", "unsure")],
                 **({"inherited": True} if item.get("inherited") else {})}
                for item in result.get("reads", [])]
@@ -654,6 +709,11 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
             **({"variety": {**{key: found[key][:60] for key in variety.KEYS}, "numbers": found["numbers"]}} if found else {}),
             "language": result.get("language"), **({"english_text": english[:60]} if english is not None else {}),
             **({"cta_pictures": pictures} if pictures else {}),
+            **({"labels": {"findings": labelled["findings"][:60], "off_topic": labelled["off_topic"][:60],
+                           "drawn": len(labelled["placements"]),
+                           "moved": sum(1 for item in labelled["placements"] if item["status"] == "moved"),
+                           "rule": labelled["rule"], **({} if labelled["known"] else {"unknown": True})}}
+               if labelled is not None else {}),
             "narration_voice": voiced["narration_voice"], "project_voice": voiced["project_voice"],
             **({"voice_findings": voiced["voice_findings"]} if voiced["voice_findings"] else {}),
             "report": str(out / "check.json"), "sheets": result["sheets"], **scope,
@@ -679,6 +739,11 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
                      "Sửa bằng edit_scene_cuts (crop/start khác) rồi dựng và kiểm tra lại"
                      + (". summary.nc_sources: lát dùng nguồn có giấy phép cấm dùng thương mại (NonCommercial); kênh có "
                         "kiếm tiền thì phải thay hết (plan_visuals {replace}, replace_timeline_clip)" if licensed else "")
+                     + (". labels: lower third trên cảnh của nguồn cảnh đó không trích dẫn (over_other: other_sources; "
+                        "bản dựng trước 1.2.38 không có rule, nhãn luôn ở khung thường) hoặc bị hoãn (held: không có "
+                        "đoạn ≥ 2,5 s của nguồn đúng); off_topic: lát chiếu đoạn nguồn gắn off_topic. Lập lại kế hoạch "
+                        "(plan_visuals) rồi dựng lại, thêm nguồn đúng chủ thể, hoặc đặt tay lát của nguồn được gợi ý "
+                        "(replace_timeline_clip)" if labelled and (labelled["findings"] or labelled["off_topic"]) else "")
                      + (". voice_findings: lời đọc sai ngôn ngữ phim hoặc không phải giọng của hồ sơ dự án: narrate lại "
                         "(profile nếu cần), rồi set_cta và dựng lại" if voiced["voice_findings"] else "")
                      + (". cta_pictures: hình dưới CTA phạm luật như một lát cắt (reasons: face/presenter là người, phỏng "
@@ -712,6 +777,7 @@ def save_render(run: Path, name: Any, status: dict[str, Any]) -> dict[str, Any]:
     write_json(folder / f"{chosen}.json", {
         "schema_version": 1, "name": chosen, "saved_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "duration": status.get("duration"), "options": overlays.load_options(run), "plan": _json(run / visual.PLAN),
+        **({"label_rule": status["label_rule"]} if isinstance(status.get("label_rule"), int) else {}),
         "audio_mix": _json(report), "description": (run / "description.txt").read_text(encoding="utf-8")
         if (run / "description.txt").is_file() else None, "cta": _json(cta.record_path(run))})
     return {"name": chosen, "video": str(target)}

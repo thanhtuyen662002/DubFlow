@@ -28,6 +28,7 @@ import re
 from typing import Any, Iterable, Sequence
 
 from . import cta, infographic, mapgen, overlays, roughcut, routemap
+from . import labels as label_rule
 from .project import load_spec, script_path, spec_path
 
 WIDTH, HEIGHT, FPS = overlays.WIDTH, overlays.HEIGHT, roughcut.FPS
@@ -122,11 +123,15 @@ def events(run: Path, plan: dict[str, Any], inserts: Sequence[dict[str, Any]], o
         return None
     if plan.get("timeline_sha256") and plan["timeline_sha256"] != hashlib.sha256(timeline_path.read_bytes()).hexdigest():
         return None
+    # A render that placed its labels by #1285's rule (``label_rule``) drew each where ``labels.place`` puts it; an
+    # older one drew every lower third in its usual window.
+    placed = label_rule.place(script, timeline, plan, overlays.opening(plan)) if options.get("label_rule") else None
     # A receipt's options as the render read them (an older receipt may lack a key).
     options = {"graphics": bool(options.get("graphics")), "captions": bool(options.get("captions")),
                "caption_size": options.get("caption_size") or "normal"}
     drawn = overlays.clear_spans(overlays.all_events(run, script, timeline, options, letterbox(plan), roughcut.slide_scenes(plan),
-                                                     language, overlays.opening(plan)), roughcut.generated_spans(plan))
+                                                     language, overlays.opening(plan), placed),
+                                 roughcut.generated_spans(plan))
     return cta.film_events(drawn, inserts)
 
 

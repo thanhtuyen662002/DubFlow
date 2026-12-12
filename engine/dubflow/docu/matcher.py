@@ -65,7 +65,13 @@ slices cut from the footage its script cites. Rules, in order:
   that would leave a spec sentence (``Scene.spec``, ``spec``) more than
   ``SPEC_RELIEF`` s without a medium or close shot. A generated picture ends a
   run and gives relief. Footage without a size breaks a run and gives none;
-  these rules never make a plan fail.
+  these rules never make a plan fail;
+* labels (#1285, ``Scene.label``): under a lower third's window, footage of the scene's cited sources (anywhere in
+  them) comes first through every round that keeps the hard rules (soft, short, revisit, repeat, sooner revisit),
+  before footage of any other source: a label never names one thing over a picture of another while the cited
+  sources have anything left (``labels`` moves or holds the label when they have not);
+* a stretch marked ``off_topic`` (#1285, ``Source.off``: a compilation's clip of something else) is never shown, not
+  even by the rescue.
 
 ``repair`` replaces chosen slices of a finished plan (the ones a crop read
 found text in) one by one, at the same place and length, with fresh footage
@@ -78,7 +84,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Iterable, NamedTuple, Sequence
 
@@ -149,8 +155,9 @@ SIZES = ("aerial", "aerial_water", "ground_wide", "medium", "close")
 AERIAL = frozenset(("aerial", "aerial_water"))
 # What a shot size does not say (#1259, ``set_shot_sizes`` marks): a burned-in inset, picture in picture or map strip
 # at the frame edge, and a grey cloud or fog fly-through, which check_film reports; and physical_text (#1272): text in
-# the picture itself (a logo painted on a rocket, a sign), which the clean framing may show inside the picture.
-MARKS = ("inset", "fog", "physical_text")
+# the picture itself (a logo painted on a rocket, a sign), which the clean framing may show inside the picture; and
+# off_topic (#1285): a clip of something else inside a mixed source (a compilation), never shown (``Source.off``).
+MARKS = ("inset", "fog", "physical_text", "off_topic")
 # A picture the eye can hold on to over a list of numbers (a generated picture counts too).
 RELIEF = frozenset(("medium", "close"))
 # The most aerial shots in a row, and the longest a run of them may last (feedback on films 01–06: runs of 23–29).
@@ -163,6 +170,10 @@ SPEC_RELIEF = 6.0
 # A slice starting this far (source seconds) after the end of the slice before it, in the same source, continues that
 # take (#1255): look-alike pictures of one take shown in a row are not a repeat.
 TAKE_GAP = (-0.6, 1.2)
+# A slice under a lower third's window by more than this (its fade) is under the label (#1285, ``labels``).
+LABEL_SLACK = 0.25
+# The rounds a label's window searches with the scene's cited sources only (#1285): every round before ``again``.
+LABEL_ROUNDS = 6
 
 
 @dataclass(frozen=True)
@@ -198,6 +209,8 @@ class Source:
     sizes: tuple[tuple[float, float, str], ...] = ()
     # The source's colour layout (#1255, ``look.Layout``): two slices showing the same picture count as one shot.
     layout: object | None = field(default=None, compare=False, repr=False)
+    # Stretches marked off_topic (#1285, ``set_shot_sizes``): never shown, not even by the rescue.
+    off: tuple[tuple[float, float], ...] = ()
 
     def alike(self, start: float, end: float, other_start: float, other_end: float) -> bool:
         """Whether the middles of two stretches of this source show the same picture (False without a layout)."""
@@ -322,6 +335,8 @@ class Scene:
     heads_ok: bool = False
     # (start, end) film times of its spec sentences (#1254, ``spec``): medium and close footage first over them.
     spec: tuple[tuple[float, float], ...] = ()
+    # (start, end) film times of its lower third's window (#1285): cited footage first under it.
+    label: tuple[float, float] | tuple[()] = ()
 
     def subject(self, source_id: str) -> tuple[int, int]:
         for key, kind, similarity in self.subjects:
@@ -721,8 +736,7 @@ def _kept_refs(scene: Scene) -> tuple[Scene, list[str]]:
     if not dropped:
         return scene, []
     kept = tuple(ref for ref in scene.refs if ref.source_id not in dropped)
-    return Scene(scene.scene_id, scene.start, scene.end, kept, scene.max_slice, scene.terms, scene.hold, scene.inserts,
-                 scene.subjects, scene.people_ok, scene.heads_ok, scene.spec), dropped
+    return replace(scene, refs=kept), dropped
 
 
 def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene, list[Slice], list[str]]]:
@@ -737,7 +751,7 @@ def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene
     result: list[tuple[Scene, list[Slice], list[str]]] = []
     for original in scenes:
         scene, dropped = _kept_refs(original)
-        cache: dict[tuple[bool, bool], list] = {}
+        cache: dict[tuple, list] = {}
         slices: list[Slice] = []
         minimum = shortest(scene.max_slice)
         for seg_start, seg_end, insert in _segments(scene):
@@ -761,7 +775,21 @@ def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene
                 # The scene's first planned shot (held in the hook); the cold open before it does not count.
                 first = not any(piece.kind == FOOTAGE and COLD_OPEN not in piece.flags for piece in slices)
                 target = _targets(scene, counter, remaining, minimum, first)
-                for rules in PASSES:
+                if scene.label and at < scene.label[1] - LABEL_SLACK and scene.refs:
+                    # Under a lower third (#1285): the cited sources' footage through every round that keeps the hard
+                    # rules, before any other source's.
+                    for rules in PASSES[:LABEL_ROUNDS]:
+                        key = (False, usable is every)
+                        if key not in cache:
+                            cache[key] = _candidates(scene, usable, crossed=False)
+                        if ("label",) not in cache:
+                            cache[("label",)] = [item for item in cache[key] if item[0] < ANY_SOURCE]
+                        least = min(RELAXED if rules.short else minimum, minimum)
+                        choice = _choose(cache[("label",)], usable, used, flow, min(max(target, least), scene.max_slice),
+                                         remaining, least, at=at, scene=scene, rules=rules)
+                        if choice is not None:
+                            break
+                for rules in () if choice is not None else PASSES:
                     pool = every if rules.free else usable
                     least = RELAXED if rules.short and not rules.free else minimum
                     least = min(least, minimum)
@@ -928,7 +956,16 @@ def repair(scenes: Sequence[Scene], sources: Iterable[Source], placed: Sequence[
         flow.look_ahead([item for _, _, item in order[position + 1:]], every)
         candidates = _candidates(scene, usable, crossed=False)
         choice = None
-        for rules in REPAIR_PASSES:
+        if (scene.label and piece.at < scene.label[1] - LABEL_SLACK
+                and piece.at + piece.duration > scene.label[0] + LABEL_SLACK):
+            # Under a lower third (#1285): the cited sources' footage first.
+            for rules in REPAIR_PASSES:
+                choice = _choose([item for item in candidates if item[0] < ANY_SOURCE], usable, used, flow,
+                                 piece.duration, piece.duration, piece.duration, at=piece.at, scene=scene, rules=rules,
+                                 exact=piece.duration, avoid=avoid)
+                if choice is not None:
+                    break
+        for rules in () if choice is not None else REPAIR_PASSES:
             choice = _choose(candidates, usable, used, flow, piece.duration, piece.duration, piece.duration, at=piece.at,
                              scene=scene, rules=rules, exact=piece.duration, avoid=avoid)
             if choice is not None:
@@ -954,7 +991,7 @@ def repair(scenes: Sequence[Scene], sources: Iterable[Source], placed: Sequence[
 def _blocked(source: Source, scene: Scene, rules: _Pass, uncited: bool,
              avoid: Sequence[tuple[float, float]] = ()) -> list[tuple[float, float]]:
     """The stretches of ``source`` this round may not use."""
-    spans: list[tuple[float, float]] = list(avoid)
+    spans: list[tuple[float, float]] = list(avoid) + list(source.off)
     if not rules.text:
         spans += source.text
     # Cited footage keeps its soft stretches (ranked after the sharp ones); filler leaves them for later rounds.
