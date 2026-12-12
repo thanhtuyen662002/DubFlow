@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 from . import archives, capcut_draft, clean, filmvoice, infographic, matcher, planopts, risks, roughcut, routemap, sheets, visual
 from . import script as docu_script
+from . import labels as label_rule, overlays
 from .project import DocuError, load_spec, script_path, spec_path, work_dir, write_json
 from .script import CHAPTERS
 
@@ -176,6 +177,9 @@ def inspect(run: Path) -> dict[str, Any]:
     times = {scene["scene_id"]: scene for scene in timeline.get("scenes", [])}
     planned = {scene["scene_id"]: scene for scene in plan.get("scenes", [])}
     labels = roughcut.load_labels(run)
+    # Where the next render draws each lower third (#1285): its usual window, moved onto cited footage, or held.
+    fresh = bool(plan.get("scenes")) and bool(timeline) and plan.get("script_sha256") == script.get("script_sha256")
+    thirds = label_rule.place(script, timeline, plan, overlays.opening(plan)) if fresh else {}
     # What in the plan breaks a hard rule of the clean film (ADR-0076), per slice and in all.
     report = risks.assess(plan, run=run, nc=visual.nc_ids(spec)) if plan.get("scenes") else None
     at_risk = {(item["scene_id"], item["index"]): item["reasons"] for item in (report or {}).get("slices", [])}
@@ -192,7 +196,8 @@ def inspect(run: Path) -> dict[str, Any]:
                                       for i, piece in enumerate(slots.get("slices", []))],
                            "plan_warnings": slots.get("warnings", []), "on_screen_graphic": scene.get("on_screen_graphic"),
                            "needs_review": scene.get("needs_review"), "review_notes": scene.get("review_notes", []),
-                           "labels": [label for label in labels if label.get("scene_id") == scene["scene_id"]]})
+                           "labels": [label for label in labels if label.get("scene_id") == scene["scene_id"]],
+                           **({"lower_third": thirds[scene["scene_id"]].to_dict()} if scene["scene_id"] in thirds else {})})
         chapters.append({"chapter_type": chapter.get("chapter_type"), "scenes": scenes})
     render = _json(work_dir(run) / "render" / "status.json") or {}
     planned_ids = {item["id"] for item in plan.get("sources", [])}
@@ -214,6 +219,7 @@ def inspect(run: Path) -> dict[str, Any]:
             **({"risks": {**report["summary"], "slices": report["slices"][:RISK_LIST]}} if report is not None else {}),
             "plan_warnings": plan.get("warnings", []), "plan_flow": plan.get("flow"), "subjects": plan.get("subjects"),
             **({"cold_open": plan["cold_open"]} if isinstance(plan.get("cold_open"), dict) else {}),
+            **({"lower_thirds": _thirds_state(thirds, plan, visual.load_shot_marks(run))} if fresh else {}),
             "unplaced_graphics": roughcut.unplaced_graphics(plan), "pacing": visual.load_pacing(run),
             "plan_options": planopts.load(run), **_replan_state(run, plan), "chapters": chapters,
             "rough_cut": str(run / roughcut.VIDEO) if (run / roughcut.VIDEO).is_file() else None,
@@ -222,6 +228,17 @@ def inspect(run: Path) -> dict[str, Any]:
 
 # inspect_timeline_state lists at most this many slices at risk (the summary counts them all).
 RISK_LIST = 150
+
+
+def _thirds_state(thirds: dict[str, label_rule.Placement], plan: dict[str, Any],
+                  marks: dict[str, list[list[Any]]]) -> dict[str, Any]:
+    """The lower thirds in all (#1285): how many, which the render moves or holds, and the slices showing a stretch
+    marked off_topic."""
+    moved = [item.scene_id for item in thirds.values() if item.status == "moved"]
+    held = [item.scene_id for item in thirds.values() if item.status == "held"]
+    off = label_rule.off_topic(plan, marks)
+    return {"count": len(thirds), "moved": moved, "held": held, **({"off_topic": off[:RISK_LIST]} if off else {}),
+            **({"note": label_rule.NOTE_HELD} if held else {})}
 
 
 def _replan_state(run: Path, plan: dict[str, Any]) -> dict[str, Any]:
