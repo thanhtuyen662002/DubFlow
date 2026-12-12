@@ -15,6 +15,8 @@ from typing import Any, Sequence
 
 TILE_W, TILE_H, CAPTION = 640, 360, 30
 COLS, ROWS = 3, 4
+# Frames grabbed at once (#1295): each is its own FFmpeg seek, mostly waiting on decoding from the keyframe before.
+GRABS = 4
 RED = (230, 30, 30)
 
 
@@ -73,7 +75,10 @@ def _ass(captions: Sequence[tuple[int, int, str]], width: int, height: int) -> s
 
 def build(ffmpeg: Path, video: Path, items: Sequence[Item], folder: Path, stem: str, *, cols: int = COLS,
           rows: int = ROWS, tile: tuple[int, int] = (TILE_W, TILE_H)) -> list[str]:
-    """Sheets ``<stem>_01.jpg``… of ``items`` in ``folder``, each frame ``tile`` (width, height); returns their paths."""
+    """Sheets ``<stem>_01.jpg``… of ``items`` in ``folder``, each frame ``tile`` (width, height); returns their paths.
+    A page's frames are grabbed ``GRABS`` at a time."""
+    from concurrent.futures import ThreadPoolExecutor
+
     import numpy as np
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -88,8 +93,9 @@ def build(ffmpeg: Path, video: Path, items: Sequence[Item], folder: Path, stem: 
         width, height = cols * tile_w, lines * (tile_h + CAPTION)
         page = np.full((height, width, 3), 255, np.uint8)
         captions = []
-        for i, item in enumerate(group):
-            frame = grab(ffmpeg, video, item.time, tile_w, tile_h)
+        with ThreadPoolExecutor(max_workers=max(1, min(GRABS, len(group)))) as pool:
+            grabbed = list(pool.map(lambda item: grab(ffmpeg, video, item.time, tile_w, tile_h), group))
+        for i, (item, frame) in enumerate(zip(group, grabbed)):
             if item.window:
                 draw_box(frame, item.window, (250, 210, 0), 3)
             for box in item.boxes:

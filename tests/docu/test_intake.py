@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -215,6 +216,43 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(result["duration_s"], 287.32)
         self.assertEqual(json.loads((self.base / "Sources" / "BV1QdFzz7E47" / "info.json").read_text(encoding="utf-8"))["title"], "养猪大楼")
         self.assertFalse(calls[0]["resume"])
+
+    def test_an_expired_login_says_how_to_refresh_it(self):
+        # Film 13 (#1295): AUTH_REQUIRED and NETWORK from the downloader, with no word that the Bilibili login had expired.
+        from engine.dubflow.download.source_adapter import SourceError, SourceErrorCode
+
+        def refusing(code):
+            class Adapter:
+                def inspect(self, url):
+                    raise SourceError(code, "Bilibili authentication is required", provider_id="bilibili", action="authenticate")
+            return lambda provider: Adapter()
+
+        url = "https://www.bilibili.com/video/BV1QdFzz7E47"
+        sessions = self.base / "control" / "source-sessions"
+        sessions.mkdir(parents=True)
+        with self.assertRaises(DocuError) as caught:
+            intake.download(url, version_root=self.base, data_root=self.base, folder=self.base / "S",
+                            adapter_factory=refusing(SourceErrorCode.AUTH_REQUIRED))
+        self.assertIn("AUTH_REQUIRED", caught.exception.message)
+        self.assertIn("chưa có phiên đăng nhập Bilibili", caught.exception.message)
+        self.assertIn("Hàng đợi", caught.exception.message)
+        saved = sessions / "bilibili.session.json"
+        saved.write_text("{}", encoding="utf-8")
+        old = saved.stat().st_mtime - 30 * 3600
+        os.utime(saved, (old, old))
+        with self.assertRaises(DocuError) as caught:
+            intake.download(url, version_root=self.base, data_root=self.base, folder=self.base / "S",
+                            adapter_factory=refusing(SourceErrorCode.NETWORK))
+        self.assertIn("NETWORK", caught.exception.message)
+        self.assertIn("đã hết hạn (lưu cách đây 30 giờ", caught.exception.message)
+        self.assertIn("Hàng đợi", caught.exception.message)
+        # A fresh login and a network error: only the network.
+        os.utime(saved, None)
+        with self.assertRaises(DocuError) as caught:
+            intake.download(url, version_root=self.base, data_root=self.base, folder=self.base / "S",
+                            adapter_factory=refusing(SourceErrorCode.NETWORK))
+        self.assertNotIn("Hàng đợi", caught.exception.message)
+        self.assertIn("Kiểm tra mạng", caught.exception.message)
 
     def test_the_whole_flow_is_in_the_tool_list(self):
         names = [tool["name"] for tool in TOOLS]

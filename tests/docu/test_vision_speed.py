@@ -307,6 +307,22 @@ class PlacementTests(unittest.TestCase):
             runtime.text_detector(Path("det.onnx"), threads=4, **self.roots)
         self.assertEqual(made.call_args.kwargs["auto"], runtime.DETECTOR_AUTO)
 
+    def test_check_films_every_frame_detector_runs_on_the_gpu_and_the_cpu(self):
+        # #1295: twice the frames a second of the GPU alone, the same boxes; the CPU alone without a GPU.
+        core = FakeCore()
+        _sessions, placement = self.place("auto", core, auto=runtime.FRAME_DETECTOR_AUTO)
+        self.assertEqual((placement.device, [device for device, _ in core.compiled]), ("openvino-gpu+cpu", ["GPU", "CPU"]))
+        runtime._COMPILED.clear()
+        _sessions, placement = self.place("auto", FakeCore(devices=("CPU",)), auto=runtime.FRAME_DETECTOR_AUTO)
+        self.assertEqual(placement.device, "openvino-cpu")
+        runtime._COMPILED.clear()
+        _sessions, placement = self.place("openvino-gpu", FakeCore(), auto=runtime.FRAME_DETECTOR_AUTO)
+        self.assertEqual(placement.device, "openvino-gpu", "the setting still wins")
+        with mock.patch.object(runtime, "pool", return_value=(object(), runtime.Placement("cpu", 1, 4))) as made, \
+                mock.patch("engine.dubflow.ocr.textdet.TextDetector"):
+            runtime.text_detector(Path("det.onnx"), threads=4, auto=runtime.FRAME_DETECTOR_AUTO, **self.roots)
+        self.assertEqual(made.call_args.kwargs["auto"], runtime.FRAME_DETECTOR_AUTO)
+
     def test_the_recogniser_stays_off_the_gpu_and_keeps_its_characters(self):
         core = FakeCore()
         meta = SimpleNamespace(get_modelmeta=lambda: SimpleNamespace(custom_metadata_map={"character": "a\nb"}))
@@ -412,6 +428,17 @@ class BlockTests(unittest.TestCase):
         self.assertEqual(filmqa._blocks([]), [])
 
 
+class FilmDecodeTests(unittest.TestCase):
+    def test_check_film_decodes_on_the_cpu(self):
+        # #1295: on the Iris Xe the GPU decoder took 3.4 times the CPU's wall time for the cut scan.
+        self.assertFalse(filmqa.GPU_DECODE)
+        with mock.patch("engine.dubflow.media.hwdecode.for_video") as probe:
+            self.assertIsNone(filmqa._decoder(Path("ffmpeg"), Path("film.mp4")))
+            probe.assert_not_called()
+            with mock.patch.object(filmqa, "GPU_DECODE", True):
+                self.assertIs(filmqa._decoder(Path("ffmpeg"), Path("film.mp4")), probe.return_value)
+
+
 @unittest.skipUnless(FFMPEG, "needs FFmpeg")
 class FramesAtTests(unittest.TestCase):
     def setUp(self):
@@ -467,10 +494,20 @@ class FramesAtTests(unittest.TestCase):
                 read.append(n)
                 return [("TEXT", 0.9, (0, 0, 10, 10))] if n in (15, 45) else []
 
-        found = filmqa.read_text(Path(FFMPEG), self.film, [0.5, 1.0, 1.5, 2.5], Readers(), 3.0)
+        at_once = []
+        real_map = filmqa.ordered_map
+
+        def counted(work, items, workers):
+            at_once.append(workers)
+            return real_map(work, items, workers)
+
+        with mock.patch.object(filmqa, "ordered_map", side_effect=counted):
+            found = filmqa.read_text(Path(FFMPEG), self.film, [0.5, 1.0, 1.5, 2.5], Readers(), 3.0)
         self.assertEqual([item["time"] for item in found], [0.5, 1.5])
         self.assertEqual(sorted(read), sorted([15, 30, 45, 75, 3, 27, 33, 57]))
         self.assertEqual(found[0]["reads"][0]["box"], [0.0, 0.0, round(10 / 960, 4), round(10 / 90, 4)])
+        # #1295: frames are recognised on the CPU while others wait on the detector.
+        self.assertEqual(set(at_once), {filmqa.READ_WORKERS})
 
 
 if __name__ == "__main__":

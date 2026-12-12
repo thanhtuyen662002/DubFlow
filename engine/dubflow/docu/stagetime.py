@@ -8,7 +8,9 @@ outlives the MCP client): the job counts the CPU time of the process and of ever
 Elsewhere the process's own CPU time and that of its waited-for children (``os.times``) are added.
 
 A stage's numbers go into its result (``timing``) and, one JSON line each, into ``.dubflow-work/timings.jsonl``:
-{stage, started, wall_s, cpu_s, cores (cpu_s / wall_s), children (whether child processes are counted), ok}.
+{stage, started, wall_s, cpu_s, cores (cpu_s / wall_s), children (whether child processes are counted), ok}, and
+``parts`` when the stage times its parts (``part``, #1295: check_film's flashes, text, read, bars, blur, sheets):
+{name: {wall_s, cpu_s}}, the CPU of the whole process while that part ran.
 """
 from __future__ import annotations
 
@@ -19,7 +21,8 @@ from pathlib import Path
 import sys
 import threading
 import time
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
 STAGES = ("scan_sources", "plan_visuals", "verify_clean_plan", "render_rough_cut", "check_film")
 LOG = "timings.jsonl"
@@ -28,6 +31,7 @@ _JOB_BASIC_ACCOUNTING = 1
 _JOB_EXTENDED_LIMITS = 9
 _LOCK = threading.Lock()
 _JOB: list[Any] = []  # [handle] once made; [None] when this process cannot have one
+_ACTIVE: list["Stage"] = []  # the stages being timed, innermost last
 
 
 def _job() -> Any:
@@ -125,20 +129,29 @@ class Stage:
         self.name = name
         self.run_dir = run_dir
         self.timing: dict[str, Any] = {}
+        self.parts: dict[str, list[float]] = {}
 
     def __enter__(self) -> "Stage":
         self._started = datetime.now(timezone.utc)
         self._wall = time.perf_counter()
         self._cpu, self._children = cpu_seconds()
+        with _LOCK:
+            _ACTIVE.append(self)
         return self
 
     def __exit__(self, kind: Any, error: Any, trace: Any) -> None:
+        with _LOCK:
+            if self in _ACTIVE:
+                _ACTIVE.remove(self)
         wall = time.perf_counter() - self._wall
         cpu, children = cpu_seconds()
         used = max(0.0, cpu - self._cpu)
         self.timing = {"stage": self.name, "started": self._started.isoformat(timespec="seconds"),
                        "wall_s": round(wall, 1), "cpu_s": round(used, 1), "cores": round(used / wall, 2) if wall > 0 else 0.0,
                        "children": bool(children and self._children), "ok": kind is None}
+        if self.parts:
+            self.timing["parts"] = {name: {"wall_s": round(spent[0], 1), "cpu_s": round(spent[1], 1)}
+                                    for name, spent in self.parts.items()}
         if self.run_dir is not None:
             try:
                 from .project import work_dir
@@ -151,6 +164,24 @@ class Stage:
                 pass
 
 
+@contextmanager
+def part(name: str) -> Iterator[None]:
+    """Time a part of the stage being timed (the innermost ``Stage``), if any, into its ``parts`` (added up when a part
+    runs again)."""
+    with _LOCK:
+        stage = _ACTIVE[-1] if _ACTIVE else None
+    if stage is None:
+        yield
+        return
+    wall, cpu = time.perf_counter(), cpu_seconds()[0]
+    try:
+        yield
+    finally:
+        spent = stage.parts.setdefault(name, [0.0, 0.0])
+        spent[0] += time.perf_counter() - wall
+        spent[1] += max(0.0, cpu_seconds()[0] - cpu)
+
+
 def attach(content: list[dict[str, Any]], timing: dict[str, Any]) -> list[dict[str, Any]]:
     """An MCP result (``[{"type": "text", "text": JSON}]``) with ``timing`` added to its JSON object."""
     if not content or not timing:
@@ -161,8 +192,8 @@ def attach(content: list[dict[str, Any]], timing: dict[str, Any]) -> list[dict[s
         return content
     if not isinstance(value, dict):
         return content
-    value["timing"] = {key: timing[key] for key in ("wall_s", "cpu_s", "cores", "children")}
+    value["timing"] = {key: timing[key] for key in ("wall_s", "cpu_s", "cores", "children", "parts") if key in timing}
     return [{**content[0], "text": json.dumps(value, ensure_ascii=False, indent=1)}, *content[1:]]
 
 
-__all__ = ["LOG", "STAGES", "Stage", "attach", "cpu_seconds"]
+__all__ = ["LOG", "STAGES", "Stage", "attach", "cpu_seconds", "part"]

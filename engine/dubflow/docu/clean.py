@@ -18,6 +18,13 @@ A tag that comes and goes (an uploader's name, a channel logo, a date stamp flas
 ``PRESENCE`` and between samples most of the time. ``recurring`` finds one by its spot: text at the same place near an
 edge or corner in at least ``RECUR`` separate appearances. Every window of the source keeps its crop away from it; where
 no crop within the zoom cap can, the windows are cut ``TAG_PAD`` s around every appearance the scan saw.
+
+A watermark anywhere, the middle of the frame too (#1295: a faint ©CLOUDPEAK the detector caught on a quarter of the
+samples), is found by ``stamps``: small text at one spot in ``STAMP_SHOTS`` or more different shots, at least
+``STAMP_SHARE`` of the source's shots, and on ``STAMP_RATE`` of the samples of those shots. The picture changes at every
+cut and the words stay where they were, so they are on the frame, not in the scene (a sign on a tower that lands at the
+same spot in two or three views of a montage is seen in few of its shots, now and then). Every window keeps its crop
+away from it, a ``physical_text`` stretch too; where no crop can, the source has no clean window.
 """
 from __future__ import annotations
 
@@ -32,7 +39,7 @@ OUTPUT_WIDTH = 1920
 SCAN_FPS = 2.0
 SCAN_WIDTH = 960
 SCAN_RECIPE = "clean-scan-v1"
-WINDOWS_RECIPE = "clean-windows-v4"
+WINDOWS_RECIPE = "clean-windows-v5"  # v5: watermarks anywhere in the frame (stamps, #1295)
 STEP = 0.01          # crop positions are searched on this grid (frame fractions)
 MARGIN = 0.012       # a crop keeps this far from any text box
 PAD = 0.5            # text this close before or after a stretch still counts against it
@@ -50,6 +57,10 @@ TAG_PAD = 2.0        # where no crop keeps a recurring tag out, windows keep thi
 # the frame's edges and corners (an uploader's tag, a channel logo, a camera id, a date) or its bottom band (captions,
 # lower thirds) are still kept out.
 PHYSICAL_BOX = (0.08, 0.08, 0.92, 0.78)
+# A watermark (#1295, ``stamps``): text at one spot in this many shots and this share of the source's shots, on this
+# share of the samples of those shots, no wider or taller than this (frame fractions).
+STAMP_SHOTS, STAMP_SHARE, STAMP_RATE = 3, 0.3, 0.4
+STAMP_W, STAMP_H = 0.3, 0.1
 
 Crop = tuple[float, float, float]
 Box = Sequence[float]
@@ -244,6 +255,51 @@ def recurring(samples: Sequence[tuple[float, Sequence[Box]]], least: int = RECUR
     return sorted(found, key=lambda item: (-len(item[1]), item[0]))
 
 
+def _caption_spot(box: Box) -> bool:
+    """The centred lower band, where captions come and go with speech (each counts by its own samples)."""
+    x, y, w, _h = box
+    return y > 0.6 and 0.3 < x + w / 2 < 0.7
+
+
+def stamps(samples: Sequence[tuple[float, Sequence[Box]]], cuts: Sequence[float], least: int = STAMP_SHOTS,
+           share: float = STAMP_SHARE, rate: float = STAMP_RATE) -> list[tuple[list[float], int]]:
+    """Watermarks (#1295): (box [x, y, w, h], shots) of small text seen at one spot (``_same_spot``) in at least
+    ``least`` different shots and ``share`` of the source's shots (those the scan sampled), on ``rate`` of the samples
+    of those shots, anywhere but the caption band. The detector misses a faint mark on some frames but sees it in shot
+    after shot; text in the scene does not stay at one spot of the frame when the picture cuts to another view."""
+    import bisect
+
+    bounds = sorted(float(cut) for cut in cuts)
+    clusters: list[tuple[list[float], list[float], set[int], set[float]]] = []  # (first box, union, shots, times)
+    rows: dict[int, list[int]] = {}
+    per_shot: dict[int, int] = {}
+    for t, boxes in samples:
+        shot = bisect.bisect_right(bounds, float(t))
+        per_shot[shot] = per_shot.get(shot, 0) + 1
+        for box in boxes:
+            x, y, w, h = (float(v) for v in box[:4])
+            if w > STAMP_W or h > STAMP_H or _caption_spot((x, y, w, h)):
+                continue
+            row = int((y + h / 2) / 0.02)
+            match = next((k for near in (row - 1, row, row + 1) for k in rows.get(near, ())
+                          if _same_spot(clusters[k][0], (x, y, w, h))), None)
+            if match is None:
+                rows.setdefault(row, []).append(len(clusters))
+                clusters.append(([x, y, w, h], [x, y, x + w, y + h], {shot}, {float(t)}))
+                continue
+            _, union, seen, times = clusters[match]
+            union[:] = [min(union[0], x), min(union[1], y), max(union[2], x + w), max(union[3], y + h)]
+            seen.add(shot)
+            times.add(float(t))
+    found = []
+    for _, (x0, y0, x1, y1), seen, times in clusters:
+        sampled = sum(per_shot[shot] for shot in seen)
+        if len(seen) >= least and len(seen) >= share * len(per_shot) and len(times) >= rate * sampled:
+            found.append(([round(x0 - 0.01, 4), round(y0 - 0.01, 4), round(x1 - x0 + 0.02, 4), round(y1 - y0 + 0.02, 4)],
+                          len(seen)))
+    return sorted(found, key=lambda item: (-item[1], item[0]))
+
+
 def _with_tags(fixed: list[list[float]], tags: Sequence[tuple[list[float], list[list[float]]]], rect: Sequence[float],
                zmax: float, low: float, high: float) -> tuple[list[list[float]], list[list[float]]]:
     """``fixed`` (16:9-frame boxes a crop keeps out) with every recurring tag a crop within ``zmax`` can also keep out,
@@ -335,7 +391,7 @@ def runs(scan: dict[str, Any], cuts: Sequence[float], duration: float, zmax: flo
     ADR-0076) and none of the shot's bars. A recurring tag no crop can keep out cuts the windows around its appearances
     instead. ``blocked`` spans (text read inside a window after the plan, ``verify``; a flash, a fade or a transition
     the ingest scan banned) are left out. In ``physical`` spans (#1272) text, logo-like regions and marks inside the
-    picture (``physical_spot``) may show; a shot counts by its middle."""
+    picture (``physical_spot``) may show; a shot counts by its middle. A watermark (``stamps``) stays out everywhere."""
     seen = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
     # The logo-like regions and tags are the whole source's; a sample's own text counts by its time.
     samples = [(t, overlays_only(boxes) if in_spans(t, physical) else boxes) for t, boxes in seen]
@@ -343,6 +399,7 @@ def runs(scan: dict[str, Any], cuts: Sequence[float], duration: float, zmax: flo
     rect = base_rect(float(width) / float(height))
     times = [t for t, _ in samples]
     logos = persistent(seen) + [list(box) for box in marks]
+    on_frame = [box for box, _shots in stamps(seen, cuts)]
     every_tag = recurring(seen)
     shots = _shots(cuts, duration)
     bars = [bar_boxes(box) for box in _shot_pictures(scan, shots)]
@@ -356,7 +413,7 @@ def runs(scan: dict[str, Any], cuts: Sequence[float], duration: float, zmax: flo
         if not index:
             continue
         inside = in_spans((a + b) / 2, physical)
-        shot_logos = overlays_only(logos) if inside else logos
+        shot_logos = (overlays_only(logos) if inside else logos) + on_frame
         tags = [tag for tag in every_tag if not physical_spot(tag[0])] if inside else every_tag
         fixed = _visible([to_base(box, rect) for box in shot_logos + shot_bars])
         if best_crop(fixed, zmax) is None:
@@ -426,7 +483,8 @@ def crop_for_span(scan: dict[str, Any], cuts: Sequence[float], duration: float, 
     """The least zoomed crop ``[x, y, size]`` that keeps every text box seen over [start, end] (give or take ``PAD``),
     the source's logo-like regions, recurring tags and ingest marks (``marks``) and the bars of the shots it spans out
     of the picture; None when none within ``zmax`` does (the stretch is not clean), or when the stretch is near an
-    appearance of a recurring tag no crop can keep out. In ``physical`` spans (#1272) text inside the picture may show."""
+    appearance of a recurring tag no crop can keep out. In ``physical`` spans (#1272) text inside the picture may show;
+    a watermark (``stamps``) never does."""
     inside = in_spans((float(start) + float(end)) / 2, physical)
     seen = [(float(t), list(boxes)) for t, boxes in scan.get("samples") or []]
     samples = [(t, overlays_only(boxes) if in_spans(t, physical) else boxes) for t, boxes in seen]
@@ -439,6 +497,7 @@ def crop_for_span(scan: dict[str, Any], cuts: Sequence[float], duration: float, 
     if inside:
         boxes = overlays_only(boxes)
         tags = [tag for tag in tags if not physical_spot(tag[0])]
+    boxes += [box for box, _shots in stamps(seen, cuts)]
     for (a, b), picture in zip(shots, pictures):
         if a < end and b > start:
             boxes += bar_boxes(picture)

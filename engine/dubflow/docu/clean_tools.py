@@ -53,6 +53,35 @@ def _source(run: Path, source_id: Any) -> Any:
     return source
 
 
+def new_source_windows(run: Path, added: Sequence[str], find: Callable[[str], dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """find_clean_windows on each newly added video source of a project in the clean framing (#1295), so a slice can
+    point at it at once: per source its clean seconds, window count and watermarks or tags, or why it has none.
+    ``find`` is None when the text detector is missing."""
+    spec = load_spec(spec_path(run))
+    if spec.cinematic_framing_preset != "clean":
+        return []
+    kinds = {source.id: source.kind for source in spec.sources}
+    found = []
+    for source_id in added:
+        if kinds.get(source_id) != "video":
+            continue
+        if find is None:
+            found.append({"source_id": source_id, "error": "Thiếu model dò chữ (OCR): chạy find_clean_windows sau khi cài lại"})
+            continue
+        try:
+            result = find(source_id)
+        except DocuError as error:
+            found.append({"source_id": source_id, "error": str(error)})
+            continue
+        row = {"source_id": source_id, "seconds": result.get("seconds"), "windows": len(result.get("windows") or []),
+               "soft_seconds": result.get("soft_seconds")}
+        for key in ("watermarks", "recurring_tags", "warning"):
+            if result.get(key):
+                row[key] = result[key]
+        found.append(row)
+    return found
+
+
 def _duration(run: Path, source_id: str) -> float:
     found = _json(context_path(run, source_id))
     if not isinstance(found, dict) or not found.get("duration"):
@@ -102,7 +131,12 @@ def find_windows(run: Path, source_id: Any, *, ffmpeg: Path, scanner: Callable[[
                             "spans": [list(span) for span in banned[:60]]}
     if marks:
         result["marks"] = marks
-    tags = clean.recurring([(float(t), list(boxes)) for t, boxes in (visual.load_clean_scan(run, source.id) or {}).get("samples") or []])
+    samples = [(float(t), list(boxes)) for t, boxes in (visual.load_clean_scan(run, source.id) or {}).get("samples") or []]
+    tags = clean.recurring(samples)
+    marked = clean.stamps(samples, visual._source_cuts(run, source.id))
+    if marked:
+        # A watermark anywhere in the frame (#1295): every window keeps its crop away from it, physical_text or not.
+        result["watermarks"] = [{"box": box, "shots": shots} for box, shots in marked[:10]]
     if tags:
         # Text that comes and goes at one spot (an uploader's tag, a channel logo, a date stamp, #1215): every window
         # keeps its crop away from it, or is cut around its appearances where no crop can.

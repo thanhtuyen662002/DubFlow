@@ -37,6 +37,9 @@ AUTO = "openvino-cpu"
 # (the clean scan and verify_clean_plan on a copy of the Fehmarnbelt project), the CPU's scarcest resource when two
 # documentary jobs share it; without a usable GPU it runs on the CPU as before.
 DETECTOR_AUTO = "openvino-gpu"
+# ... and for check_film's detector on every frame of a film (#1295), where the wait is what counts: the GPU and the CPU
+# together read twice the frames a second of the GPU alone (DE 12: 64 against 33 at 640 px), with the same boxes.
+FRAME_DETECTOR_AUTO = "openvino"
 # A session of a frame model gets this many threads; more sessions run side by side when the budget allows.
 SESSION_THREADS = 4
 MAX_WORKERS = 6
@@ -326,12 +329,13 @@ def pool(model_path: Path, threads: int, *, app_root: Path | None = None, model_
 
 
 def text_detector(model_path: Path, ffmpeg: Path | None = None, *, threads: int | None = None,
-                  app_root: Path | None = None, model_root: Path | None = None) -> Any:
-    """The PP-OCRv4 detector (``textdet.TextDetector``) on a session pool."""
+                  app_root: Path | None = None, model_root: Path | None = None, auto: str = DETECTOR_AUTO) -> Any:
+    """The PP-OCRv4 detector (``textdet.TextDetector``) on a session pool; ``auto``: where ``auto`` places it
+    (``DETECTOR_AUTO``, or ``FRAME_DETECTOR_AUTO`` for check_film's every frame)."""
     from .textdet import TextDetector
 
     sessions, placement = pool(model_path, budget(4) if threads is None else threads, app_root=app_root,
-                               model_root=model_root, auto=DETECTOR_AUTO)
+                               model_root=model_root, auto=auto)
     return TextDetector(sessions, workers=placement.workers, ffmpeg=ffmpeg, placement=placement)
 
 

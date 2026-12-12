@@ -573,14 +573,15 @@ TOOLS = [
            "install": {"type": "boolean", "description": "Default true; false only writes the draft and its report"}},
           ["project", "full_render"]),
     _tool("add_sources", "Add videos or still pictures to a project's B-roll pool (up to 80 sources in all) without starting over: they get the next "
-          "source ids, speech is recognised when no .srt is given; script, narration and hand cuts stay. Use them without a new "
-          "plan by pointing slices at them (replace_timeline_clip, edit_scene_cuts, edit_timeline_cuts, plan_visuals replace; "
-          "in the clean framing run find_clean_windows on the source first): the plan gets the source's entry then and "
-          "nothing else changes. plan_visuals again re-plans the whole film with them. A source whose licence forbids "
+          "source ids, speech is recognised when no .srt is given; script, narration and hand cuts stay. In the clean framing "
+          "find_clean_windows runs on every new video (clean_windows: its clean seconds, windows, watermarks and tags; "
+          "clean_windows false skips it, a few minutes per hour of footage). Use them without a new "
+          "plan by pointing slices at them (replace_timeline_clip, edit_scene_cuts, edit_timeline_cuts, plan_visuals replace): "
+          "the plan gets the source's entry then and nothing else changes. plan_visuals again re-plans the whole film with them. A source whose licence forbids "
           "commercial use (NonCommercial, CC BY-NC…) is still added and named in warnings and nc_sources: a monetized "
           "channel must not show it.",
           {"project": _PROJECT, "sources": {"type": "array", "minItems": 1, "maxItems": 25, "items": _SOURCE},
-           "source_language": {"type": "string", "enum": ["zh", "en"]}}, ["project", "sources"]),
+           "source_language": {"type": "string", "enum": ["zh", "en"]}, "clean_windows": {"type": "boolean"}}, ["project", "sources"]),
     _tool("set_source_credit", "Set who made a source (the original channel or uploader) for the film's credits; "
           "inspect_timeline_state marks sources with credit_missing (information only: export_upload_package still builds the "
           "package and credits such a source by its title, platform and link). licence adds the source's licence to its "
@@ -593,7 +594,9 @@ TOOLS = [
           "at most 1.3x (1.5x on 4K) keeps out, each with its crop, from a whole-frame text scan (cached; minutes the first "
           "time). Text that comes and goes at one spot near an edge or corner (an uploader's tag, a channel logo, a date "
           "stamp: recurring_tags) is kept out of every window's crop, or the windows are cut 2 s around each of its "
-          "appearances where no crop can. Also how each window will look in the 1080p film (look: upscale, edge width, compression blocks; soft ones are "
+          "appearances where no crop can. Small text at one spot in 3 or more shots (a third of the source's shots, on 40% of "
+          "their samples), the middle of the frame too, is a watermark (watermarks): no crop shows it, even in a physical_text "
+          "stretch, so a source with one in the middle has no window. Also how each window will look in the 1080p film (look: upscale, edge width, compression blocks; soft ones are "
           "listed last and plan_visuals uses them after every sharp one). sheet true also draws each window on its frame "
           "(contact sheets under the project's qa folder).",
           {"project": _PROJECT, "source_id": _CUT_SOURCE, "sheet": {"type": "boolean"}}, ["project", "source_id"]),
@@ -604,7 +607,8 @@ TOOLS = [
           "keeps them out); faces (a face filling a tenth of the picture is only for scenes that ask for people); the "
           "licence (NC sources never enter a plan). About a minute per hour of 1080p footage; plan_visuals makes any scan "
           "that is missing. Returns per source: banned seconds by kind, marks, face and presenter seconds, nc, and in the "
-          "clean framing its clean seconds under these rules (needs find_clean_windows or a plan's text scan first). "
+          "clean framing its clean seconds under these rules (needs find_clean_windows or a plan's text scan first) and "
+          "watermarks found by that text scan anywhere in the frame (summary.watermarks lists the sources). "
           "refresh: true redoes the frame scans made before 1.2.36, whose marks still count dense texture and a still "
           "camera's scene (girders, railings, a tree line) as logos; picture_marks then lists the boxes found to be the "
           "picture.",
@@ -973,8 +977,9 @@ class Server:
                 continue
         return found + [root for root in self.chosen if root not in found]
 
-    def _scanner(self) -> tuple[Callable[[], Any] | None, dict[str, Any] | None]:
-        """The text detector (made on first use) and its identity for the scan caches; (None, None) without its profile."""
+    def _scanner(self, auto: str | None = None) -> tuple[Callable[[], Any] | None, dict[str, Any] | None]:
+        """The text detector (made on first use) and its identity for the scan caches; (None, None) without its profile.
+        ``auto``: where ``auto`` places it (``runtime.text_detector``)."""
         from engine.dubflow.ocr import caption_scan
         from engine.dubflow.models.runtime import ensure_model_profile
         import hashlib
@@ -989,11 +994,13 @@ class Server:
             ensure_model_profile(profile, self.install.model_root)
             from engine.dubflow.ocr import runtime
             return runtime.text_detector(self.install.model_root / manifest["model_path"], self.install.ffmpeg,
-                                         app_root=self.install.app_root, model_root=self.install.model_root)
+                                         app_root=self.install.app_root, model_root=self.install.model_root,
+                                         **({"auto": auto} if auto else {}))
         return scanner, identity
 
-    def _readers(self) -> Any:
-        """The detector and the recogniser (ADR-0062), each downloaded and loaded on first use."""
+    def _readers(self, every_frame: bool = False) -> Any:
+        """The detector and the recogniser (ADR-0062), each downloaded and loaded on first use; ``every_frame``: with
+        check_film's detector for every frame of a film (``runtime.FRAME_DETECTOR_AUTO``, #1295)."""
         from engine.dubflow.docu.textcheck import Readers
         from engine.dubflow.models.runtime import ensure_model_profile
         from engine.dubflow.ocr import recognize
@@ -1009,6 +1016,10 @@ class Server:
             manifest = json.loads(profile.read_text(encoding="utf-8"))
             return runtime.recognizer(self.install.model_root / manifest["model_path"], app_root=self.install.app_root,
                                       model_root=self.install.model_root)
+        if every_frame:
+            from engine.dubflow.ocr import runtime
+            frames, _identity = self._scanner(runtime.FRAME_DETECTOR_AUTO)
+            return Readers(scanner, recognizer, frames)
         return Readers(scanner, recognizer)
 
     def _probe(self, video: Path) -> tuple[int, int]:
@@ -1345,8 +1356,20 @@ class Server:
             return _text(edit_layers.build(run, full=args.get("full_render"), clean=args.get("clean_render"), ffmpeg=install.ffmpeg,
                                            ffprobe=install.ffprobe, install=args.get("install") is not False))
         if name == "add_sources":
-            return _text(intake.add_sources(run, args.get("sources"), app_root=install.app_root, model_root=install.model_root,
-                                            ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, language=args.get("source_language") or "zh"))
+            added = intake.add_sources(run, args.get("sources"), app_root=install.app_root, model_root=install.model_root,
+                                       ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, language=args.get("source_language") or "zh")
+            if args.get("clean_windows", True) is not False:
+                # The clean framing's windows of every new video (#1295): a slice can point at it at once.
+                scanner, identity = self._scanner()
+                from engine.dubflow.docu.look import looker
+                find = (None if scanner is None or identity is None else
+                        lambda source_id: clean_tools.find_windows(run, source_id, ffmpeg=install.ffmpeg, scanner=scanner,
+                                                                   identity=identity, looker=looker(install.ffmpeg),
+                                                                   framer=self._framer()))
+                windows = clean_tools.new_source_windows(run, [item["id"] for item in added.get("added") or []], find)
+                if windows:
+                    added["clean_windows"] = windows
+            return _text(added)
         if name == "set_source_credit":
             return _text(intake.set_source_credit(run, args.get("source_id"), args.get("creator"), args.get("platform"), args.get("url"),
                                                   args.get("licence")))
@@ -1375,7 +1398,7 @@ class Server:
             return _text(clean_tools.check_film(run, render=args.get("render"), checks=args.get("checks"), every=args.get("every"),
                                                 only_changed=args.get("only_changed") is True, slices=args.get("slices"),
                                                 baseline=args.get("baseline"), language=args.get("language"),
-                                                ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, readers=self._readers(),
+                                                ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, readers=self._readers(every_frame=True),
                                                 resolve=lambda value: mcp_tools.project(value, self.allowed_roots())))
         if name == "export_upload_package":
             return _text(clean_tools.upload_package(run, args))

@@ -325,6 +325,27 @@ class PictureTests(unittest.TestCase):
         self.assertLess(picture["zoom"][0], picture["zoom"][1])
         self.assertLessEqual(picture["zoom"][1] - picture["zoom"][0], cta.PUSH_MOST + 1e-9)
 
+    def test_an_uncropped_hand_cut_goes_on_through_the_whole_frame_or_its_clean_window(self):
+        # DE 12 (#1295): edit_scene_cuts leaves a hand cut without a crop, which the clean framing shows whole; the
+        # insert never went on from it and took an aerial from the next scene instead.
+        plan = _plan([("sc_001", 0.0, 3.0), ("sc_002", 3.0, 6.0)], 6.0)
+        plan["scenes"][0]["slices"][0].pop("crop", None)
+        plan["scenes"][1]["slices"][0].update(start=40.0, end=43.0)
+        whole = {"src_01": [[0.0, 30.0, 1.0, 0.0, 0.0, 1.0]]}
+        footage = self._footage(windows=lambda source: whole.get(source, []), clean=True)
+        picture = cta.pick_picture(plan, self._insert(), footage)
+        self.assertEqual((picture["tier"], picture["source_id"], picture["crop"]), ("continue", "src_01", [0.0, 0.0, 1.0]))
+        self.assertNotIn("cửa sổ sạch", picture["note"])
+        # The window clears only a crop: the insert goes on through it (a small punch in), and says so.
+        cropped = {"src_01": [[0.0, 30.0, 1.25, 0.1, 0.05, 0.8]]}
+        footage = self._footage(windows=lambda source: cropped.get(source, []), clean=True)
+        picture = cta.pick_picture(plan, self._insert(), footage)
+        self.assertEqual((picture["tier"], picture["crop"], picture["zoom"][0]), ("continue", [0.1, 0.05, 0.8], 1.0))
+        self.assertIn("cửa sổ sạch", picture["note"])
+        # Outside the clean framing an uncropped slice goes on uncropped, as before.
+        picture = cta.pick_picture(plan, self._insert(), self._footage())
+        self.assertEqual((picture["tier"], picture["crop"]), ("continue", None))
+
     def test_a_shot_cut_or_used_footage_moves_to_the_next_scene_then_to_unused_clean_footage(self):
         plan = _plan([("sc_001", 0.0, 3.0), ("sc_002", 3.0, 6.0)], 6.0)
         plan["scenes"][1]["slices"][0].update(start=20.0, end=23.0)
@@ -363,6 +384,49 @@ class PictureTests(unittest.TestCase):
         plan = _plan([("sc_001", 0.0, 3.0), ("sc_002", 3.0, 6.0)], 6.0)
         picture = cta.pick_picture(plan, self._insert("end", 180), self._footage())
         self.assertEqual((picture["tier"], picture["source_id"], picture["start"]), ("continue", "src_02", 13.0))
+
+    def test_an_insert_never_stretches_an_aerial_run_while_another_picture_keeps_it(self):
+        # Film 13 (#1295): three aerials over the last 10 s; the end CTA went on with the last one (a 13.8 s run).
+        plan = _plan([("sc_001", 0.0, 3.0), ("sc_002", 3.0, 6.0), ("sc_003", 6.0, 10.0)], 10.0)
+        # src_01 from 30 s is a medium shot; the rest is aerial.
+        windows = {"src_01": [[20.0, 28.0, 1.0, 0.0, 0.0, 1.0], [30.0, 60.0, 1.04, 0.0, 0.0, 1.0]]}
+        size = lambda source, start, end: "medium" if source == "src_01" and start >= 30.0 else "aerial"  # noqa: E731
+        footage = self._footage(size=size, windows=lambda source: windows.get(source, []))
+        picture = cta.pick_picture(plan, self._insert("end", 300), footage)
+        self.assertEqual((picture["tier"], picture["source_id"], picture["start"]), ("film", "src_01", 30.0))
+        # Untagged footage keeps the old order: the last shot goes on.
+        picture = cta.pick_picture(plan, self._insert("end", 300), self._footage(windows=lambda source: windows.get(source, [])))
+        self.assertEqual((picture["tier"], picture["source_id"]), ("continue", "src_03"))
+        # Only aerials left: the run is broken rather than the picture lost.
+        footage = self._footage(size=lambda source, start, end: "aerial", windows=lambda source: windows.get(source, []))
+        self.assertEqual(cta.pick_picture(plan, self._insert("end", 300), footage)["tier"], "continue")
+        # A mid insert counts both sides: going on with the shot before makes a 13.8 s run (5 + 3.8 + 5 s), kept only
+        # while the film shows nothing else to cut to.
+        plan = _plan([("sc_001", 0.0, 5.0), ("sc_002", 5.0, 10.0)], 10.0)
+        plan["scenes"][0]["slices"][0]["source_id"] = "src_03"
+        plan["sources"].append({"id": "src_03"})
+        footage = self._footage(size=lambda source, start, end: "medium" if source == "src_01" else "aerial",
+                                windows=lambda source: {"src_01": windows["src_01"][1:]}.get(source, []))
+        self.assertEqual(cta.pick_picture(plan, self._insert("mid", 150), footage)["tier"], "continue")
+        # With a medium shot elsewhere in the film (src_02), that one splits the runs.
+        plan["scenes"][1]["slices"][0]["source_id"] = "src_01"
+        plan["scenes"][1]["slices"][0].update(start=40.0, end=45.0)
+        footage = self._footage(size=lambda source, start, end: "medium" if source == "src_02" else "aerial",
+                                windows=lambda source: {"src_02": [[30.0, 60.0, 1.0, 0.0, 0.0, 1.0]]}.get(source, []))
+        plan["scenes"].append({"scene_id": "sc_003", "start": 10.0, "end": 12.0,
+                               "slices": [{"source_id": "src_02", "start": 0.0, "end": 2.0, "at": 10.0}]})
+        picture = cta.pick_picture(plan, self._insert("mid", 150), footage)
+        self.assertEqual((picture["tier"], picture["source_id"]), ("film", "src_02"))
+
+    def test_breaks_run_counts_shots_seconds_and_water(self):
+        empty = (0.0, 0, 0.0, 0)
+        self.assertFalse(cta.breaks_run("medium", 20.0, (11.0, 3, 0.0, 0), (11.0, 3, 0.0, 0)))
+        self.assertTrue(cta.breaks_run("aerial", 3.8, (9.0, 2, 0.0, 0), empty))  # 12.8 s
+        self.assertFalse(cta.breaks_run("aerial", 3.0, (9.0, 2, 0.0, 0), empty))  # 12.0 s, 3 shots
+        self.assertTrue(cta.breaks_run("aerial", 1.0, (6.0, 2, 0.0, 0), (2.0, 1, 0.0, 0)))  # 4 shots
+        self.assertFalse(cta.breaks_run("aerial", 1.0, (6.0, 2, 0.0, 0), (2.0, 1, 0.0, 0), leads=True))
+        self.assertTrue(cta.breaks_run("aerial_water", 2.0, (4.0, 2, 4.0, 2), empty))  # a third water shot
+        self.assertFalse(cta.breaks_run("aerial_water", 2.0, (4.0, 2, 4.0, 2), empty, continues=True))
 
 
 class GraphicTests(unittest.TestCase):

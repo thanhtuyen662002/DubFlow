@@ -424,8 +424,8 @@ def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ff
     result: dict[str, Any] = {"project": str(run), "added": [item for item in _kinds(summary, spec) if item["id"] in added],
                               "sources": len(spec.sources),
                               "note": "Kịch bản và lời đọc giữ nguyên. Dùng nguồn mới không cần lập lại kế hoạch: replace_timeline_clip, "
-                                      "edit_scene_cuts hay plan_visuals {replace} trỏ lát cắt vào nó (khung sạch: find_clean_windows "
-                                      "nguồn đó trước); lập lại kế hoạch (plan_visuals) thì cả phim chọn lại cảnh"}
+                                      "edit_scene_cuts hay plan_visuals {replace} trỏ lát cắt vào nó (khung sạch: cửa sổ sạch của nguồn "
+                                      "mới ở clean_windows); lập lại kế hoạch (plan_visuals) thì cả phim chọn lại cảnh"}
     missing = [item["id"] for item in have if item["id"] in added and not ((item.get("credit") or {}).get("creator"))]
     if missing:
         result["credit_missing"] = missing
@@ -553,11 +553,60 @@ def provider_of(url: str) -> str:
     return next((name for name, hosts in _PROVIDERS if any(host == item or host.endswith("." + item) for item in hosts)), "generic")
 
 
+# A saved login lasts at most this long (``download.sessions.MAX_SESSION_SECONDS``); how to save a new one (#1295).
+SESSION_HOURS = 24
+REFRESH_LOGIN = {
+    "bilibili": "làm mới đăng nhập Bilibili: mở DubFlow, dán một link Bilibili vào Hàng đợi (DubFlow lưu lại phiên đăng nhập)",
+    "douyin": "làm mới phiên Douyin: mở Khám phá → Douyin trong DubFlow và đăng nhập lại",
+}
+_PROVIDER_NAMES = {"bilibili": "Bilibili", "douyin": "Douyin", "youtube": "YouTube", "skypixel": "SkyPixel"}
+
+
+def session_age(data_root: Path, provider: str, now: float | None = None) -> float | None:
+    """Hours since the provider's login was saved (the protected session file's time; never its content), or None."""
+    try:
+        saved = (data_root / "control" / "source-sessions" / f"{provider}.session.json").stat().st_mtime
+    except OSError:
+        return None
+    return max(0.0, ((time.time() if now is None else now) - saved) / 3600)
+
+
+def download_error(provider: str, code: str, condition: str, age: float | None) -> str:
+    """What the agent is told when the downloader refuses (#1295): an expired or missing login says how to refresh it,
+    a network error with an expired login too (Bilibili answers an expired session that way)."""
+    name = _PROVIDER_NAMES.get(provider, provider)
+    login = (f"phiên đăng nhập {name} đã hết hạn (lưu cách đây {age:.0f} giờ; một phiên giữ {SESSION_HOURS} giờ)"
+             if age is not None and age >= SESSION_HOURS else
+             f"chưa có phiên đăng nhập {name}" if age is None else f"phiên đăng nhập {name} không dùng được")
+    refresh = REFRESH_LOGIN.get(provider)
+    if refresh and code == "AUTH_REQUIRED":
+        return f"{name}: cần đăng nhập ({code}): {login}. Cách sửa: {refresh}, rồi gọi download_video lại."
+    if refresh and code in ("NETWORK", "PRIVATE", "NOT_FOUND") and age is not None and age >= SESSION_HOURS:
+        return (f"{name}: {condition} ({code}), và {login}. Cách sửa: {refresh}, rồi gọi download_video lại; còn lỗi thì "
+                "kiểm tra mạng hoặc link.")
+    hint = {"NETWORK": " Kiểm tra mạng rồi thử lại sau ít phút.", "RATE_LIMITED": " Nền tảng đang giới hạn lượt tải: thử lại sau.",
+            "NOT_FOUND": " Video không còn hoặc link sai.", "PRIVATE": " Video riêng tư hoặc cần quyền xem."}.get(code, "")
+    return f"{name}: không tải được: {condition} ({code}).{hint}"
+
+
 def download(url: str, *, version_root: Path, data_root: Path, folder: Path, adapter_factory: Callable[[str], Any] | None = None,
              extra: dict[str, Any] | None = None) -> dict[str, Any]:
     """One video through DubFlow's own verified downloader (the link path of the queue), saved under ``folder``;
-    ``extra`` (the page url, its creator and platform) is recorded with it for the film's credits."""
+    ``extra`` (the page url, its creator and platform) is recorded with it for the film's credits. A refusal of the
+    downloader comes back as a ``DocuError`` that says what to do (``download_error``)."""
+    from engine.dubflow.download.source_adapter import SourceError
+
     provider = provider_of(url)
+    try:
+        return _download(url, provider, version_root=version_root, data_root=data_root, folder=folder,
+                         adapter_factory=adapter_factory, extra=extra)
+    except SourceError as error:
+        code = getattr(error.code, "value", str(error.code))
+        raise DocuError(download_error(provider, code, error.condition, session_age(data_root, provider))) from error
+
+
+def _download(url: str, provider: str, *, version_root: Path, data_root: Path, folder: Path,
+              adapter_factory: Callable[[str], Any] | None, extra: dict[str, Any] | None) -> dict[str, Any]:
     if adapter_factory is None:
         def adapter_factory(name: str) -> Any:
             from packaging.release.bootstrap import verify_bundle

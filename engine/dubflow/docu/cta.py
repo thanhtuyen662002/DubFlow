@@ -18,7 +18,10 @@ chapters, the edit draft, check_film) is shifted here with ``shift`` / ``film_ti
   going on from where it was), the next scene's first shot started earlier (held still into it), a clean window of a
   source of that chapter, of the film; never footage another slice shows (``REUSE_MARGIN`` s either side). Every tier
   keeps the clean film's rules like any slice (#1243, ``picture_rules``): never a face, a presenter or an interview,
-  a banned stretch, a mark or text read there; ``check_film`` judges the placed pictures the same way.
+  a banned stretch, a mark or text read there; ``check_film`` judges the placed pictures the same way. The picture also
+  keeps the variety rules with the slices either side (#1295, ``breaks_run``): an aerial or water run through the
+  insert stays within ``matcher.MAX_AERIAL_RUN`` shots and ``matcher.AERIAL_SECONDS`` (``MAX_WATER_RUN``); only when no
+  fresh picture does are the four tiers tried again without it.
 * Graphic (ASS, like the HUD), minimal and on screen only while the line plays (#1227): a small pill button in the lower
   left that a cursor presses, SUBSCRIBE turning to a grey SUBSCRIBED; at the end a small comment chip ("Tell us in the
   comments") over it. Drawn only when the render's graphics are on; a clean render keeps the insert, its picture and
@@ -842,6 +845,10 @@ def _known(_source: str) -> bool:
     return True
 
 
+def _no_size(_source: str, _start: float, _end: float) -> str:
+    return ""
+
+
 @dataclass
 class Footage:
     """What ``pick_picture`` may know of the sources: clean windows, shot cuts and lengths, the ones it may not use, and
@@ -860,6 +867,8 @@ class Footage:
     faults: Callable[[str, float, float, list[float] | None], list[str]] = _no_faults
     avoid: Callable[[str, list[float] | None], list[tuple[float, float]]] = _nothing
     known: Callable[[str], bool] = _known
+    # The tagged shot size of a stretch of a source ("" untagged, #1254), for the variety rules (#1295).
+    size: Callable[[str, float, float], str] = _no_size
 
 
 def _used(plan: dict[str, Any]) -> dict[str, list[tuple[float, float]]]:
@@ -929,8 +938,76 @@ def _clear(used: Sequence[tuple[float, float]], a: float, b: float, *, before: b
     return True
 
 
+def _run_side(pieces: Sequence[dict[str, Any]], footage: Footage) -> tuple[float, int, float, int]:
+    """(aerial seconds, aerial shots, water seconds, water shots) of the run the ``pieces`` (nearest first) start: a
+    slice going on from the one before it (same source, ``matcher.JOIN``) is the same shot; a generated picture or a
+    slice of another size ends the run."""
+    from .matcher import AERIAL, JOIN
+
+    totals = [0.0, 0, 0.0, 0]
+    water = True
+    before: dict[str, Any] | None = None
+    for piece in pieces:
+        if piece.get("kind") or not piece.get("source_id"):
+            break
+        try:
+            start, end = float(piece["start"]), float(piece["end"])
+        except (KeyError, TypeError, ValueError):
+            break
+        size = footage.size(str(piece["source_id"]), start, end)
+        if size not in AERIAL:
+            break
+        joined = (before is not None and before["source_id"] == piece["source_id"]
+                  and min(abs(float(before["start"]) - end), abs(float(before["end"]) - start)) <= JOIN + 1e-6)
+        totals[0] += _length(piece)
+        totals[1] += 0 if joined else 1
+        water = water and size == "aerial_water"
+        if water:
+            totals[2] += _length(piece)
+            totals[3] += 0 if joined else 1
+        before = piece
+    return totals[0], int(totals[1]), totals[2], int(totals[3])
+
+
+def breaks_run(size: str, seconds: float, before: tuple[float, int, float, int], after: tuple[float, int, float, int], *,
+               continues: bool = False, leads: bool = False) -> bool:
+    """Whether an insert picture of ``size`` lasting ``seconds`` would make an aerial run past ``matcher.MAX_AERIAL_RUN``
+    shots or ``matcher.AERIAL_SECONDS``, or a water run past ``matcher.MAX_WATER_RUN``, with the runs ``before`` and
+    ``after`` it (``_run_side``). ``continues``: it goes on with the shot before (no shot added); ``leads``: it is the
+    shot after, started earlier."""
+    from .matcher import AERIAL, AERIAL_SECONDS, MAX_AERIAL_RUN, MAX_WATER_RUN
+
+    if size not in AERIAL:
+        return False
+    own = 0 if continues or leads else 1
+    shots = before[1] + own + after[1]
+    if shots > MAX_AERIAL_RUN or before[0] + seconds + after[0] > AERIAL_SECONDS + 1e-9:
+        return True
+    if size == "aerial_water":
+        return before[3] + own + after[3] > MAX_WATER_RUN
+    return False
+
+
 def _crop_ok(crop: Any) -> list[float] | None:
     return [float(part) for part in crop] if isinstance(crop, (list, tuple)) and len(crop) == 3 else None
+
+
+WHOLE = [0.0, 0.0, 1.0]
+
+
+def _drawn_crops(piece: dict[str, Any], footage: Footage, source: str, a: float, b: float) -> list[tuple[list[float] | None, bool]]:
+    """The crops an insert may go on from (or lead into) ``piece`` with, best first, each with whether it is not the
+    one the slice shows: its own crop; a slice without one in the clean framing (a hand cut, DE 12 #1295) shows the
+    whole frame, so that, then the crop of the clean window holding [a, b] (a small punch in)."""
+    crop = _crop_ok(piece.get("crop"))
+    if crop is not None or not footage.clean:
+        return [(crop, False)]
+    found: list[tuple[list[float] | None, bool]] = [(list(WHOLE), False)]
+    for window in footage.windows(source):
+        if len(window) >= 6 and window[0] - 0.02 <= a and b <= window[1] + 0.02 and _crop_ok(window[3:6]) != WHOLE:
+            found.append((_crop_ok(window[3:6]), True))
+            break
+    return found
 
 
 def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timeline: dict[str, Any] | None = None,
@@ -939,8 +1016,8 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
     another slice shows, nor another insert (``taken``: the pictures already chosen); never a freeze or black
     (``DocuError`` when the film has no footage at all). Every tier keeps the clean film's rules (``footage.faults``,
     #1243): no face, presenter or interview, no banned stretch, mark or text read there. Only when no footage keeps
-    them all does a ``rescue`` repeat break one (``risks``, and a warning on the insert), and never ``RESCUE_NEVER``."""
-    seconds = insert.seconds
+    them all does a ``rescue`` repeat break one (``risks``, and a warning on the insert), and never ``RESCUE_NEVER``.
+    The four fresh tiers first keep the variety rules with the slices either side (#1295, ``breaks_run``)."""
     pieces = _footage(plan)
     used = _used(plan)
     for picture in taken:
@@ -950,38 +1027,72 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
     prev = next((piece for index, (frame, piece) in enumerate(bounds)
                  if frame < insert.frame and (index + 1 == len(bounds) or bounds[index + 1][0] >= insert.frame)), None)
     nxt = next((piece for frame, piece in bounds if frame == insert.frame), None) if insert.kind != "end" else None
+    # The runs either side (#1295): nearest slice first.
+    before = _run_side([piece for frame, piece in reversed(bounds) if frame < insert.frame], footage)
+    after = _run_side([piece for frame, piece in bounds if frame >= insert.frame], footage) if insert.kind != "end" else (0.0, 0, 0.0, 0)
+    for varied in (False, True):
+        found = _fresh(insert, footage, timeline, pieces, used, prev, nxt, before, after, varied)
+        if found is not None:
+            return found
+    near = [piece for piece in pieces if not piece.get("kind") and piece.get("source_id")]
+    beside = _beside(prev, nxt, footage)
+
+    def avoid(source: str, crop: list[float] | None) -> list[tuple[float, float]]:
+        return [*footage.avoid(source, crop), *beside.get(source, [])]
+    return _repeat(insert, footage, near, avoid)
+
+
+def _beside(prev: dict[str, Any] | None, nxt: dict[str, Any] | None, footage: Footage) -> dict[str, list[tuple[float, float]]]:
+    """The shots of the slices either side of an insert: a picture cutting back into one would be a jump cut."""
+    beside: dict[str, list[tuple[float, float]]] = {}
+    for piece in (prev, nxt):
+        if piece and not piece.get("kind") and piece.get("source_id"):
+            beside.setdefault(str(piece["source_id"]), []).append(_shot(footage.cuts(str(piece["source_id"])), float(piece["start"])))
+    return beside
+
+
+def _fresh(insert: Insert, footage: Footage, timeline: dict[str, Any] | None, pieces: Sequence[dict[str, Any]],
+           used: dict[str, list[tuple[float, float]]], prev: dict[str, Any] | None, nxt: dict[str, Any] | None,
+           before: tuple[float, int, float, int], after: tuple[float, int, float, int], varied: bool) -> dict[str, Any] | None:
+    """``pick_picture``'s four fresh tiers (continue, lead in, a clean window of the chapter, of the film); without
+    ``varied``, only a picture that keeps the variety rules with the runs ``before`` and ``after`` it."""
+    seconds = insert.seconds
+
+    def runs_on(source: str, a: float, b: float, *, continues: bool = False, leads: bool = False) -> bool:
+        return not varied and breaks_run(footage.size(source, a, b), b - a, before, after, continues=continues, leads=leads)
     # 1. The previous slice's shot, on past its end: the same crop, its push going on.
     if _continuable(prev, footage):
         source = str(prev["source_id"])
         a, b = float(prev["end"]), float(prev["end"]) + seconds
         shot_start, shot_end = _shot(footage.cuts(source), float(prev["start"]))
-        crop = _crop_ok(prev.get("crop"))
         fits = b <= min(shot_end - SHOT_MARGIN, footage.durations.get(source, math.inf) - 0.05)
-        if (fits and _framed(footage.windows(source), a, b, crop, footage.clean) and _clear(used.get(source, []), a, b, before=False)
-                and not footage.faults(source, a, b, crop)):
-            frames = max(1, round(_length(prev) * FPS))
-            moving = shot_end - shot_start >= footage.ken_burns_shot or _length(prev) >= footage.ken_burns_slice
-            z0 = 1.0 + footage.push if moving and footage.push > 0 else 1.0
-            rate = footage.push / max(1, frames - 1) if moving and footage.push > 0 else 0.0
-            z1 = z0 + min(PUSH_MOST, max(PUSH_LEAST, rate * insert.frames))
-            return {"tier": "continue", "source_id": source, "start": round(a, 3), "end": round(b, 3), "crop": crop,
-                    "zoom": [round(z0, 4), round(z1, 4)], "note": f"nối tiếp cú máy của {prev['scene_id']}#{prev['index']}"}
+        for crop, punched in _drawn_crops(prev, footage, source, a, b) if fits else ():
+            if (_framed(footage.windows(source), a, b, crop, footage.clean) and _clear(used.get(source, []), a, b, before=False)
+                    and not footage.faults(source, a, b, crop) and not runs_on(source, a, b, continues=True)):
+                frames = max(1, round(_length(prev) * FPS))
+                moving = shot_end - shot_start >= footage.ken_burns_shot or _length(prev) >= footage.ken_burns_slice
+                z0 = 1.0 + footage.push if moving and footage.push > 0 and not punched else 1.0
+                rate = footage.push / max(1, frames - 1) if moving and footage.push > 0 else 0.0
+                z1 = z0 + min(PUSH_MOST, max(PUSH_LEAST, rate * insert.frames))
+                note = f"nối tiếp cú máy của {prev['scene_id']}#{prev['index']}"
+                return {"tier": "continue", "source_id": source, "start": round(a, 3), "end": round(b, 3), "crop": crop,
+                        "zoom": [round(z0, 4), round(z1, 4)],
+                        "note": note + (" (qua khung cửa sổ sạch: cú cắt tay không có crop)" if punched else "")}
     # 2. The next scene's first shot, started earlier and held still into it.
     if _continuable(nxt, footage):
         source = str(nxt["source_id"])
         a, b = float(nxt["start"]) - seconds, float(nxt["start"])
         shot_start, _shot_end = _shot(footage.cuts(source), b)
-        crop = _crop_ok(nxt.get("crop"))
         fits = a >= shot_start + (SHOT_MARGIN if shot_start > 0 else 0.0) and a >= 0
-        if (fits and _framed(footage.windows(source), a, b, crop, footage.clean) and _clear(used.get(source, []), a, b, after=False)
-                and not footage.faults(source, a, b, crop)):
-            return {"tier": "lead_in", "source_id": source, "start": round(a, 3), "end": round(b, 3), "crop": crop,
-                    "zoom": [1.0, 1.0], "note": f"mở sớm cú máy đầu của {nxt['scene_id']}"}
+        for crop, punched in _drawn_crops(nxt, footage, source, a, b) if fits else ():
+            if (_framed(footage.windows(source), a, b, crop, footage.clean) and _clear(used.get(source, []), a, b, after=False)
+                    and not footage.faults(source, a, b, crop) and not runs_on(source, a, b, leads=True)):
+                note = f"mở sớm cú máy đầu của {nxt['scene_id']}"
+                return {"tier": "lead_in", "source_id": source, "start": round(a, 3), "end": round(b, 3), "crop": crop,
+                        "zoom": [1.0, 1.0],
+                        "note": note + (" (qua khung cửa sổ sạch: cú cắt tay không có crop)" if punched else "")}
     # Below, never the shot of the slice either side either: cutting back into it would be a jump cut.
-    beside: dict[str, list[tuple[float, float]]] = {}
-    for piece in (prev, nxt):
-        if piece and not piece.get("kind") and piece.get("source_id"):
-            beside.setdefault(str(piece["source_id"]), []).append(_shot(footage.cuts(str(piece["source_id"])), float(piece["start"])))
+    beside = _beside(prev, nxt, footage)
 
     def avoid(source: str, crop: list[float] | None) -> list[tuple[float, float]]:
         return [*footage.avoid(source, crop), *beside.get(source, [])]
@@ -1008,7 +1119,7 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
                 wa, wb = float(window[0]), float(window[1])
                 crop = _crop_ok(window[3:6])
                 start = _free_start(used.get(source, []), wa, wb, seconds, avoid(source, crop))
-                if start is None or footage.faults(source, start, start + seconds, crop):
+                if start is None or footage.faults(source, start, start + seconds, crop) or runs_on(source, start, start + seconds):
                     continue
                 zoom = float(window[2]) if len(window) > 2 else 1.0
                 if best is None or zoom < best[0] - 1e-6:
@@ -1019,6 +1130,13 @@ def pick_picture(plan: dict[str, Any], insert: Insert, footage: Footage, timelin
             zoom, start, source, crop = best
             return {"tier": tier, "source_id": source, "start": round(start, 3), "end": round(start + seconds, 3), "crop": crop,
                     "zoom": [1.0, 1.0 + PUSH], "note": "cửa sổ sạch chưa dùng của " + ("chương này" if tier == "chapter" else "phim")}
+    return None
+
+
+def _repeat(insert: Insert, footage: Footage, near: Sequence[dict[str, Any]],
+            avoid: Callable[[str, list[float] | None], list[tuple[float, float]]]) -> dict[str, Any]:
+    """``pick_picture``'s last tiers: footage shown before, the farthest first, framed tighter."""
+    seconds = insert.seconds
     # 5. Last resort: the footage shown farthest from here, framed tighter with a slow pull-out (never a freeze), from
     # its slice's start or the first moment within the slice that keeps the rules (what the plan showed, checked).
     far = sorted((piece for piece in near if str(piece["source_id"]) not in footage.unusable),
@@ -1100,8 +1218,13 @@ def footage_of(run_dir: Path, plan: dict[str, Any], *, still_ids: Iterable[str] 
         return cuts[source_id]
     clean = (plan.get("cinematic_framing_preset") or "") == "clean"
     faults, avoid, known = picture_rules(run_dir, plan, cuts_of)
+    sizes = visual.load_shot_sizes(run_dir)
+
+    def size_of(source_id: str, start: float, end: float) -> str:
+        from .variety import covering
+        return covering(sizes.get(source_id, ()), start, end)
     return Footage(windows_of, cuts_of, durations, frozenset(still_ids) | frozenset(screen_ids), clean, push, ken_burns_shot,
-                   ken_burns_slice, faults, avoid, known)
+                   ken_burns_slice, faults, avoid, known, size_of)
 
 
 def _hits(spans: Iterable[Sequence[Any]], start: float, end: float) -> bool:
