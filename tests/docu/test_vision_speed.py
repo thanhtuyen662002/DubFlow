@@ -428,7 +428,6 @@ class BlockTests(unittest.TestCase):
         self.assertEqual(filmqa._blocks([]), [])
 
 
-@unittest.skipUnless(FFMPEG, "needs FFmpeg")
 class FilmDecodeTests(unittest.TestCase):
     def test_check_film_decodes_on_the_cpu(self):
         # #1295: on the Iris Xe the GPU decoder took 3.4 times the CPU's wall time for the cut scan.
@@ -440,6 +439,7 @@ class FilmDecodeTests(unittest.TestCase):
                 self.assertIs(filmqa._decoder(Path("ffmpeg"), Path("film.mp4")), probe.return_value)
 
 
+@unittest.skipUnless(FFMPEG, "needs FFmpeg")
 class FramesAtTests(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
