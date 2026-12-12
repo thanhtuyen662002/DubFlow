@@ -245,7 +245,7 @@ FULL_BECAUSE = {
     "none": "chưa có lần kiểm tra nào lưu lại những gì nó đã xem (các lần kiểm tra trước tính năng này không lưu)",
     "film": "tùy chọn dựng (đồ họa, phụ đề), chữ của phim, kịch bản hoặc độ dài phim đã đổi từ lần kiểm tra trước",
     "checks": "lần kiểm tra trước không chạy {checks}",
-    "most": "phần lớn phim đã đổi ({share:.0%})",
+    "most": "phần lớn phim đã đổi ({share:.0%}){detail}",
     "plan": "bản dựng này không có kế hoạch hình ảnh",
 }
 
@@ -323,8 +323,16 @@ def check_basis(run: Path, film: Path, plan: dict[str, Any], duration: float, in
     whole = {"script": plan.get("script_sha256"), "graphics": plan.get("graphics"), "narration": plan.get("duration"),
              "film": round(float(duration), 2), "intended": sorted(intended),
              "options": {key: options.get(key) for key in ("graphics", "captions", "caption_size")}}
-    marks = sorted(_mark(piece) for scene in plan.get("scenes", []) for piece in scene.get("slices", []) if isinstance(piece, dict))
-    return {"film": _mark(whole), "slices": marks}
+    pieces = [piece for scene in plan.get("scenes", []) for piece in scene.get("slices", []) if isinstance(piece, dict)]
+    # "pictures": the entries that decide what a slice shows (PICTURE), so its tier or a flag does not make it new.
+    return {"film": _mark(whole), "slices": sorted(_mark(piece) for piece in pieces),
+            "pictures": sorted(_picture_mark(piece) for piece in pieces)}
+
+
+def _picture_mark(piece: dict[str, Any]) -> str:
+    """The mark of what a slice shows (``PICTURE``): its tier, duration (end - start) or flags left out (the
+    Fehmarnbelt film, 2026-12-12: only_changed re-read most of the film)."""
+    return _mark({key: piece.get(key) for key in PICTURE})
 
 
 def last_check(run: Path) -> tuple[Path, dict[str, Any]] | None:
@@ -376,11 +384,13 @@ def plan_partial(run: Path, plan: dict[str, Any], basis: dict[str, Any], checks:
     absent = [name for name in needed if filmqa.REPORT_KEYS[name] not in report]
     if absent:
         return None, FULL_BECAUSE["checks"].format(checks=", ".join(absent))
-    seen = set(before.get("slices") or [])
+    # A check saved before "pictures" was recorded compares whole entries, as it did then.
+    marker = _picture_mark if isinstance(before.get("pictures"), list) else _mark
+    seen = set(before.get("pictures") if marker is _picture_mark else before.get("slices") or [])
     wanted = set(named)
     changed = []
     for scene_id, index, piece in sorted(pieces, key=lambda item: float(item[2].get("at") or 0.0)):
-        if _mark(piece) in seen and (scene_id, index) not in wanted:
+        if marker(piece) in seen and (scene_id, index) not in wanted:
             continue
         at = float(piece.get("at") or 0.0)
         changed.append({"scene_id": scene_id, "index": index, "at": round(at, 3), "until": round(at + _length(piece), 3),
@@ -389,7 +399,10 @@ def plan_partial(run: Path, plan: dict[str, Any], basis: dict[str, Any], checks:
     answered, _read = filmqa.regions(spans, duration)
     share = sum(b - a for a, b in answered) / duration if duration > 0 else 1.0
     if share > PARTIAL_MOST:
-        return None, FULL_BECAUSE["most"].format(share=share)
+        examples = ", ".join(f"{item['scene_id']}#{item['index']}" for item in changed[:6])
+        return None, FULL_BECAUSE["most"].format(share=share, detail=(
+            f": {len(changed)}/{len(pieces)} lát cắt khác lần kiểm tra trước, như {examples}; lập lại kế hoạch chọn lại cả "
+            "các lát sau lát đầu tiên đổi"))
     return {"spans": spans, "previous": report,
             "report": {"since": str(path), "since_checked_at": report.get("checked_at"), "changed": changed[:400]}}, None
 
@@ -549,7 +562,7 @@ def plan_baseline(run: Path, film: Path, *, plan: dict[str, Any], inserts: Seque
     answered, _read = filmqa.regions(filmqa.joined([*spans, *words]), duration)
     share = sum(b - a for a, b in answered) / duration if duration > 0 else 1.0
     if share > PARTIAL_MOST:
-        return None, FULL_BECAUSE["most"].format(share=share)
+        return None, FULL_BECAUSE["most"].format(share=share, detail="")
     mapped = [[round(lo + by, 3), round(hi + by, 3)] for lo, hi, by in segments]
     inherited = [[round(a, 3), round(b, 3)] for lo, hi in mapped for a, b in filmqa._parts(lo, hi, answered, False) if b - a > 1e-3]
     return {"spans": spans, "text_spans": words, "previous": {**filmqa.carried_report(report, segments)},

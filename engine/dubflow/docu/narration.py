@@ -186,6 +186,37 @@ def pace(scenes: Sequence[dict[str, Any]], duration: float, film: str = "en") ->
             "target_words_per_minute": WORDS_PER_MINUTE.get(film, WORDS_PER_MINUTE["en"])}
 
 
+# A narration further than this share from the project's target_minutes is said in narrate's result (the Fehmarnbelt
+# film, 2026-12-12: 1,483 words read in 8:42 against 10 minutes, unsaid). Speeds a suggestion keeps inside.
+TARGET_SLACK = 0.05
+SPEED_RANGE = (0.5, 2.0)
+
+
+def pace_warning(timeline: dict[str, Any], target_minutes: float) -> dict[str, Any] | None:
+    """How far the narration misses ``target_minutes`` and what would bring it there: the words to add or cut at the
+    pace it was read (word_delta), or the speed that reads these words in that time, its pauses kept as measured
+    (speech scales with the speed, pauses do not). None when it is within TARGET_SLACK."""
+    duration, target = float(timeline.get("duration") or 0.0), float(target_minutes or 0) * 60
+    found = timeline.get("pace") if isinstance(timeline.get("pace"), dict) else {}
+    if duration <= 0 or target <= 0 or abs(duration - target) <= TARGET_SLACK * target:
+        return None
+    words, overall = int(found.get("words") or 0), found.get("overall_words_per_minute")
+    speech = float(found.get("speech_seconds") or 0.0)
+    pauses = max(0.0, duration - speech)
+    speed = float(timeline.get("speed") or 1.0)
+    delta = round(target * float(overall) / 60) - words if overall else None
+    wanted = round(min(SPEED_RANGE[1], max(SPEED_RANGE[0], speed * speech / (target - pauses))), 2) \
+        if speech > 0 and target > pauses else None
+    short = duration < target
+    message = (f"Lời đọc dài {duration / 60:.1f} phút, mục tiêu {target_minutes:g} phút: "
+               + (f"{'thêm' if short else 'bớt'} khoảng {abs(delta)} từ ở nhịp đã đọc" if delta is not None else "")
+               + (f", hoặc đọc lại với speed ≈ {wanted:g} (giọng cloud: ElevenLabs 0.7–1.2, Vibi 0.5–2.0)"
+                  if wanted is not None and abs(wanted - speed) >= 0.01 else ""))
+    return {"narration_minutes": round(duration / 60, 2), "target_minutes": target_minutes, "words": words,
+            "words_per_minute": found.get("words_per_minute"), "target_words_per_minute": found.get("target_words_per_minute"),
+            "word_delta": delta, "speed": speed, "suggested_speed": wanted, "message": message}
+
+
 def plan(script: dict[str, Any], language: NarrationLanguage = ENGLISH, film: str = "en") -> list[Piece]:
     """The synthesis requests, refused when a scene is not written in the voice's language (#1175). ``film`` is the
     project's language (#1183): a German film is split into German sentences and spoken with its numbers in words."""

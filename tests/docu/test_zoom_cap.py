@@ -61,6 +61,11 @@ class HandCropTests(unittest.TestCase):
             self.assertIn("1.43x, quá max_zoom 1.3x", close["zoom_warning"])
             fine = mcp_tools.replace_clip(run, "sc_003", 0, "src_01", 30.0, {"x": 0.1, "y": 0.1, "size": 0.8})
             self.assertNotIn("zoom_warning", fine)
+            # 1 / 1.3 written to 4 decimals (1.30005x) and to the hint's 3 (1.3004x) are at the cap, not past it.
+            for size in (0.7692, 0.769):
+                at_cap = mcp_tools.replace_clip(run, "sc_003", 0, "src_01", 30.0, {"x": 0.1, "y": 0.1, "size": size})
+                self.assertNotIn("zoom_warning", at_cap, size)
+            self.assertTrue(visual.zooms_past(0.768, 1.3))
             cuts = mcp_tools.edit_scene_cuts(run, [{"scene_id": "sc_001", "cuts": [
                 {"source_id": "src_01", "start": 10, "length": 2, "crop": {"x": 0.05, "y": 0.0, "size": 0.68}},
                 {"source_id": "src_02", "start": 3, "crop": {"x": 0.0, "y": 0.0, "size": 0.9}}]}])

@@ -49,6 +49,9 @@ GIVE_UP = 3
 TIMEOUT = 8.0
 USER_AGENT = "DubFlow documentary map (desktop app)"
 RECIPE = "map-flyin-v1"
+# The place name on the fly-in: at most this many characters, set at LABEL_SIZE px and down to LABEL_SMALLEST of it
+# on at most two lines inside the frame's margins (``graphics.fit_text``).
+LABEL_MAX, LABEL_SIZE, LABEL_SMALLEST, LABEL_MARGIN = 200, 62, 0.55, 96
 
 Fetch = Callable[[str, float], bytes]
 
@@ -59,7 +62,9 @@ def target(script: dict[str, Any]) -> dict[str, Any] | None:
     label = ""
     if isinstance(value, dict):
         lat, lon = value.get("lat"), value.get("lng", value.get("lon"))
-        label = str(value.get("location_name") or "").strip()[:60]
+        # Kept whole: the HUD sets a long name smaller and on two lines (the Fehmarnbelt film, 2026-12-12: 64
+        # characters were cut to "…Lolland, Denm"). LABEL_MAX only bounds a runaway value.
+        label = " ".join(str(value.get("location_name") or "").split())[:LABEL_MAX]
     elif isinstance(value, (list, tuple)) and len(value) >= 2:
         lat, lon = value[0], value[1]
     else:
@@ -344,7 +349,9 @@ def hud_ass(lat: float, lon: float, label: str, seconds: float, bar: int, *, sat
     rows.append(graphics.event(0.1, end, f"{{\\an7\\pos(96,{top + 12})\\fs26\\1c{graphics.colour(TEAL)}{SHADE}\\fad(250,200)}}{graphics.escape(source)}", "Mono", 4))
     rows.append(graphics.event(0.5, end, f"{{\\an1\\pos(96,{bottom - 64})\\fs34\\1c{graphics.colour(AMBER)}{SHADE}\\fad(300,200)}}{graphics.escape(readout(lat, lon, language))}", "Mono", 4))
     if label:
-        rows.append(graphics.event(0.8, end, f"{{\\an1\\pos(96,{bottom - 108})\\fs62\\b1\\1c{graphics.colour(WHITE)}{SHADE}\\fad(350,200)}}{graphics.escape(label.upper())}", "Head", 4))
+        text, size = graphics.fit_text(label.upper(), LABEL_SIZE, WIDTH - 2 * LABEL_MARGIN, lines=2, smallest=LABEL_SMALLEST,
+                                       bold=True)
+        rows.append(graphics.event(0.8, end, f"{{\\an1\\pos({LABEL_MARGIN},{bottom - 108})\\fs{size}\\b1\\1c{graphics.colour(WHITE)}{SHADE}\\fad(350,200)}}{text}", "Head", 4))
     rows.append(graphics.event(0.5, end, f"{{\\an3\\pos({WIDTH - 96},{bottom - 18})\\fs22\\1c&HC0C8C8&{SHADE}\\fad(300,200)}}{graphics.escape(CREDIT if satellite else words['coordinates'])}", "Mono", 4))
     # The altitude readout falls with the camera.
     steps = max(1, int(seconds / 0.2))

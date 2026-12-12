@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from engine.dubflow.docu import mcp_tools
-from engine.dubflow.docu.project import DocuError
+from engine.dubflow.docu.project import DocuError, load_spec, spec_path
 from engine.dubflow.mcp import outputs, profiles, voices
 
 ELEVEN = {"provider": "elevenlabs", "voice_id": "VR6AewLTigWG4xSOukaG", "voice_name": "Arnold", "model_id": "eleven_turbo_v2_5"}
@@ -186,7 +186,19 @@ class ToolRunTests(unittest.TestCase):
         (run / ".dubflow-work" / "narration" / "status.json").write_text(json.dumps({"state": "COMPLETED", "message": "Xong"}), encoding="utf-8")
         failed, found = call(project=str(run), voice="am_michael", request=made["request"])
         self.assertFalse(failed, found)
-        self.assertEqual((found["request_state"], found["state"], found["next"]), ("STARTED", "COMPLETED", "plan_visuals"))
+        self.assertEqual((found["request_state"], found["state"], found["next"]), ("COMPLETED", "COMPLETED", "plan_visuals"))
+        self.assertNotIn("pace_warning", found)
+        # The Fehmarnbelt film (2026-12-12): 1,483 words in 8:42 against the project's target, said with what would fix it.
+        minutes = load_spec(spec_path(run)).target_minutes
+        (run / "master_audio_timeline.json").write_text(json.dumps({"duration": minutes * 60 * 0.87, "speed": 1.0, "pace": {
+            "words": 1483, "speech_seconds": minutes * 60 * 0.8, "words_per_minute": 184.0, "overall_words_per_minute": 170.5,
+            "target_words_per_minute": 150}}), encoding="utf-8")
+        failed, found = call(project=str(run), voice="am_michael", request=made["request"])
+        self.assertLess(found["pace_warning"]["suggested_speed"], 1.0)
+        self.assertGreater(found["pace_warning"]["word_delta"], 0)
+        failed, why = call(project=str(run), voice="am_michael", voice_service="elevenlabs", voice_key=1, speed=1.5)
+        self.assertTrue(failed)
+        self.assertIn("từ 0.7 đến 1.2", why)
         failed, why = call(project=str(run), voice="am_michael", voice_key=1)
         self.assertTrue(failed)
         self.assertIn("lời đọc phim tài liệu", why)

@@ -176,9 +176,15 @@ def apply_overrides(run_dir: Path, plan: dict[str, Any]) -> list[str]:
                 or abs(float(cut.get("start", -1)) - float(scene["start"])) > 1e-3 or abs(float(cut.get("end", -1)) - float(scene["end"])) > 1e-3):
             dropped += len(pieces) if isinstance(pieces, list) else 1
             continue
+        # A map, route or data slide kept in the hand cut comes back as the picture drawn there, as when it was cut (a
+        # satellite map has no source: the Fehmarnbelt film, 2026-12-12, lost its hand cuts of sc_002 and sc_004 on a
+        # new plan), while the new plan still draws it.
+        drawn = {("saved", index): piece for index, piece in enumerate(pieces) if isinstance(piece, dict)
+                 and piece.get("kind") in GENERATED_KINDS and str(piece.get("ref")) in graphics}
         try:
-            items = [{**piece, "from": None} for piece in pieces]
-            kept = _edited_scene(scene, items, {}, durations)
+            items = [{**piece, "from": ["saved", index] if ("saved", index) in drawn else None}
+                     for index, piece in enumerate(pieces)]
+            kept = _edited_scene(scene, items, drawn, durations)
         except (DocuError, AttributeError, TypeError, ValueError):
             dropped += len(pieces)
             continue
@@ -902,9 +908,29 @@ def _source_cuts(run_dir: Path, source_id: str) -> list[float]:
         return []
 
 
+def refresh_flow(run_dir: Path, plan: dict[str, Any]) -> None:
+    """The plan's flow summary (splits, jumps, repeats) again after a hand edit, with the sources' shot cuts (the
+    Fehmarnbelt film, 2026-12-12: inspect_timeline_state's plan_flow still counted the cuts edited away)."""
+    if "flow" not in plan:
+        return
+    shown = {piece["source_id"] for scene in plan.get("scenes", []) for piece in scene.get("slices", [])
+             if isinstance(piece, dict) and isinstance(piece.get("source_id"), str)}
+    plan["flow"] = continuity.analyse(plan, {source_id: _source_cuts(run_dir, source_id) for source_id in shown})["summary"]
+
+
 def zoom_cap(run_dir: Path) -> float:
     """The project's max_zoom plan option (#1271): no crop of the clean framing zooms closer."""
     return float(planopts.load(run_dir)["max_zoom"])
+
+
+# A hand crop's size as written (4 decimals) for 1 / max_zoom: 0.7692 for 1.3x is 1.30005x, not past the cap (#1289's
+# film, 2026-12-12: a false zoom_warning). Half a thousandth of zoom; the hint's 3-decimal size (0.769) is inside too.
+ZOOM_SLACK = 5e-4
+
+
+def zooms_past(size: float, cap: float) -> bool:
+    """Whether a crop of ``size`` (its width as a fraction of the frame's) zooms past ``cap``."""
+    return 1 / float(size) > cap + ZOOM_SLACK
 
 
 def clean_crop(run_dir: Path, plan: dict[str, Any], source_id: str, start: float, end: float) -> list[float] | None:
@@ -1406,6 +1432,7 @@ def edit_slices(run_dir: Path, request: Any) -> dict[str, Any]:
                     piece.pop(key, None)
     for scene_id, pieces in edited.items():
         scenes[scene_id]["slices"] = pieces
+    refresh_flow(run_dir, plan)
     write_json(plan_path, plan)
     saved = load_overrides(run_dir)
     if saved["script_sha256"] != plan.get("script_sha256"):
@@ -1536,12 +1563,15 @@ def _hold(timed: list[dict[str, Any]], index: int) -> str:
 
 
 # The cold open (#1257): a take this long at most, from the hook's footage, moving at least matcher.PAN frame widths a
-# second, and a first scene long enough for it and two slices after it.
+# second, and a first scene long enough for it and two slices after it. A shorter first scene keeps one slice after the
+# take, shortened down to COLD_OPEN_LENGTH[0] (the Fehmarnbelt film, 2026-12-12: a 5.3 s first scene had no cold open).
 COLD_OPEN_NONE = ("Không có cảnh mở đầu (cold_open auto): cảnh quay của phần mở đầu không có đoạn sạch, không quay từ "
                   "trên cao, đủ 3 s và có chuyển động máy; gắn cỡ cảnh (set_shot_sizes) hoặc chọn cảnh bằng "
                   "{source_id, start, length}")
 COLD_OPEN_SOURCE = "Không có cảnh mở đầu: {source} không phải nguồn video trong kế hoạch, hoặc đoạn {start}–{end} s vượt quá nguồn"
 COLD_OPEN_SHORT = "Không có cảnh mở đầu: cảnh đầu phim chỉ dài {slot:.1f} s, cần ít nhất {need:.1f} s"
+COLD_OPEN_SHORTENED = ("Cảnh mở đầu rút còn {length:.1f} s (chọn {chosen:.1f} s) và chỉ một lát cắt sau nó: cảnh đầu phim chỉ dài "
+                       "{slot:.1f} s")
 
 
 def _motion(source: matcher.Source, start: float, end: float) -> float:
@@ -1597,12 +1627,20 @@ def cold_open(choice: Any, script: dict[str, Any], scenes: list[matcher.Scene], 
             return None, [COLD_OPEN_NONE]
         take = best[1]
     source = sources[take["source_id"]]
+    minimum = matcher.shortest(scenes[0].max_slice)
+    slot = scenes[0].end - scenes[0].start
+    notes: list[str] = []
+    if slot < take["length"] + 2 * minimum - 1e-9:
+        # One slice after the take, the take no longer than leaves room for it (a sub-stretch of a checked take).
+        length = round(min(take["length"], slot - minimum), 3)
+        if length < planopts.COLD_OPEN_LENGTH[0] - 1e-9:
+            return None, [COLD_OPEN_SHORT.format(slot=slot, need=planopts.COLD_OPEN_LENGTH[0] + minimum)]
+        if length < take["length"] - 1e-9:
+            notes.append(COLD_OPEN_SHORTENED.format(length=length, chosen=take["length"], slot=slot))
+            take["length"] = length
     end = take["start"] + take["length"]
-    need = take["length"] + 2 * matcher.shortest(scenes[0].max_slice)
-    if scenes[0].end - scenes[0].start < need - 1e-9:
-        return None, [COLD_OPEN_SHORT.format(slot=scenes[0].end - scenes[0].start, need=need)]
     take.update({"size": source.size(take["start"], end) or None, "motion": round(_motion(source, take["start"], end), 3)})
-    return take, []
+    return take, notes
 
 
 def add_graphics(scenes: list[matcher.Scene], script: dict[str, Any], timeline: dict[str, Any], place: dict[str, Any] | None,
@@ -2028,6 +2066,8 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
                        for scene, slices, notes in planned],
             "graphics": graphics,
             **({"cold_open": cold} if cold else {}),
+            # Why a cold open the options ask for is not there (the Fehmarnbelt film: it was skipped without a word).
+            **({"cold_open_skipped": cold_warnings[0]} if cold is None and cold_warnings else {}),
             "warnings": warnings,
         }
         if clean_mode:

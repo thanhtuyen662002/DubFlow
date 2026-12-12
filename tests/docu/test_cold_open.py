@@ -119,10 +119,16 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(warnings, [])
         for wrong in ({**TAKE, "source_id": "src_09"}, {**TAKE, "source_id": "src_06"}, {**TAKE, "start": 58.0}):
             self.assertEqual(visual.cold_open(wrong, _script(), scenes, sources, kinds)[0], None)
-        short = [matcher.Scene("sc_001", 0.0, 6.0, ())]
-        none, why = visual.cold_open(TAKE, _script(), short, sources, kinds)
+        # A first scene too short for two slices after the take keeps one (6.0 s: the 4 s take and 2 s), shortening the
+        # take when it must (5.3 s: 3.5 s and 1.8 s), down to 3 s; shorter still, no cold open, and why.
+        kept, notes = visual.cold_open(TAKE, _script(), [matcher.Scene("sc_001", 0.0, 6.0, ())], sources, kinds)
+        self.assertEqual((kept["length"], notes), (4.0, []))
+        shortened, notes = visual.cold_open(TAKE, _script(), [matcher.Scene("sc_001", 0.0, 5.3, ())], sources, kinds)
+        self.assertEqual((shortened["start"], shortened["length"]), (30.0, 3.5))
+        self.assertIn("rút còn 3.5 s (chọn 4.0 s)", notes[0])
+        none, why = visual.cold_open(TAKE, _script(), [matcher.Scene("sc_001", 0.0, 4.5, ())], sources, kinds)
         self.assertIsNone(none)
-        self.assertIn("6.0 s", why[0])
+        self.assertIn("4.5 s, cần ít nhất 4.8 s", why[0])
         self.assertEqual(visual.cold_open("off", _script(), scenes, sources, kinds), (None, []))
 
 
@@ -218,6 +224,7 @@ class WiringTests(unittest.TestCase):
             plan = self.run_plan(run)
             self.assertNotIn("cold_open", plan)
             self.assertIn(visual.COLD_OPEN_NONE, plan["warnings"])
+            self.assertEqual(plan["cold_open_skipped"], visual.COLD_OPEN_NONE)
             self.assertEqual(plan["scenes"][0]["slices"][0]["at"], 0.0)
 
 

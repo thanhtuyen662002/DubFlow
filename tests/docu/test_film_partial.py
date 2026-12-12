@@ -205,6 +205,18 @@ class CheckFilmTests(unittest.TestCase):
         result = self.check(only_changed=True)
         self.assertEqual(result["mode"], "full")
         self.assertTrue(result["full_because"].startswith("phần lớn phim"), result["full_because"])
+        self.assertIn("lát cắt khác lần kiểm tra trước, như sc_001#0", result["full_because"])
+
+    def test_a_new_tier_or_flag_is_not_a_change_of_picture(self):
+        # The Fehmarnbelt film (2026-12-12): only_changed re-read most of the film after a new plan.
+        self.check(cuts=[5.0, 5.1])
+        plan = _plan(*PIECES)
+        for scene in plan["scenes"]:
+            for piece in scene["slices"]:
+                piece.update(tier=3, flags=["held"], duration=round(piece["end"] - piece["start"], 3))
+        self.save_plan(plan)
+        result = self.check(cuts=[], only_changed=True)
+        self.assertEqual((result["mode"], result["partial"]["changed_slices"]), ("partial", 0))
 
     def test_a_check_the_last_report_did_not_run_is_run_on_the_whole_film(self):
         self.check(cuts=[5.0, 5.1])

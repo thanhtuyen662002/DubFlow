@@ -31,6 +31,20 @@ class MapTests(unittest.TestCase):
         self.assertEqual(mapgen.altitude(850.0, "de"), "HÖHE   850 M")
         self.assertEqual(mapgen.altitude(12_345.0), "ALT  12.3 KM")
 
+    def test_a_long_place_name_is_set_smaller_never_cut(self):
+        # The Fehmarnbelt film (2026-12-12): 64 characters were cut to "…Lolland, Denm".
+        name = "Fehmarnbelt tunnel element factory, Rødbyhavn, Lolland, Denmark"
+        place = mapgen.target({"target_Coordinates_3D": {"lat": 54.643, "lng": 11.383, "location_name": name}})
+        self.assertEqual(place["label"], name)
+        hud = mapgen.hud_ass(54.643, 11.383, name, 4.0, 0, satellite=True)
+        line = next(row for row in hud.splitlines() if "LOLLAND" in row)
+        self.assertIn("DENMARK", line)
+        size = int(line.split("\\fs", 1)[1].split("\\", 1)[0])
+        self.assertTrue("\\N" in line or size < mapgen.LABEL_SIZE, line)  # two lines, or smaller: inside the frame
+        self.assertGreaterEqual(size, int(mapgen.LABEL_SIZE * mapgen.LABEL_SMALLEST))
+        short = mapgen.hud_ass(30.39, 114.89, "Baihetan", 4.0, 0, satellite=True)
+        self.assertIn("\\fs62\\b1", short, "a name that fits keeps its size")
+
     def test_the_hud_speaks_the_films_language(self):
         german = mapgen.hud_ass(30.39, 114.89, "Baihetan", 4.0, 0, satellite=True, language="de")
         for words in ("SATELLITENBILD  //  ESRI WORLD IMAGERY", "ZIEL ERFASST", "HÖHE", "114,8900° O", mapgen.CREDIT):
