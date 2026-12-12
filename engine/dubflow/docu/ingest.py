@@ -36,6 +36,8 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from engine.dubflow.media import hwdecode
+
 FRAME_SCAN = "frame_scan.json"
 FRAME_RECIPE = "frame-scan-v2"
 FRAME_W, FRAME_H = 384, 216
@@ -139,6 +141,46 @@ def _runs(mask: Sequence[bool]) -> list[tuple[int, int]]:
     return found
 
 
+def _window_medians(d: Any, count: int, one: Callable[[int], tuple[int, int]],
+                    two: Callable[[int], tuple[int, int]] | None = None, rows: int = 4096) -> Any:
+    """float32 median of ``d[one(i)]`` (joined with ``d[two(i)]``) for each frame i: where every window has its full
+    length, whole blocks of windows at once (``np.median`` along an axis gives each row's median as it gives one
+    window's); near the ends, one window at a time as before (#1289)."""
+    import numpy as np
+    from numpy.lib.stride_tricks import sliding_window_view
+
+    def single(i: int) -> Any:
+        a, b = one(i)
+        part = d[a:b]
+        if two is not None:
+            c, e = two(i)
+            part = np.concatenate([part, d[c:e]])
+        return np.median(part)
+
+    middle = count // 2
+    a, b = one(middle)
+    widths = [b - a] + ([two(middle)[1] - two(middle)[0]] if two is not None else [])
+    full = [i for i in range(count)
+            if one(i)[1] - one(i)[0] == widths[0] and one(i)[0] >= 0 and one(i)[1] <= count
+            and (two is None or (two(i)[1] - two(i)[0] == widths[1] and two(i)[1] <= count))]
+    out = np.empty(count, np.float32)
+    inside = np.zeros(count, bool)
+    if full and min(widths) > 0:
+        lo, hi = full[0], full[-1]
+        if full == list(range(lo, hi + 1)):
+            views = [sliding_window_view(d, widths[0])] + ([sliding_window_view(d, widths[1])] if two is not None else [])
+            for start in range(lo, hi + 1, rows):
+                block = range(start, min(hi + 1, start + rows))
+                parts = [views[0][[one(i)[0] for i in block]]]
+                if two is not None:
+                    parts.append(views[1][[two(i)[0] for i in block]])
+                out[start:block.stop] = np.median(np.concatenate(parts, axis=1) if len(parts) > 1 else parts[0], axis=1)
+            inside[lo:hi + 1] = True
+    for i in np.flatnonzero(~inside):
+        out[i] = single(int(i))
+    return out
+
+
 def events(y: Any, s: Any, d: Any, fps: float, cuts: Sequence[float] = (), times: Any = None
            ) -> list[tuple[int, int, str]]:
     """(first frame, last frame, kind) of every flat run with its fade, flash, dip, jump, transition and judder.
@@ -170,29 +212,41 @@ def events(y: Any, s: Any, d: Any, fps: float, cuts: Sequence[float] = (), times
             high += 1
         found.append((low, high, "flat"))
     widest = max(1, int(round(FLASH_MAX * fps)))
+    # Every window of ``width`` frames between two frames of about the same brightness, all brighter (a flash) or all
+    # darker (a dip) than their middle: whole arrays per width, in the order the frame-by-frame loop found them (#1289:
+    # that loop was most of a re-plan). y - mid rounds the same way for every y, so the window's lowest (highest) frame
+    # decides "all": the same events, bit for bit.
+    low_run = high_run = None
     for width in range(1, widest + 1):
-        for first in range(1, count - width):
-            left, right = y[first - 1], y[first + width]
-            if abs(left - right) > FLASH_SIDES:
-                continue
-            off = y[first:first + width] - (left + right) / 2
-            if (off > FLASH).all():
-                found.append((first, first + width - 1, "flash"))
-            elif (off < -FLASH).all():
-                found.append((first, first + width - 1, "dip"))
+        if count - width <= 1:
+            break
+        tail = y[width - 1:count - 1]  # frame first + width - 1 for each first in 0..count - width - 1
+        low_run = tail.copy() if low_run is None else np.minimum(low_run[:len(tail)], tail)
+        high_run = tail.copy() if high_run is None else np.maximum(high_run[:len(tail)], tail)
+        firsts = np.arange(1, count - width)
+        left, right = y[firsts - 1], y[firsts + width]
+        middle = (left + right) / 2
+        sided = ~(np.abs(left - right) > FLASH_SIDES)
+        flash = sided & ((low_run[firsts] - middle) > FLASH)
+        dip = sided & ~flash & ((high_run[firsts] - middle) < -FLASH)
+        for first in np.flatnonzero(flash | dip):
+            at = int(firsts[first])
+            found.append((at, at + width - 1, "flash" if flash[first] else "dip"))
     # A jump into or out of a flat run, a flash or a dip is that event's own edge.
     edged = np.zeros(count + 1, bool)
     for first, last, _kind in found:
         edged[first:last + 2] = True
     half = max(1, int(round(fps / 2)))
-    around = np.array([np.median(d[max(1, i - half):i + half + 1]) for i in range(count)], np.float32)
+    around = _window_medians(d, count, lambda i: (max(1, i - half), i + half + 1))
     for index in range(1, count):
         if d[index] >= JUMP and d[index] >= JUMP_RATIO * max(float(around[index]), 1.0) and not at_cut[index] \
                 and not edged[index]:
             found.append((index, index, "jump"))
     span = max(3, int(round(2 * fps)))
-    calm = np.array([np.median(np.concatenate([d[max(1, i - span):max(1, i - 3)], d[i + 3:i + span]]) if count > 6 else [0.0])
-                     for i in range(count)], np.float32)
+    if count > 6:
+        calm = _window_medians(d, count, lambda i: (max(1, i - span), max(1, i - 3)), lambda i: (i + 3, i + span))
+    else:
+        calm = np.zeros(count, np.float32)
     fast = d >= np.maximum(TRANSITION_D, TRANSITION_RATIO * calm)
     longest = TRANSITION_MAX * fps
     for first, last in _runs(fast):
@@ -364,25 +418,24 @@ def boxes(mask: Any) -> list[list[float]]:
 
 # ------------------------------------------------------------------------------------------------------------ scan
 def gray_frames(ffmpeg: Path, video: Path) -> Iterator[Any]:
-    """Every frame of ``video`` as FFmpeg decodes it, grey, ``FRAME_W`` × ``FRAME_H`` (one output, one pipe)."""
+    """Every frame of ``video`` as FFmpeg decodes it, grey, ``FRAME_W`` × ``FRAME_H`` (one output, one pipe); decoded
+    on the GPU when it gives the same frames (#1289, ``hwdecode``)."""
+    yield from hwdecode.resilient(lambda decode: _gray_frames(ffmpeg, video, decode), hwdecode.for_video(ffmpeg, video))
+
+
+def _gray_frames(ffmpeg: Path, video: Path, decode: hwdecode.Decode | None) -> Iterator[Any]:
     import numpy as np
 
-    command = [str(ffmpeg), "-nostdin", "-v", "error", "-i", str(video), "-an", "-sn", "-dn", "-vf",
-               f"scale={FRAME_W}:{FRAME_H}:flags=area,format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]
+    command = [str(ffmpeg), "-nostdin", "-v", "error", *hwdecode.inputs(decode), "-i", str(video), "-an", "-sn", "-dn",
+               "-vf", hwdecode.chain(decode, f"scale={FRAME_W}:{FRAME_H}:flags=area,format=gray"),
+               "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1"]
     size = FRAME_W * FRAME_H
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                               bufsize=size * 4,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
-    try:
-        while True:
-            data = process.stdout.read(size)
-            if len(data) < size:
-                break
-            yield np.frombuffer(data, np.uint8).reshape(FRAME_H, FRAME_W)
-    finally:
-        process.stdout.close()
-        process.kill()
-        process.wait()
+
+    def take(stream: Any) -> Any:
+        data = stream.read(size)
+        return np.frombuffer(data, np.uint8).reshape(FRAME_H, FRAME_W) if len(data) == size else None
+
+    yield from hwdecode.read(command, decode, take, bufsize=size * 4)
 
 
 def frame_times(ffmpeg: Path, video: Path) -> list[float] | None:

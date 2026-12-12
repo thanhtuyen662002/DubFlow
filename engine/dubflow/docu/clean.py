@@ -24,9 +24,6 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-import subprocess
-import sys
-import tempfile
 from typing import Any, Callable, Iterator, Sequence
 
 ZMAX = 1.3
@@ -516,12 +513,27 @@ def read_ppm_header(stream: Any) -> tuple[int, int] | None:
 
 
 def frames(ffmpeg: Path, video: Path, vf: str, *, start: float | None = None, length: float | None = None,
-           passthrough: bool = False, inputs: Sequence[str] = (), check: bool = False) -> Iterator[Any]:
-    """RGB frames (numpy arrays) of ``video`` through the filter ``vf``, as FFmpeg decodes them. ``passthrough``: each
-    frame the filter keeps once, never repeated to fill a constant rate (``vf`` drops frames with ``select``).
-    ``inputs``: FFmpeg input options (before ``-i``). ``check``: an FFmpeg that fails (a filter it refuses, a video it
-    cannot open) raises ``RuntimeError`` when its frames end, instead of ending them as if the video had."""
+           passthrough: bool = False, inputs: Sequence[str] = (), check: bool = False, drop: str = "",
+           gpu: bool = False) -> Iterator[Any]:
+    """RGB frames (numpy arrays) of ``video`` through the filter ``drop`` then ``vf``, as FFmpeg decodes them.
+    ``passthrough``: each frame the filter keeps once, never repeated to fill a constant rate (``vf`` drops frames with
+    ``select``). ``inputs``: FFmpeg input options (before ``-i``). ``check``: an FFmpeg that fails (a filter it
+    refuses, a video it cannot open) raises ``RuntimeError`` when its frames end, instead of ending them as if the
+    video had. ``gpu``: decoded on the GPU when that gives the same frames (#1289, ``hwdecode``); ``drop`` (frame
+    choosing filters only: fps, select on times) then runs before the frames come back from the GPU."""
+    from engine.dubflow.media import hwdecode
+
+    decode = hwdecode.for_video(ffmpeg, video) if gpu else None
+    yield from hwdecode.resilient(
+        lambda chosen: _frames(ffmpeg, video, hwdecode.chain(chosen, vf, drop=drop), start=start, length=length,
+                               passthrough=passthrough, inputs=[*inputs, *hwdecode.inputs(chosen)], check=check,
+                               decode=chosen), decode)
+
+
+def _frames(ffmpeg: Path, video: Path, vf: str, *, start: float | None, length: float | None, passthrough: bool,
+            inputs: Sequence[str], check: bool, decode: Any) -> Iterator[Any]:
     import numpy as np
+    from engine.dubflow.media import hwdecode
 
     command = [str(ffmpeg), "-nostdin", "-v", "error", *inputs]
     if start is not None:
@@ -533,31 +545,17 @@ def frames(ffmpeg: Path, video: Path, vf: str, *, start: float | None = None, le
     if passthrough:
         command += ["-fps_mode", "passthrough"]
     command += ["-c:v", "ppm", "-f", "image2pipe", "pipe:1"]
-    errors = tempfile.TemporaryFile() if check else subprocess.DEVNULL  # a file: FFmpeg never waits on a full pipe
-    try:
-        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=errors, stdin=subprocess.DEVNULL,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
-        try:
-            while True:
-                header = read_ppm_header(process.stdout)
-                if header is None:
-                    break
-                width, height = header
-                data = process.stdout.read(width * height * 3)
-                if len(data) < width * height * 3:
-                    break
-                yield np.frombuffer(data, np.uint8).reshape(height, width, 3)
-            if check and process.wait() != 0:
-                errors.seek(0)
-                said = errors.read()[-600:].decode("utf-8", "replace").strip()
-                raise RuntimeError(f"FFmpeg failed ({process.returncode}) reading {video.name}: {said}")
-        finally:
-            process.stdout.close()
-            process.kill()
-            process.wait()
-    finally:
-        if check:
-            errors.close()
+
+    def take(stream: Any) -> Any:
+        header = read_ppm_header(stream)
+        if header is None:
+            return None
+        width, height = header
+        data = stream.read(width * height * 3)
+        return np.frombuffer(data, np.uint8).reshape(height, width, 3) if len(data) == width * height * 3 else None
+
+    # FFmpeg's messages go to a file when kept: it never waits on a full pipe.
+    yield from hwdecode.read(command, decode, take, check=check, name=video.name)
 
 
 def detect(scanner: Any, rgb: Any) -> list[list[float]]:
@@ -610,7 +608,7 @@ def scan(video: Path, *, ffmpeg: Path, scanner: Callable[[], Any], cache: Path, 
     expected = max(1.0, (duration or 0) * SCAN_FPS)
 
     def sampled() -> Iterator[Any]:
-        for rgb in frames(ffmpeg, video, f"fps={SCAN_FPS:g},scale={SCAN_WIDTH}:-2"):
+        for rgb in frames(ffmpeg, video, f"scale={SCAN_WIDTH}:-2", drop=f"fps={SCAN_FPS:g}", gpu=True):
             if cancelled():
                 raise Cancelled()
             yield rgb

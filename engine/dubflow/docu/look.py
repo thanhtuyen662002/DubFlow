@@ -168,29 +168,31 @@ def read_pgm_header(stream: Any) -> tuple[int, int] | None:
 
 
 def frames(ffmpeg: Path, video: Path, fps: float, width: int) -> Iterator[Any]:
-    """Grey frames of ``video``, ``fps`` a second, at most ``width`` wide (never upscaled)."""
-    import subprocess
-    import sys
-    import numpy as np
+    """Grey frames of ``video``, ``fps`` a second, at most ``width`` wide (never upscaled); decoded on the GPU when it
+    gives the same frames (#1289)."""
+    from engine.dubflow.media import hwdecode
 
-    command = [str(ffmpeg), "-nostdin", "-v", "error", "-i", str(video), "-an", "-sn", "-dn", "-vf",
-               f"fps={fps:g},scale='min(iw,{width})':-2:flags=area,format=gray", "-c:v", "pgm", "-f", "image2pipe", "pipe:1"]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
-    try:
-        while True:
-            header = read_pgm_header(process.stdout)
-            if header is None:
-                break
-            w, h = header
-            data = process.stdout.read(w * h)
-            if len(data) < w * h:
-                break
-            yield np.frombuffer(data, np.uint8).reshape(h, w)
-    finally:
-        process.stdout.close()
-        process.kill()
-        process.wait()
+    yield from hwdecode.resilient(lambda decode: _frames(ffmpeg, video, fps, width, decode),
+                                  hwdecode.for_video(ffmpeg, video))
+
+
+def _frames(ffmpeg: Path, video: Path, fps: float, width: int, decode: Any) -> Iterator[Any]:
+    import numpy as np
+    from engine.dubflow.media import hwdecode
+
+    command = [str(ffmpeg), "-nostdin", "-v", "error", *hwdecode.inputs(decode), "-i", str(video), "-an", "-sn", "-dn",
+               "-vf", hwdecode.chain(decode, f"scale='min(iw,{width})':-2:flags=area,format=gray", drop=f"fps={fps:g}"),
+               "-c:v", "pgm", "-f", "image2pipe", "pipe:1"]
+
+    def take(stream: Any) -> Any:
+        header = read_pgm_header(stream)
+        if header is None:
+            return None
+        w, h = header
+        data = stream.read(w * h)
+        return np.frombuffer(data, np.uint8).reshape(h, w) if len(data) == w * h else None
+
+    yield from hwdecode.read(command, decode, take)
 
 
 def identity_of(video: Path) -> dict[str, Any]:
@@ -328,33 +330,34 @@ def layout_of(frames: bytes | None) -> Layout | None:
 
 def layout_frames(ffmpeg: Path, video: Path, cancelled: Callable[[], bool]) -> bytes:
     """``video``'s RGB layout thumbnails, ``LAYOUT_FPS`` a second, concatenated; ValueError when FFmpeg fails or
-    decodes nothing (never cached)."""
-    import subprocess
-    import sys
+    decodes nothing (never cached). Decoded on the GPU when it gives the same frames (#1289)."""
+    from engine.dubflow.media import hwdecode
+
+    return hwdecode.run_or_cpu(lambda decode: _layout_frames(ffmpeg, video, cancelled, decode),
+                               hwdecode.for_video(ffmpeg, video))
+
+
+def _layout_frames(ffmpeg: Path, video: Path, cancelled: Callable[[], bool], decode: Any) -> bytes:
+    from engine.dubflow.media import hwdecode
     from engine.dubflow.product.job import Cancelled
 
-    command = [str(ffmpeg), "-nostdin", "-v", "error", "-i", str(video), "-an", "-sn", "-dn", "-vf",
-               f"fps={LAYOUT_FPS:g},scale={LAYOUT_W}:{LAYOUT_H}:flags=area,format=rgb24", "-f", "rawvideo", "pipe:1"]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
+    command = [str(ffmpeg), "-nostdin", "-v", "error", *hwdecode.inputs(decode), "-i", str(video), "-an", "-sn", "-dn",
+               "-vf", hwdecode.chain(decode, f"scale={LAYOUT_W}:{LAYOUT_H}:flags=area,format=rgb24",
+                                     drop=f"fps={LAYOUT_FPS:g}"), "-f", "rawvideo", "pipe:1"]
+    if cancelled():
+        raise Cancelled()
     chunks: list[bytes] = []
     try:
-        while True:
+        for chunk in hwdecode.read(command, decode, lambda stream: stream.read(LAYOUT_W * LAYOUT_H * 3 * 64) or None,
+                                   check=True, name=video.name):
+            chunks.append(chunk)
             if cancelled():
                 raise Cancelled()
-            chunk = process.stdout.read(LAYOUT_W * LAYOUT_H * 3 * 64)
-            if not chunk:
-                break
-            chunks.append(chunk)
-        code = process.wait()
-    finally:
-        process.stdout.close()
-        if process.poll() is None:
-            process.kill()
-        process.wait()
+    except RuntimeError as error:
+        raise ValueError(f"FFmpeg gave no colour layout for {video.name} ({error})") from error
     data = b"".join(chunks)
-    if code or len(data) < LAYOUT_W * LAYOUT_H * 3:
-        raise ValueError(f"FFmpeg gave no colour layout for {video.name} (exit {code})")
+    if len(data) < LAYOUT_W * LAYOUT_H * 3:
+        raise ValueError(f"FFmpeg gave no colour layout for {video.name}")
     return data
 
 

@@ -58,6 +58,7 @@ import subprocess
 import sys
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from engine.dubflow.media import hwdecode
 from engine.dubflow.ocr.runtime import ordered_map
 
 from . import clean, continuity, sheets
@@ -267,11 +268,25 @@ def scene_cuts(ffmpeg: Path, film: Path, threshold: float = CUT_THRESHOLD,
     found: set[float] = set()
     for seek, length in ([(None, None)] if windows is None else [_grid(a, b)[1:] for a, b, *_ in windows]):
         span = [] if seek is None else ["-ss", f"{seek:.3f}", "-t", f"{length:.3f}"]
-        result = subprocess.run([str(ffmpeg), "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-reinit_filter", "0",
-                                 *span, "-i", str(film), "-an", "-vf",
-                                 f"scale=480:-2,scdet=threshold={threshold:g}:sc_pass=1,metadata=print", "-f", "null", "-"],
-                                check=True, capture_output=True, creationflags=_flags())
-        found |= {round((seek or 0.0) + t, 3) for t in parse_scdet(result.stderr.decode("utf-8", errors="replace"))}
+
+        def log(chosen: hwdecode.Decode | None) -> str:
+            try:
+                result = subprocess.run([str(ffmpeg), "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-reinit_filter",
+                                         "0", *hwdecode.inputs(chosen), *span, "-i", str(film), "-an", "-vf",
+                                         hwdecode.chain(chosen, f"scale=480:-2,scdet=threshold={threshold:g}:sc_pass=1,"
+                                                                "metadata=print"), "-f", "null", "-"],
+                                        check=True, capture_output=True, creationflags=_flags())
+            except subprocess.CalledProcessError as error:
+                if chosen is None:
+                    raise
+                raise hwdecode.Failed(str(error)) from error
+            if chosen is not None and hwdecode.CHANGE in result.stderr:
+                # The GPU decoder changed part-way: FFmpeg rebuilt scdet there, so the CPU reads it again.
+                raise hwdecode.Failed("the GPU decoder changed")
+            return result.stderr.decode("utf-8", errors="replace")
+
+        # Decoded on the GPU when it gives the same frames (#1289): the same cuts.
+        found |= {round((seek or 0.0) + t, 3) for t in parse_scdet(hwdecode.run_or_cpu(log, hwdecode.for_video(ffmpeg, film)))}
     return sorted(found)
 
 
@@ -319,7 +334,8 @@ def every_frame_text(ffmpeg: Path, film: Path, detector: Any, skip: Sequence[Seq
     count = 0
 
     def shown(first: float, seek: float | None, length: float | None) -> Iterator[tuple[float, Any]]:
-        for index, rgb in enumerate(clean.frames(ffmpeg, film, f"scale={TEXT_WIDTH}:-2", start=seek, length=length)):
+        for index, rgb in enumerate(clean.frames(ffmpeg, film, f"scale={TEXT_WIDTH}:-2", start=seek, length=length,
+                                                 gpu=True)):
             if cancelled():
                 raise Cancelled()
             yield first + index / FPS, rgb
@@ -380,7 +396,7 @@ def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Calla
         terms = "+".join(f"eq(n,{n - base})" for n in block)
         # The length limits what is read (an input option): ``select`` passes too few frames for an output limit.
         length = round((block[-1] + 1) / FPS - seek, 3)
-        frames = clean.frames(ffmpeg, film, f"select='{terms}'", start=seek, passthrough=True,
+        frames = clean.frames(ffmpeg, film, "null", drop=f"select='{terms}'", gpu=True, start=seek, passthrough=True,
                               inputs=("-reinit_filter", "0", "-t", f"{length:.3f}"), check=True)
         try:
             for got, rgb in enumerate(frames):
@@ -615,31 +631,26 @@ def black_bars(ffmpeg: Path, film: Path, skip: Sequence[Sequence[float]] = (),
 
     width, height = 960, 540
     hits: list[tuple[float, dict[str, int]]] = []
+
+    def bars(span: list[str], decode: hwdecode.Decode | None) -> Iterator[Any]:
+        yield from hwdecode.read([str(ffmpeg), "-nostdin", "-v", "error", *hwdecode.inputs(decode), *span, "-i", str(film),
+                                  "-an", "-vf", hwdecode.chain(decode, f"scale={width}:{height},format=gray",
+                                                               drop=f"fps={BAR_FPS}"), "-f", "rawvideo", "-"],
+                                 decode, lambda stream: (lambda data: data if len(data) == width * height else None)(
+                                     stream.read(width * height)))
+
     for first, seek, length in _spans(windows):
         span = [] if seek is None else ["-ss", f"{seek:.3f}", "-t", f"{length:.3f}"]
-        process = subprocess.Popen([str(ffmpeg), "-nostdin", "-v", "error", *span, "-i", str(film), "-an", "-vf",
-                                    f"fps={BAR_FPS},scale={width}:{height},format=gray", "-f", "rawvideo", "-"],
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                                   creationflags=_flags())
-        try:
-            index = 0
-            while True:
-                data = process.stdout.read(width * height)
-                if len(data) < width * height:
-                    break
-                if cancelled():
-                    raise Cancelled()
-                t = round(first + index / BAR_FPS, 3)
-                index += 1
-                if _skipped(t, skip):
-                    continue
-                edges = bar_edges(np.frombuffer(data, np.uint8).reshape(height, width))
-                if edges:
-                    hits.append((t, edges))
-        finally:
-            process.stdout.close()
-            process.kill()
-            process.wait()
+        # Decoded on the GPU when it gives the same frames (#1289).
+        for index, data in enumerate(hwdecode.resilient(lambda decode: bars(span, decode), hwdecode.for_video(ffmpeg, film))):
+            if cancelled():
+                raise Cancelled()
+            t = round(first + index / BAR_FPS, 3)
+            if _skipped(t, skip):
+                continue
+            edges = bar_edges(np.frombuffer(data, np.uint8).reshape(height, width))
+            if edges:
+                hits.append((t, edges))
     intervals: list[dict[str, Any]] = []
     for t, edges in hits:
         if intervals and t - intervals[-1]["end"] <= 1.5 / BAR_FPS:
@@ -684,23 +695,25 @@ def frame_look(gray: Any) -> tuple[float, float, float]:
 
 def gray_frames(ffmpeg: Path, film: Path, width: int = 1920, height: int = 1080, *, start: float | None = None,
                 length: float | None = None) -> Iterator[Any]:
-    """Every frame of ``film`` (``length`` s of it from the seek ``start``) as a grey ``height`` x ``width`` array."""
+    """Every frame of ``film`` (``length`` s of it from the seek ``start``) as a grey ``height`` x ``width`` array;
+    decoded on the GPU when it gives the same frames (#1289)."""
+    yield from hwdecode.resilient(lambda decode: _gray_frames(ffmpeg, film, width, height, start, length, decode),
+                                  hwdecode.for_video(ffmpeg, film))
+
+
+def _gray_frames(ffmpeg: Path, film: Path, width: int, height: int, start: float | None, length: float | None,
+                 decode: hwdecode.Decode | None) -> Iterator[Any]:
     import numpy as np
 
     span = [] if start is None else ["-ss", f"{start:.3f}", "-t", f"{length:.3f}"]
-    process = subprocess.Popen([str(ffmpeg), "-nostdin", "-v", "error", *span, "-i", str(film), "-an", "-vf",
-                                f"scale={width}:{height}:flags=area,format=gray", "-f", "rawvideo", "-"],
-                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, creationflags=_flags())
-    try:
-        while True:
-            data = process.stdout.read(width * height)
-            if len(data) < width * height:
-                break
-            yield np.frombuffer(data, np.uint8).reshape(height, width)
-    finally:
-        process.stdout.close()
-        process.kill()
-        process.wait()
+
+    def take(stream: Any) -> Any:
+        data = stream.read(width * height)
+        return np.frombuffer(data, np.uint8).reshape(height, width) if len(data) == width * height else None
+
+    yield from hwdecode.read([str(ffmpeg), "-nostdin", "-v", "error", *hwdecode.inputs(decode), *span, "-i", str(film),
+                              "-an", "-vf", hwdecode.chain(decode, f"scale={width}:{height}:flags=area,format=gray"),
+                              "-f", "rawvideo", "-"], decode, take)
 
 
 def _median(values: Sequence[float]) -> float | None:

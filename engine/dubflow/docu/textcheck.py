@@ -96,15 +96,22 @@ def slice_rate(seconds: float) -> float | None:
     return None if seconds < SHORT_SLICE else SLICE_FPS
 
 
-def window_filter(width: int, height: int, crop: Sequence[float] | None, fps: float | None) -> str:
-    """Only the crop window (the whole 16:9 frame without one), at most ``MAX_SIDE`` wide, ``fps`` frames a second
-    (None: every frame, at most ``EVERY_MAX`` a second)."""
+def window_parts(width: int, height: int, crop: Sequence[float] | None, fps: float | None) -> tuple[str, str]:
+    """(the frames chosen, the picture read) of ``window_filter``: choosing frames by their times only, the first part
+    may run before the second, on the GPU's frames (#1289)."""
     w, h, x, y = clean.crop_pixels(width, height, crop or [0.0, 0.0, 1.0])
     scale = f",scale={MAX_SIDE}:-2" if w > MAX_SIDE else ""
     if fps is None:
         gap = 1 / EVERY_MAX - 0.004
-        return f"crop={w}:{h}:{x}:{y}{scale},select='isnan(prev_selected_t)+gte(t-prev_selected_t,{gap:.4f})'"
-    return f"crop={w}:{h}:{x}:{y}{scale},fps={fps:g}"
+        return f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{gap:.4f})'", f"crop={w}:{h}:{x}:{y}{scale}"
+    return f"fps={fps:g}", f"crop={w}:{h}:{x}:{y}{scale}"
+
+
+def window_filter(width: int, height: int, crop: Sequence[float] | None, fps: float | None) -> str:
+    """Only the crop window (the whole 16:9 frame without one), at most ``MAX_SIDE`` wide, ``fps`` frames a second
+    (None: every frame, at most ``EVERY_MAX`` a second)."""
+    drop, picture = window_parts(width, height, crop, fps)
+    return f"{picture},{drop}"
 
 
 def read_window(video: Path, size: Sequence[int], start: float, end: float, crop: Sequence[float] | None, *,
@@ -115,10 +122,11 @@ def read_window(video: Path, size: Sequence[int], start: float, end: float, crop
     from engine.dubflow.ocr.runtime import ordered_map
     from engine.dubflow.product.job import Cancelled
 
-    vf = window_filter(int(size[0]), int(size[1]), crop, fps)
+    drop, picture = window_parts(int(size[0]), int(size[1]), crop, fps)
 
     def shown() -> Iterator[Any]:
-        for rgb in clean.frames(ffmpeg, video, vf, start=max(0.0, start), length=max(0.05, end - start), passthrough=fps is None):
+        for rgb in clean.frames(ffmpeg, video, picture, drop=drop, gpu=True, start=max(0.0, start),
+                                length=max(0.05, end - start), passthrough=fps is None):
             if cancelled():
                 raise Cancelled()
             yield rgb

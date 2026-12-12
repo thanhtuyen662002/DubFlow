@@ -109,30 +109,30 @@ def read_ppm_header(stream: Any) -> tuple[int, int] | None:
 
 
 def frames(ffmpeg: Path, video: Path, fps: float) -> Iterator[Any]:
-    """RGB frames of ``video``, ``fps`` a second, scaled to fit 640 x 640."""
-    import subprocess
-    import sys
-    import numpy as np
+    """RGB frames of ``video``, ``fps`` a second, scaled to fit 640 x 640; decoded on the GPU when it gives the same
+    frames (#1289)."""
+    from engine.dubflow.media import hwdecode
 
-    command = [str(ffmpeg), "-nostdin", "-v", "error", "-i", str(video), "-an", "-sn", "-dn", "-vf",
-               f"fps={fps:g},scale={SIZE}:{SIZE}:force_original_aspect_ratio=decrease:flags=area", "-c:v", "ppm",
-               "-f", "image2pipe", "pipe:1"]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
-    try:
-        while True:
-            header = read_ppm_header(process.stdout)
-            if header is None:
-                break
-            width, height = header
-            data = process.stdout.read(width * height * 3)
-            if len(data) < width * height * 3:
-                break
-            yield np.frombuffer(data, np.uint8).reshape(height, width, 3)
-    finally:
-        process.stdout.close()
-        process.kill()
-        process.wait()
+    yield from hwdecode.resilient(lambda decode: _frames(ffmpeg, video, fps, decode), hwdecode.for_video(ffmpeg, video))
+
+
+def _frames(ffmpeg: Path, video: Path, fps: float, decode: Any) -> Iterator[Any]:
+    import numpy as np
+    from engine.dubflow.media import hwdecode
+
+    command = [str(ffmpeg), "-nostdin", "-v", "error", *hwdecode.inputs(decode), "-i", str(video), "-an", "-sn", "-dn",
+               "-vf", hwdecode.chain(decode, f"scale={SIZE}:{SIZE}:force_original_aspect_ratio=decrease:flags=area",
+                                     drop=f"fps={fps:g}"), "-c:v", "ppm", "-f", "image2pipe", "pipe:1"]
+
+    def take(stream: Any) -> Any:
+        header = read_ppm_header(stream)
+        if header is None:
+            return None
+        width, height = header
+        data = stream.read(width * height * 3)
+        return np.frombuffer(data, np.uint8).reshape(height, width, 3) if len(data) == width * height * 3 else None
+
+    yield from hwdecode.read(command, decode, take)
 
 
 def identity_of(video: Path) -> dict[str, Any]:

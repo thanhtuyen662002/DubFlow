@@ -20,6 +20,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 
 from engine.dubflow import resources
 from engine.dubflow.media import encoders as h264
+from engine.dubflow.media import hwdecode
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
 from . import (archives, audiolib, automix, clean, cta, graphics, infographic, mapgen, motion, overlays, routemap,
                safezone, soundscape, stills)
@@ -388,8 +389,14 @@ def slice_argv(ffmpeg: Path, video: Path, start: float, frames: int, graph: str,
     ``span``: the seconds of source a paced slice reads (#1201)."""
     tags = BT709_TAGS if TO_BT709 in graph else ()
     limit = ["-t", f"{span:.6f}"] if span is not None else []
-    return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-y", *h264.decode_args(encoder), "-ss", f"{start:.6f}", *limit,
-            "-i", str(video),
+    # Decoded on the GPU when that gives the CPU decoder's frames (#1289): the same picture into the same encoder. NVENC
+    # keeps its own CUDA decode.
+    decode = None if encoder == h264.NVENC else hwdecode.for_video(ffmpeg, video)
+    if decode is not None:
+        graph = graph.replace("[0:v]", f"[0:v]{decode.download()},", 1)
+    # On the GPU, FFmpeg logs at info level: a decoder change part-way shows in its log (``_encode``).
+    return [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error" if decode is None else "info", "-y", *h264.decode_args(encoder),
+            *hwdecode.inputs(decode), "-ss", f"{start:.6f}", *limit, "-i", str(video),
             "-filter_complex", graph, "-map", "[video]", "-an", "-frames:v", str(frames),
             *h264.film_args(encoder), *tags, *resources.ffmpeg_thread_args(), "-r", str(FPS), "-video_track_timescale", "15360",
             "-movflags", "+faststart", "-f", "mp4", str(output)]
@@ -1104,16 +1111,27 @@ def _finish(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
 
 def _encode(runner: Callable, encoders: Sequence[str], current: str, work: Path, cancelled: Callable[[], bool],
             argv: Callable[[str], list[str]], partial: Path, output: Path) -> str:
-    """Encode with the current encoder; on a failure, the next one (Media Foundation is missing on some systems)."""
+    """Encode with the current encoder; on a failure, the next one (Media Foundation is missing on some systems). A
+    failure decoding on the GPU first tries the same encoder again with the CPU decoding (#1289), and so does a GPU
+    run whose decoder changed part-way (``hwdecode.changed``: its frames after that may differ from the CPU's)."""
     order = [current] + [name for name in encoders if name != current]
     last: Exception | None = None
     for name in order:
-        try:
-            runner(argv(name), work, cancelled)
-        except ProductError as error:
-            last = error
-            partial.unlink(missing_ok=True)
-            continue
-        partial.replace(output)
-        return name
+        command = argv(name)
+        while True:
+            try:
+                runner(command, work, cancelled)
+            except ProductError as error:
+                last = error
+                partial.unlink(missing_ok=True)
+                if hwdecode.drop_gpu(command):
+                    command = argv(name)
+                    continue
+                break
+            if hwdecode.changed(command, work / "ffmpeg-error.log") and hwdecode.drop_gpu(command):
+                partial.unlink(missing_ok=True)
+                command = argv(name)
+                continue
+            partial.replace(output)
+            return name
     raise DocuError("Không mã hóa được video bản nháp") from last

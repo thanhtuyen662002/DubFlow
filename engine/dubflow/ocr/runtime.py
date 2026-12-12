@@ -33,6 +33,10 @@ DEVICES = ("auto", "cpu", "openvino", "openvino-gpu", "openvino-cpu")
 # What ``auto`` (the default) means. On an Iris Xe the GPU beside the CPU sped no phase up by more than a few
 # percent and cost a GPU compile per process (ADR-0077), so the GPU is asked for, not assumed.
 AUTO = "openvino-cpu"
+# ... except for the text detector (#1289): on the GPU alone it gives the same boxes for 55-63% fewer CPU seconds
+# (the clean scan and verify_clean_plan on a copy of the Fehmarnbelt project), the CPU's scarcest resource when two
+# documentary jobs share it; without a usable GPU it runs on the CPU as before.
+DETECTOR_AUTO = "openvino-gpu"
 # A session of a frame model gets this many threads; more sessions run side by side when the budget allows.
 SESSION_THREADS = 4
 MAX_WORKERS = 6
@@ -278,17 +282,18 @@ def openvino_core(app_root: Path, model_root: Path) -> Any:
 
 
 def pool(model_path: Path, threads: int, *, app_root: Path | None = None, model_root: Path | None = None,
-         gpu: bool = True) -> tuple[Any, Placement]:
+         gpu: bool = True, auto: str = AUTO) -> tuple[Any, Placement]:
     """A session pool of the model at ``model_path`` for a budget of ``threads`` CPU threads, placed by
     ``DUBFLOW_VISION_DEVICE`` (``auto``: see ``AUTO``): ``openvino-cpu`` runs it with OpenVINO on the CPU, ``openvino``
     on an Intel GPU and the CPU at once, ``openvino-gpu`` on the GPU, ``cpu`` on ONNX Runtime's CPU build, which is
     also what any failure falls back to (with the reason). OpenVINO needs the install's ``app_root`` (its pinned
-    manifest) and ``model_root`` (where its pack is kept); ``gpu=False`` keeps the model off the GPU."""
+    manifest) and ``model_root`` (where its pack is kept); ``gpu=False`` keeps the model off the GPU; ``auto``: what
+    ``auto`` means for this model."""
     from engine.dubflow.accelerator.nvidia import AcceleratorUnavailable
     from .openvino_c import OpenVinoError
 
     wanted = wanted_device()
-    wanted = AUTO if wanted == "auto" else wanted
+    wanted = auto if wanted == "auto" else wanted
     reason = None
     name = Path(model_path).name
     if wanted != "cpu" and app_root is not None and model_root is not None:
@@ -326,7 +331,7 @@ def text_detector(model_path: Path, ffmpeg: Path | None = None, *, threads: int 
     from .textdet import TextDetector
 
     sessions, placement = pool(model_path, budget(4) if threads is None else threads, app_root=app_root,
-                               model_root=model_root)
+                               model_root=model_root, auto=DETECTOR_AUTO)
     return TextDetector(sessions, workers=placement.workers, ffmpeg=ffmpeg, placement=placement)
 
 

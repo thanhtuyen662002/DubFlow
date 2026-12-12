@@ -306,9 +306,12 @@ def main(argv: list[str] | None = None) -> int:
             result = {"state": "COMPLETED", "message": "", **exported}
         elif args.command == "render":
             from engine.dubflow.media import encoders as h264
-            result = roughcut.run(args.run_dir, load_spec(spec_path(args.run_dir)), ffmpeg=args.ffmpeg,
-                                  probe=lambda video: roughcut.probe_display(args.ffprobe, video),
-                                  encoders=h264.h264_encoders(args.ffmpeg))
+            from . import stagetime
+            with stagetime.Stage("render_rough_cut", args.run_dir) as stage:  # #1289
+                result = roughcut.run(args.run_dir, load_spec(spec_path(args.run_dir)), ffmpeg=args.ffmpeg,
+                                      probe=lambda video: roughcut.probe_display(args.ffprobe, video),
+                                      encoders=h264.h264_encoders(args.ffmpeg))
+            result = {**result, "timing": stage.timing}
             print(json.dumps(result, ensure_ascii=True))
             return 0 if result.get("state") == "COMPLETED" else 1
         elif args.command == "cta-voice":
@@ -320,7 +323,13 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(result, ensure_ascii=True))
             return 0 if result.get("state") == "COMPLETED" else 1
         elif args.command in ("narrate", "plan"):
-            result = _narrate(args) if args.command == "narrate" else _plan(args)
+            if args.command == "narrate":
+                result = _narrate(args)
+            else:
+                from . import stagetime
+                with stagetime.Stage("plan_visuals", args.run_dir) as stage:  # #1289
+                    result = _plan(args)
+                result = {**result, "timing": stage.timing}
             print(json.dumps(result, ensure_ascii=True))
             return 0 if result.get("state") == "COMPLETED" else 1
         else:
