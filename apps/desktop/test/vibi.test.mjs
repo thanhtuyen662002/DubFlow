@@ -7,7 +7,7 @@ import {
   keyState, keysTotal, parseKeyChecks, promoteCheck, keyPlan, KEY_CHOICES, toolVoice, useVoice, VIBI_USES,
 } from "../src/features/vibi/model.ts";
 import { creditsArgs, creditsReport, parseCreditsRequests } from "../src/features/vibi/credits.ts";
-import { parseAgentRuns, RUN_KEYS, runCommand, startedReport } from "../src/features/vibi/agent_runs.ts";
+import { parseAgentRuns, RUN_KEYS, runCommand, startedReport, withSpeed } from "../src/features/vibi/agent_runs.ts";
 
 // Oscar's Mega Projects recipe is the ElevenLabs default and sits inside its own ranges.
 const fresh = defaultSettings("elevenlabs", { voice_id: "VR6AewLTigWG4xSOukaG", name: "Arnold", preview_url: "https://x/a.mp3" });
@@ -216,6 +216,12 @@ assert.deepEqual(runCommand(runs[1], off, false),
 assert.deepEqual(runCommand(runs[2], off, false),
   { command: "docu_narrate", args: { dir: "D:/Phim", voice: "am_michael", speed: 1, vibi: settingsFor(fresh, "documentary"), vibiPlan: { service: "elevenlabs" } } });
 assert.match(runCommand(runs[2], { ...off, settings: minimax }, false).refused, /MiniMax/);
+// An agent's narrate speed reads the cloud voice at it (the Fehmarnbelt film), inside the service's range; 1 keeps the profile's.
+const slower = { ...runs[2], request: { ...runs[2].request, speed: 0.86 } };
+assert.equal(runCommand(slower, off, false).args.vibi.speed, 0.86);
+assert.equal(runCommand({ ...slower, request: { ...slower.request, speed: 0.5 } }, off, false).args.vibi.speed, 0.7);
+assert.equal(withSpeed({ provider: "minimax", speed: 1 }, 1.6).speed, 1.6);
+assert.equal(withSpeed({ provider: "elevenlabs", speed: 0.9 }, 1).speed, 0.9);
 assert.match(runCommand(runs[1], { ...off, settings: null }, false).refused, /chưa chọn giọng đám mây/);
 assert.deepEqual(startedReport(runs[0], "D:/out/run-1").run, "D:/out/run-1");
 assert.equal(startedReport(runs[1], null).video, "D:/x/final_vi.mp4");

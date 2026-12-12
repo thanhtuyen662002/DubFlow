@@ -79,6 +79,60 @@ class SceneCutTests(unittest.TestCase):
         scene = state["chapters"][0]["scenes"][1]
         self.assertEqual((scene["cut_from"], scene["cut_to"], scene["slices"][1]["graphic"]), (6.0, 10.0, "map"))
 
+    def test_planned_indices_are_pinned_to_the_plan_they_were_read_from(self):
+        # The Fehmarnbelt film (2026-12-12): a cut list made on an older plan swapped the fly-in map for a duplicate.
+        revision = mcp_tools.inspect(self.run)["chapters"][0]["scenes"][1]["revision"]
+        self.assertEqual(revision, mcp_tools.scene_revision(_scene(self.run, "sc_002")))
+        pinned = {"scene_id": "sc_002", "revision": revision,
+                  "cuts": [{"source_id": "src_02", "start": 5, "length": 1}, {"planned": 1, "source_id": "src_01", "start": 20}]}
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        plan["scenes"][1]["slices"].reverse()  # a new plan: the map is slice 0 now
+        write_json(self.run / "visual_plan.json", plan)
+        with self.assertRaisesRegex(DocuError, "sc_002 đã đổi từ lần đọc có revision"):
+            mcp_tools.edit_scene_cuts(self.run, [pinned])
+        with self.assertRaisesRegex(DocuError, "giờ là src_01 từ 10 s, không phải src_01 từ 20 s"):
+            mcp_tools.edit_scene_cuts(self.run, [{**pinned, "revision": None}])
+        with self.assertRaisesRegex(DocuError, "không phải src_02"):
+            mcp_tools.edit_scene_cuts(self.run, [{"scene_id": "sc_002", "cuts": [{"planned": 0, "source_id": "src_02"}]}])
+        done = mcp_tools.edit_scene_cuts(self.run, [{"scene_id": "sc_002", "cuts": [
+            {"source_id": "src_02", "start": 5, "length": 1}, {"planned": 0, "source_id": "src_01", "start": 20}]}])
+        self.assertEqual(done["edited"][0]["revision"], mcp_tools.scene_revision(_scene(self.run, "sc_002")))
+        self.assertEqual(_scene(self.run, "sc_002")["slices"][1].get("kind"), "map")
+
+    def test_a_hand_cut_scene_with_a_satellite_map_survives_a_new_plan(self):
+        # The Fehmarnbelt film (2026-12-12): the satellite map has no source (""), and a new plan dropped the scene's cuts.
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        plan["scenes"][1]["slices"][1].update(source_id="", start=0.0, end=4.5)
+        write_json(self.run / "visual_plan.json", plan)
+        fresh = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        mcp_tools.edit_scene_cuts(self.run, [{"scene_id": "sc_002", "cuts": [
+            {"source_id": "src_02", "start": 5, "length": 1.5}, {"planned": 1}]}])
+        cut = _shape(_scene(self.run, "sc_002"))
+        self.assertEqual(visual.apply_overrides(self.run, fresh), [])
+        scene = next(item for item in fresh["scenes"] if item["scene_id"] == "sc_002")
+        self.assertEqual(_shape(scene), cut)
+        self.assertEqual((scene["slices"][1]["kind"], scene["slices"][1]["ref"]), ("map", "map_01"))
+        # A new plan without the map: the cut has no picture for that place, so the scene goes back to the plan's.
+        gone = json.loads(json.dumps(fresh))
+        gone["graphics"] = {}
+        gone["scenes"][1]["slices"] = plan["scenes"][1]["slices"][:1]
+        self.assertIn("không còn chỗ", visual.apply_overrides(self.run, gone)[0])
+
+    def test_hand_edits_keep_the_plan_flow_current(self):
+        # The Fehmarnbelt film (2026-12-12): inspect_timeline_state's plan_flow still counted cuts edited away.
+        from engine.dubflow.docu import continuity
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        plan["flow"] = {"stale": True}
+        write_json(self.run / "visual_plan.json", plan)
+        mcp_tools.edit_scene_cuts(self.run, [{"scene_id": "sc_003", "cuts": [{"source_id": "src_01", "start": 10.5}]}])
+        plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))
+        self.assertEqual(plan["flow"], continuity.analyse(plan, {})["summary"])
+        self.assertEqual(plan["flow"]["reused"], 1, "src_01 10.5 s on shows again what sc_002 shows")
+        plan["flow"] = {"stale": True}
+        write_json(self.run / "visual_plan.json", plan)
+        mcp_tools.replace_clip(self.run, "sc_003", 0, "src_02", 20.0)
+        self.assertNotIn("stale", mcp_tools.inspect(self.run)["plan_flow"])
+
     def test_cuts_that_take_out_a_map_or_data_slide_report_it(self):
         # #1173: a graphic no slice draws is not in the film; inspect and the cut tools say so.
         plan = json.loads((self.run / "visual_plan.json").read_text(encoding="utf-8"))

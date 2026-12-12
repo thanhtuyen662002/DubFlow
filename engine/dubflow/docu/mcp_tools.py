@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import copy
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -191,6 +192,7 @@ def inspect(run: Path) -> dict[str, Any]:
             scenes.append({"scene_id": scene["scene_id"], "narration": scene.get("narration_text"),
                            "start": timed.get("start"), "end": timed.get("slot_end"),
                            "cut_from": slots.get("start"), "cut_to": slots.get("end"),
+                           **({"revision": scene_revision(slots)} if slots else {}),
                            "slices": [{**_slice_state(i, piece),
                                        **({"risks": at_risk[(scene["scene_id"], i)]} if (scene["scene_id"], i) in at_risk else {})}
                                       for i, piece in enumerate(slots.get("slices", []))],
@@ -219,6 +221,7 @@ def inspect(run: Path) -> dict[str, Any]:
             **({"risks": {**report["summary"], "slices": report["slices"][:RISK_LIST]}} if report is not None else {}),
             "plan_warnings": plan.get("warnings", []), "plan_flow": plan.get("flow"), "subjects": plan.get("subjects"),
             **({"cold_open": plan["cold_open"]} if isinstance(plan.get("cold_open"), dict) else {}),
+            **({"cold_open_skipped": plan["cold_open_skipped"]} if plan.get("cold_open_skipped") else {}),
             **({"lower_thirds": _thirds_state(thirds, plan, visual.load_shot_marks(run))} if fresh else {}),
             "unplaced_graphics": roughcut.unplaced_graphics(plan), "pacing": visual.load_pacing(run),
             "plan_options": planopts.load(run), **_replan_state(run, plan), "chapters": chapters,
@@ -408,6 +411,13 @@ def _auto_crop(run: Path, plan: dict[str, Any], source_id: str, start: float, en
     return crop
 
 
+def scene_revision(scene: dict[str, Any]) -> str:
+    """The revision of a planned scene's slices: edit_scene_cuts refuses ``planned`` indices read from another (the
+    Fehmarnbelt film, 2026-12-12: a cut list made on an older plan put a duplicate on the fly-in map's place)."""
+    text = json.dumps(scene.get("slices", []), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
 def _plan(run: Path) -> dict[str, Any]:
     plan = _json(run / "visual_plan.json")
     if not isinstance(plan, dict) or not isinstance(plan.get("scenes"), list):
@@ -417,7 +427,7 @@ def _plan(run: Path) -> dict[str, Any]:
 
 def _cut_result(run: Path, saved: dict[str, Any], scene_ids: list[str]) -> dict[str, Any]:
     plan = _plan(run)
-    scenes = [{"scene_id": scene["scene_id"], "start": scene["start"], "end": scene["end"],
+    scenes = [{"scene_id": scene["scene_id"], "start": scene["start"], "end": scene["end"], "revision": scene_revision(scene),
                "slices": [_slice_state(i, piece) for i, piece in enumerate(scene["slices"])]}
               for scene in plan["scenes"] if scene["scene_id"] in scene_ids]
     return {**saved, "edited": scenes, **_unplaced(plan), "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi. Lập lại kế "
@@ -437,7 +447,7 @@ def _zoom_said(run: Path, request: list[dict[str, Any]], result: dict[str, Any])
     the clean framing fills in keep to it."""
     cap = visual.zoom_cap(run)
     over = [f"{item['scene_id']}#{index}" for item in request for index, piece in enumerate(item["slices"])
-            if piece.get("crop") and 1 / float(piece["crop"][2]) > cap + 1e-6]
+            if piece.get("crop") and visual.zooms_past(piece["crop"][2], cap)]
     if over:
         result["zoom_warning"] = (f"{len(over)} lát cắt có crop phóng quá max_zoom {cap:g}x ({', '.join(over[:8])}): hình có "
                                   "thể mềm; chọn khung lớn hơn nếu tránh được chữ")
@@ -465,6 +475,10 @@ def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
         cuts = item.get("cuts")
         if not isinstance(cuts, list) or not cuts or len(cuts) > visual.MAX_CUTS:
             raise DocuError(f"Cảnh {scene_id} cần 1–{visual.MAX_CUTS} đoạn cắt")
+        revision = item.get("revision")
+        if revision is not None and revision != scene_revision(scene):
+            raise DocuError(f"Cảnh {scene_id} đã đổi từ lần đọc có revision {revision} (giờ là {scene_revision(scene)}): "
+                            "đọc lại inspect_timeline_state rồi dựng lại danh sách cắt")
         at, after = float(scene["start"]), None
         pieces = []
         for number, cut in enumerate(cuts):
@@ -483,6 +497,15 @@ def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
                 if type(planned) is not int or not 0 <= planned < len(scene["slices"]):
                     raise DocuError(f"planned phải từ 0 đến {len(scene['slices']) - 1} (lát cắt của cảnh {scene_id} trong kế hoạch)")
                 original = scene["slices"][planned]
+                # A planned cut that also names its footage is pinned to it: a plan changed since is refused, not guessed.
+                given_start = cut.get("start")
+                if (cut.get("source_id") is not None and cut["source_id"] != original["source_id"]) or (
+                        isinstance(given_start, (int, float)) and not isinstance(given_start, bool)
+                        and abs(float(given_start) - float(original["start"])) > 0.05):
+                    raise DocuError(f"Lát cắt {planned} của cảnh {scene_id} giờ là {original['source_id']} từ "
+                                    f"{float(original['start']):g} s, không phải {cut.get('source_id') or original['source_id']}"
+                                    f"{f' từ {float(given_start):g} s' if isinstance(given_start, (int, float)) else ''}: "
+                                    "kế hoạch đã đổi, đọc lại inspect_timeline_state")
                 piece.update({"source_id": original["source_id"], "start": original["start"], "from": [scene_id, planned]})
                 if "cover" not in cut and original.get("cover"):
                     piece["cover"] = original["cover"]
@@ -665,6 +688,7 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
     if sizes:
         # A still put here gets the planner's motion (ADR-0071).
         visual.still_motions(run, plan, sizes)
+    visual.refresh_flow(run, plan)
     _publish(plan_path, plan)
     # Remembered, so a new plan (pacing, framing, a fresh scan) keeps the choice.
     work_dir(run).joinpath(visual.OVERRIDES + ".partial").unlink(missing_ok=True)
@@ -673,7 +697,7 @@ def replace_clip(run: Path, scene_id: str, slice_index: int, source_id: str, sta
               **({"sources_added": added} if added else {}), **({"risks": problems} if problems else {}),
               "note": "Dựng lại bản nháp (render_rough_cut) để thấy thay đổi; lập lại kế hoạch vẫn giữ lựa chọn này"}
     cap = visual.zoom_cap(run)
-    if chosen is not None and 1 / float(chosen[2]) > cap + 1e-6:
+    if chosen is not None and visual.zooms_past(chosen[2], cap):
         # A crop given by hand past the channel's cap (#1271): kept, as asked, but said.
         result["zoom_warning"] = (f"Crop phóng {1 / float(chosen[2]):.2f}x, quá max_zoom {cap:g}x của dự án: hình có thể mềm. "
                                   f"Chọn khung lớn hơn (size ≥ {1 / cap:.3f}) nếu tránh được chữ")

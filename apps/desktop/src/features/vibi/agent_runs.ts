@@ -51,6 +51,17 @@ export function parseAgentRuns(value: unknown): AgentRun[] {
   return runs;
 }
 
+/** A cloud voice's own speed range (ElevenLabs voice_settings, Vibi.pro). */
+const CLOUD_SPEEDS: Record<string, [number, number]> = { elevenlabs: [0.7, 1.2], vibi: [0.5, 2.0] };
+
+/** The cloud voice read at an agent's narrate speed instead of the profile's, inside its service's range; 1 or none
+ * keeps the profile's (the Fehmarnbelt film, 2026-12-12: the speed was not passed on, and Warren read 184 wpm). */
+export function withSpeed(settings: Record<string, unknown>, speed: unknown): Record<string, unknown> {
+  if (typeof speed !== "number" || !Number.isFinite(speed) || speed === 1) return settings;
+  const [low, high] = CLOUD_SPEEDS[settings.provider === "elevenlabs" ? "elevenlabs" : "vibi"];
+  return { ...settings, speed: Math.round(Math.min(high, Math.max(low, speed)) * 100) / 100 };
+}
+
 /** The command that starts a run and its arguments, or why the profile's voice cannot read it now. */
 export function runCommand(run: AgentRun, choice: VibiChoice, cpuOnly: boolean):
   { command: string; args: Record<string, unknown> } | { refused: string } {
@@ -67,7 +78,8 @@ export function runCommand(run: AgentRun, choice: VibiChoice, cpuOnly: boolean):
     const vibi = useVoice(choice, "documentary", job);
     if (!vibi) return refused;
     const plan = keyPlan(choice, { ...(run.voiceService !== "profile" ? { service: run.voiceService } : {}), ...(run.voiceKey ? { key: run.voiceKey } : {}) });
-    return { command: "docu_narrate", args: { dir: run.request.dir, voice: run.request.voice, speed: run.request.speed ?? 1, vibi, vibiPlan: plan } };
+    return { command: "docu_narrate", args: { dir: run.request.dir, voice: run.request.voice, speed: run.request.speed ?? 1,
+      vibi: withSpeed(vibi, run.request.speed), vibiPlan: plan } };
   }
   const voice = toolVoice(choice, run.kind, job);
   if (!("vibi" in voice)) return refused;

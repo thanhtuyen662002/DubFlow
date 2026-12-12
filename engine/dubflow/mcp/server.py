@@ -14,8 +14,8 @@ from typing import Any, Callable, TextIO
 
 from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, client_name, default_path
-from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, filmvoice, intake, mcp_tools, motion, overlays,
-                                 planopts, roughcut, screenrec, stagetime, stills, visual)
+from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, filmvoice, intake, mcp_tools, motion, narration,
+                                 overlays, planopts, roughcut, screenrec, stagetime, stills, visual)
 from engine.dubflow.docu import script as docu_script
 from engine.dubflow.docu.project import DocuError, load_spec, script_path, set_language, spec_path
 
@@ -78,6 +78,8 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
 # #1281: the settings profile a documentary is narrated with.
 _FILM_PROFILE = {"type": "string", "description": "The settings profile (id p-… or name, from list_profiles) whose cloud voice "
                                                   "narrates this film, kept with the project; default the active profile"}
+# A cloud voice's own speed range (ElevenLabs voice_settings, Vibi.pro), as the app's agent runs keep to it.
+CLOUD_SPEEDS = {"elevenlabs": (0.7, 1.2), "vibi": (0.5, 2.0)}
 _PROJECT = {"type": "string", "description": "The project's run folder (…\\Phim tai lieu - <title>\\run-<id>), from list_projects; "
             "it must be in a default DubFlow Output folder (the active profile's output_folder or Videos) or one passed to "
             "list_projects as root"}
@@ -160,7 +162,8 @@ _SCENE_CUT = {"type": "object", "additionalProperties": False, "properties": {
     "length": {"type": "number", "minimum": 0.5, "description": "How long this cut lasts (sets where the next one starts); the last "
                "cut runs to the end of the scene"},
     "planned": {"type": "integer", "minimum": 0, "description": "Keep the plan's slice with this index as planned (its footage, or "
-                "the satellite map / data slide drawn there) instead of giving source_id and start"},
+                "the satellite map / data slide drawn there). Give its source_id (and start) too to pin it: a slice that "
+                "shows something else by now is refused"},
     "cover": _COVER, "crop": _CROP, "motion": _MOTION, "speed": _SPEED}}
 _TIMELINE_CUT = {"type": "object", "additionalProperties": False, "required": ["at", "source_id", "start"], "properties": {
     "at": {"type": "number", "minimum": 0, "description": "Film seconds where the cut starts; it runs until the next cut's at"},
@@ -296,14 +299,18 @@ TOOLS = [
           "timeline gives the words, the speech seconds and words per minute against the script's target (150 en, 122 de). "
           "The cloud voice is the project's own profile's (#1281: the profile named at create_project, set_film_language or "
           "here, never just the app's active one), and a voice that does not speak the film's language (an English voice on "
-          "a German film) or the script's is refused.",
+          "a German film) or the script's is refused. A narration more than 5% off the project's target_minutes comes back "
+          "with pace_warning: the words to add or cut at the pace read (word_delta) and the speed that would read these "
+          "words in that time (suggested_speed), for narrate again with speed.",
           {"project": _PROJECT, "profile": _FILM_PROFILE,
            "voice": {"type": "string", "description": "voice_id from list_voices, e.g. am_michael"},
-           "speed": {"type": "number", "minimum": 0.8, "maximum": 1.2},
+           "speed": {"type": "number", "minimum": 0.5, "maximum": 2.0, "description": "Kokoro 0.8-1.2. A cloud voice reads at "
+                     "it instead of its profile's speed: ElevenLabs 0.7-1.2, Vibi 0.5-2.0; 1 or none keeps the profile's"},
            # Issue #1147: the profile's cloud voice (documentary switch, or a service named here) is read by the open app
            "voice_service": cloud_voices.RUN_VOICE_SERVICE_ARG, "voice_key": cloud_voices.VOICE_KEY_ARG,
            "request": {"type": "string", "description": "The request id a narration with the cloud voice returned: its state "
-                                                        "(WAITING_FOR_APP, IN_APP, STARTED with the narration's state, REJECTED)"}},
+                                                        "(WAITING_FOR_APP, IN_APP, STARTED with the narration's state, then COMPLETED, FAILED "
+                                                        "or CANCELLED once it ended; REJECTED)"}},
           ["project", "voice"]),
     _tool("plan_visuals", "Cut the sources into B-roll slices for every scene (shots, burned-in captions, logos), like the page's "
           "Lập kế hoạch hình ảnh: each slice inside one camera shot (1.8-6.5 s), logos cropped away where possible, heavily "
@@ -449,7 +456,9 @@ TOOLS = [
           "Returns each edited scene's cuts. Re-render to see it.",
           {"project": _PROJECT, "scenes": {"type": "array", "minItems": 1, "items": {
               "type": "object", "additionalProperties": False, "required": ["scene_id", "cuts"], "properties": {
-                  "scene_id": {"type": "string"}, "cuts": {"type": "array", "minItems": 1, "maxItems": 400, "items": _SCENE_CUT}}}}},
+                  "scene_id": {"type": "string"}, "cuts": {"type": "array", "minItems": 1, "maxItems": 400, "items": _SCENE_CUT},
+                  "revision": {"type": "string", "description": "The scene's revision from inspect_timeline_state (or the last "
+                               "edit's result) the cuts were made on: refused if the scene's slices changed since"}}}}},
           ["project", "scenes"]),
     _tool("edit_timeline_cuts", "Lay cuts along the film's own time, across scenes, free of the planned slices and of scene "
           "boundaries: each cut runs from its at until the next cut's, the last until until (default: the end of the film). The "
@@ -851,6 +860,16 @@ class Server:
         profile, choice = cloud_voices.profile_choice(self.install.model_root.parent, value)
         return filmvoice.bind(run, profile, choice, by=by) if profile is not None else None
 
+    @staticmethod
+    def _pace_said(run: Path) -> dict[str, Any]:
+        """pace_warning when the narration misses the project's target_minutes (the Fehmarnbelt film, 2026-12-12)."""
+        try:
+            timeline = json.loads((run / "master_audio_timeline.json").read_text(encoding="utf-8"))
+            warning = narration.pace_warning(timeline, load_spec(spec_path(run)).target_minutes)
+        except (OSError, ValueError, DocuError, AttributeError):
+            return {}
+        return {"pace_warning": warning} if warning else {}
+
     def _film_voice(self, run: Path) -> dict[str, Any] | None:
         """The project's profile with its voice as it is today; None for a project that has none (made before #1281).
         A profile deleted since is refused."""
@@ -1203,8 +1222,13 @@ class Server:
                 if found["request_state"] == "STARTED":
                     status = cloud_voices.narration_status(run)
                     found.update(state=status.get("state"), message=status.get("message") or found["message"])
+                    # The app's answer says STARTED for good; the narration it started has ended (Fehmarnbelt film,
+                    # 2026-12-12: request_state stayed STARTED after the job was COMPLETED).
+                    if status.get("state") in ("COMPLETED", "FAILED", "CANCELLED"):
+                        found["request_state"] = status["state"]
                     if status.get("state") == "COMPLETED":
                         found["next"] = "plan_visuals"
+                        found.update(self._pace_said(run))
                 return _text(found)
             # #1281: the project's own profile reads it (named here, kept from before, else the active one, kept now).
             bound = (self._bind_voice(run, args["profile"], by="narrate") if args.get("profile") not in (None, "")
@@ -1223,10 +1247,15 @@ class Server:
                 filmvoice.remember(run, reader)
                 if said:
                     said["film_voice"]["voice"] = filmvoice.name_of(reader)
+                low, high = CLOUD_SPEEDS["elevenlabs" if (choice.get("settings") or {}).get("provider") == "elevenlabs" else "vibi"]
+                if args.get("speed") is not None and not low <= float(args["speed"]) <= high:
+                    raise DocuError(f"speed của giọng cloud này phải từ {low:g} đến {high:g}")
                 request = {"dir": str(run), "voice": str(args.get("voice") or ""), "speed": float(args.get("speed") or 1.0)}
                 return _text({**cloud_voices.app_run("docu_narrate", request, {**voice, "profile": profile_id}, data_root=data_root,
                                                      next_step="narrate with this project and request: this id until state "
                                                                "is COMPLETED, then plan_visuals"), **said})
+            if args.get("speed") is not None and not 0.8 <= float(args["speed"]) <= 1.2:
+                raise DocuError("speed của giọng Kokoro phải từ 0.8 đến 1.2")
             status = intake.narrate(run, app_root=install.app_root, model_root=install.model_root, ffmpeg=install.ffmpeg,
                                     voice=str(args.get("voice") or ""), speed=float(args.get("speed") or 1.0))
             if status.get("state") != "COMPLETED":
@@ -1234,7 +1263,7 @@ class Server:
             filmvoice.remember(run, None)
             if said:
                 said["film_voice"]["voice"] = filmvoice.name_of(None)
-            return _text({**status, **said, "next": "plan_visuals"})
+            return _text({**status, **said, **self._pace_said(run), "next": "plan_visuals"})
         if name == "plan_visuals":
             replace = args.get("replace")
             if replace is not None and (not isinstance(replace, list) or not replace):
