@@ -245,10 +245,12 @@ def call(name: str, args: dict[str, Any], *, data_root: Path, wait: float | None
         return _state(inbox, job_id, kind, data_root=data_root, tool=name, now=now)
     extra = {"url": page_url(args)} if kind == "affiliate_open" else {}
     job_id = _submit(inbox, kind, extra, now=now, token=token)
+    # an app that is not looking at its inbox (never opened, stuck or closed) is named at once, without waiting
+    app = appseen.submitted(data_root, now)
     found = _poll(inbox, job_id, kind, data_root=data_root, tool=name, now=now, sleep=sleep,
-                  wait=(OPEN_WAIT if kind == "affiliate_open" else SCAN_WAIT) if wait is None else wait)
+                  wait=0.0 if app else (OPEN_WAIT if kind == "affiliate_open" else SCAN_WAIT) if wait is None else wait)
     if found.get("request_state") == "WAITING_FOR_APP":
-        found = {**found, **appseen.submitted(data_root, now), "message": _WAITING_MESSAGE.format(tool=name)}
+        found = {**found, **app, "message": _WAITING_MESSAGE.format(tool=name)}
     if kind == "affiliate_open":
         found.setdefault("next", "Nhờ người dùng cuộn trang (và đăng nhập nếu cần) đến khi các thẻ sản phẩm cần xem hiện ra, rồi gọi "
                                  "scan_affiliate_page")

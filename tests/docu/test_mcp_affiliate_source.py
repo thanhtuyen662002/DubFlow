@@ -142,8 +142,10 @@ class AffiliateSourceTests(unittest.TestCase):
         self.assertEqual(stuck["request_state"], "WAITING_FOR_APP")
         self.assertTrue(stuck["app"]["app_stalled"])
         self.look(ago=300, pid=2 ** 31 - 2)
-        closed = self.call("open_affiliate_source", {"site": "shopee"})
+        clock = Clock()
+        closed = self.call("open_affiliate_source", {"site": "shopee"}, clock=clock, wait=None)
         self.assertTrue(closed["app"]["app_closed"])
+        self.assertEqual(clock.time, NOW, "a closed app is named at once, without the 20 s wait")
 
     def test_a_scan_answer_gives_counts_url_and_new_keys(self):
         self.look(ago=1)
