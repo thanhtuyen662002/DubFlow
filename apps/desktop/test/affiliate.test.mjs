@@ -6,6 +6,7 @@ import {
   parseSource, readFacts, reviewFields, room, savedNote, scanNote, SEARCH_SUFFIXES, searchText, siteKind, SOURCE_LIMIT, sourceSavedNote,
   VIDEO_HOSTS, SHOPEE_VIDEO_HOSTS, SHORT_LINK_HOSTS, NOT_A_HUB_PAGE, pageSite, shopeeIds, otherShopeePage, firstVideoPicks, FIRST_REVIEWS,
   REVIEWS_HEADING, reviewLine, mergeReviews, savedReviews, extrasNote,
+  AGENT_NEW_KEYS, AGENT_SCAN_CLOSED, agentPageSite, agentScanReport, parseAgentHubRequests, sitePlatform,
 } from "../src/features/affiliate/model.ts";
 import { MAX_REVIEW_CHARS } from "../src/features/product/ai.ts";
 import { SUFFIXES } from "../src/features/discovery/model.ts";
@@ -211,7 +212,48 @@ assert.equal(scanNote(scan), "Đã quét thêm +1800 sản phẩm mới (cập n
 assert.equal(scanNote({ ...scan, dropped: 3, remaining: 40 }),
   "Đã quét thêm +1800 sản phẩm mới (cập nhật 600) · Tổng 12500 sản phẩm trong kho · bỏ qua 3 thẻ không phải trang sản phẩm Shopee / TikTok Shop · còn 40 thẻ chưa đọc: bấm quét lại để đọc tiếp");
 assert.equal(parseScan("x"), null);
-assert.deepEqual(parseScan({ added: -1, total: "9" }), { pageTotal: 0, added: 0, updated: 0, total: 0, dropped: 0, remaining: 0 });
+assert.deepEqual(parseScan({ added: -1, total: "9" }), { pageTotal: 0, added: 0, updated: 0, total: 0, dropped: 0, remaining: 0, url: "", platform: "", newKeys: [] });
+
+// #1303: an agent's Nguồn sản phẩm requests (MCP open_affiliate_source / scan_affiliate_page / get_affiliate_source_state).
+const agentRequests = parseAgentHubRequests([
+  { kind: "affiliate_open", id: "mcp-20261213-100000-00000001", url: "https://shopee.vn/search?keyword=n%E1%BB%93i" },
+  { kind: "affiliate_scan", id: "mcp-20261213-100000-00000002", url: "https://evil.com/" },
+  { kind: "affiliate_state", id: "mcp-20261213-100000-00000003" },
+  { kind: "affiliate_open", id: "mcp-20261213-100000-00000004", url: "https://www.1688.com/" },
+  { kind: "affiliate_open", id: "mcp-20261213-100000-00000005", url: "https://s.shopee.vn/AbC" },
+  { kind: "affiliate_open", id: "mcp-20261213-100000-00000006" },
+  { kind: "affiliate_scan", id: "../x" },
+  { kind: "voice_credits", id: "mcp-20261213-100000-00000007" },
+  null,
+]);
+assert.deepEqual(agentRequests, [
+  { id: "mcp-20261213-100000-00000001", kind: "open", url: "https://shopee.vn/search?keyword=n%E1%BB%93i" },
+  { id: "mcp-20261213-100000-00000002", kind: "scan", url: "" },
+  { id: "mcp-20261213-100000-00000003", kind: "state", url: "" },
+]);
+assert.deepEqual(parseAgentHubRequests("x"), []);
+assert.equal(agentPageSite("https://affiliate.tiktok.com/connection/product"), "tiktok_creator");
+assert.equal(agentPageSite("https://item.taobao.com/item.htm?id=1"), null, "an agent never opens 1688 / Taobao");
+assert.deepEqual(["shopee", "shopee_affiliate", "tiktok_shop", "tiktok_creator", "1688"].map(sitePlatform), ["shopee", "shopee", "tiktok_shop", "tiktok_shop", ""]);
+const agentScan = parseScan({ url: "https://shopee.vn/search?keyword=noi", platform: "shopee", newKeys: ["shopee:1", 5, "", "shopee:2"],
+  pageTotal: 60, added: 2, updated: 57, total: 300, dropped: 1, remaining: 0 });
+assert.deepEqual(agentScan.newKeys, ["shopee:1", "shopee:2"]);
+assert.deepEqual(agentScanReport(agentScan), {
+  state: "ANSWERED", message: scanNote(agentScan), url: "https://shopee.vn/search?keyword=noi", platform: "shopee", page_total: 60, added: 2,
+  updated: 57, dropped: 1, remaining: 0, total: 300, new_keys: ["shopee:1", "shopee:2"], new_keys_more: 0,
+});
+const many = agentScanReport({ ...agentScan, newKeys: Array.from({ length: 450 }, (_, index) => `shopee:${100000000000 + index}`) });
+assert.equal(many.new_keys.length, AGENT_NEW_KEYS);
+assert.equal(many.new_keys_more, 250);
+assert.ok(JSON.stringify(many).length < 16 * 1024, "the answer fits inbox.rs MAX_REPORT_BYTES");
+assert.match(AGENT_SCAN_CLOSED, /cuộn/, "a closed dialog tells the user to open the page and scroll");
+// the inbox kinds are the host's, and the agent's scan is the button's own (no scroll, click or fetch of its own)
+const inboxHost = readFileSync(new URL("../src-tauri/src/inbox.rs", import.meta.url), "utf8");
+for (const kind of ["affiliate_open", "affiliate_scan", "affiliate_state"]) assert.ok(inboxHost.includes(`Some("${kind}")`), kind);
+const hubView = readFileSync(new URL("../src/features/affiliate/view.ts", import.meta.url), "utf8");
+const agentPart = hubView.split("// ---- An agent's requests (#1303")[1].split("const platformFilter")[0];
+assert.ok(agentPart.includes("runScan(true)") && !/scroll|click\(|fetch\(|affiliate_view_go|eval/.test(agentPart.replace(/\/\/[^\n]*/g, "")),
+  "an agent's request scans with the button's scan and never scrolls, clicks or fetches");
 assert.match(candidatesCount({ totalCount: 0, filteredCount: 0 }, 0), /Kho đang trống/);
 assert.equal(candidatesCount({ totalCount: 300, filteredCount: 300 }, 50), "300 sản phẩm · đang hiện 50");
 assert.equal(candidatesCount({ totalCount: 300, filteredCount: 120 }, 50), "120/300 sản phẩm khớp bộ lọc · đang hiện 50");

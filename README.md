@@ -133,7 +133,9 @@ Trang tự lưu sau mỗi thay đổi và mở lại dự án khi bạn mở app
   - `pinned_comment.txt` mang link affiliate. Link chỉ nằm ở bình luận ghim, không nằm trong mô tả.
   - **Viết bằng AI** viết lại bằng AI bạn chọn và không gửi link đi.
 
-Agent AI (MCP, 76 công cụ) làm được cùng việc: `list_product_projects`, `get_product_project`, `create_product_project`, `update_product_project`, `verify_product_match`, `create_product_video` (với `product_project`) và `export_product_post_package`.
+Agent AI (MCP, 91 công cụ) làm được cùng việc: `list_product_projects`, `get_product_project`, `create_product_project`, `update_product_project`, `verify_product_match`, `create_product_video` (với `product_project`) và `export_product_post_package`.
+
+- **Nguồn sản phẩm qua agent** (#1303): `open_affiliate_source` nhờ app đang mở mở một trang Shopee, Shopee Affiliate, TikTok Shop hoặc TikTok Creator Center trong Bán hàng → Nguồn sản phẩm (hoặc trang tìm kiếm shopee.vn theo từ khóa). Bạn tự cuộn trang, rồi `scan_affiliate_page` quét những thẻ sản phẩm trang đang hiện vào Kho ứng viên, giống nút “Quét danh sách trên trang”. `get_affiliate_source_state` cho biết trang đang mở và lần quét gần nhất. Agent không bao giờ cuộn, bấm, chuyển trang hay gọi API của Shopee/TikTok; không mở link rút gọn affiliate. App ghi rõ trang nào do agent mở hay quét. Xem [ADR-0065](docs/adr/ADR-0065-product-first-sku-projects.md).
 
 - `create_product_video` nhận `subtitle_style`, `subtitle_text_color`, `subtitle_highlight_color`, `subtitle_position`, `subtitle_font_scale` (0.85–1.3) và `emphasize_keywords`. Tham số nào bỏ trống thì lấy `subtitle_options` của dự án, nếu không có thì dùng mặc định.
 

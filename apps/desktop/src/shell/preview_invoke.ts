@@ -1267,7 +1267,16 @@ export async function previewInvoke<T>(command: string, args: Record<string, unk
         if (known) Object.assign(known, item); else previewCandidates.push(item);
       }
       const added = previewCandidates.length - before;
-      return { pageTotal: 24, added, updated: 24 - added, total: previewCandidates.length, dropped: 0, remaining: 0 } as T;
+      const newKeys = previewCandidates.slice(before).map((item) => String(item.candidate_key));
+      return { url: `https://${tiktok ? "www.tiktok.com/shop/s" : "shopee.vn/search"}?keyword=preview`, platform: tiktok ? "tiktok_shop" : "shopee",
+        newKeys, pageTotal: 24, added, updated: 24 - added, total: previewCandidates.length, dropped: 0, remaining: 0 } as T;
+    }
+    // #1303: what the page shows, as affiliate.rs::affiliate_view_state answers.
+    case "affiliate_view_state": {
+      if (!previewHubSite) return { open: false, url: "", platform: "", readable: false } as T;
+      const store = !["1688", "taobao"].includes(previewHubSite);
+      return { open: true, url: `https://${previewHubSite}.example/`, platform: store ? (previewHubSite.startsWith("tiktok") ? "tiktok_shop" : "shopee") : previewHubSite,
+        readable: store } as T;
     }
     case "affiliate_view_go": console.info("[preview] affiliate_view_go", args.url); return String(args.url) as T;
     case "affiliate_candidates_list": {

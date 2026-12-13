@@ -285,10 +285,11 @@ TOOLS = [
            "remake": {"type": "boolean", "description": "Make DubFlow's offline package again (replacing the one there); default "
                       "false: the package already written is returned as it is"}},
           ["project_dir", "run"]),
-    # #1133 / #1137: Kho ứng viên, filled only by the user's "Quét danh sách trên trang" in the app.
-    _tool("list_affiliate_candidates", "Kho ứng viên: the products the user collected in DubFlow with \"Quét danh sách trên trang\" "
-          "(Bán hàng → Nguồn sản phẩm…, on the Shopee, Shopee Affiliate, TikTok Shop or TikTok Creator Center pages they opened and "
-          "scrolled themselves). Read only: this tool never opens, scans or fetches a page. One item is one shop's listing of one "
+    # #1133 / #1137: Kho ứng viên, filled by "Quét danh sách trên trang" in the app (#1303: also at an agent's request).
+    _tool("list_affiliate_candidates", "Kho ứng viên: the products collected in DubFlow with \"Quét danh sách trên trang\" (Bán "
+          "hàng → Nguồn sản phẩm…, on Shopee, Shopee Affiliate, TikTok Shop or TikTok Creator Center pages the user scrolled "
+          "themselves), pressed by the user or run at an agent's request with scan_affiliate_page (open_affiliate_source opens "
+          "the page first). Read only: this tool never opens, scans or fetches a page. One item is one shop's listing of one "
           "product (candidate_key: shopee:<item id>, tiktok_shop:<product id>, else <platform>:url:<link>), never merged by title: "
           "ten shops selling one model are ten items, so group look-alikes yourself (the cluster rule of the affiliate playbook). "
           "Each item: candidate_key, platform, shop_id / item_id (\"\" when the link did not show them), title, price_text / "

@@ -925,22 +925,27 @@ pub(crate) fn merge_into(items: &mut Vec<Candidate>, cards: Vec<Candidate>, now:
     (added, updated)
 }
 
-/// What [`merge`] did: products added, products refreshed, products in the store now.
+/// What [`merge`] did: products added, products refreshed, products in the store now, and the keys of the products
+/// added (in the page's order; #1303 hands them to the agent that asked for the scan).
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub(crate) struct Merged {
     pub added: usize,
     pub updated: usize,
     pub total: usize,
+    pub new_keys: Vec<String>,
 }
 
 pub(crate) fn merge(dir: &Path, cards: Vec<Candidate>, now: u64) -> Result<Merged, String> {
     locked(dir, || {
         let (mut items, _) = read_items(dir)?;
+        let before = items.len();
         let (added, updated) = merge_into(&mut items, cards, now);
         if added + updated > 0 {
             write_items(dir, &items)?;
         }
-        Ok(Merged { added, updated, total: items.len() })
+        // merge_into only appends: the products past the old end are the new ones
+        let new_keys = items[before..].iter().map(|item| item.candidate_key.clone()).collect();
+        Ok(Merged { added, updated, total: items.len(), new_keys })
     })
 }
 
@@ -1498,9 +1503,9 @@ mod tests {
         let dir = store_dir(&root).unwrap();
         assert_eq!(read_items(&dir).unwrap(), (Vec::new(), 0), "no file yet: an empty store");
         let merged = merge(&dir, vec![item("https://shopee.vn/A-i.1.111"), item("https://shopee.vn/B-i.1.222")], 10).unwrap();
-        assert_eq!(merged, Merged { added: 2, updated: 0, total: 2 });
+        assert_eq!(merged, Merged { added: 2, updated: 0, total: 2, new_keys: vec!["shopee:111".into(), "shopee:222".into()] });
         let merged = merge(&dir, vec![item("https://shopee.vn/B-i.1.222"), item("https://shopee.vn/C-i.1.333")], 20).unwrap();
-        assert_eq!(merged, Merged { added: 1, updated: 1, total: 3 });
+        assert_eq!(merged, Merged { added: 1, updated: 1, total: 3, new_keys: vec!["shopee:333".into()] }, "only the new product's key");
         let (items, skipped) = read_items(&dir).unwrap();
         assert_eq!((items.len(), skipped), (3, 0));
         assert!(!dir.join(LOCK_FILE).exists() && !dir.join(format!("{FILE}.partial")).exists());

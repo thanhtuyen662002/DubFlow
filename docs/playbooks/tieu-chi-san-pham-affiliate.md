@@ -6,7 +6,8 @@ Claude đọc mỗi phiên:
 - `update_profile_note` với `append` = nội dung file này (thêm vào cuối ghi chú), hoặc `note` để thay cả ghi chú.
 - `profile`: id `p-…` hoặc tên hồ sơ (từ `list_profiles`); bỏ trống là hồ sơ đang dùng.
 
-Tên công cụ, tham số và giá trị dưới đây là của DubFlow 1.2.19 (75 công cụ MCP).
+Tên công cụ, tham số và giá trị dưới đây là của DubFlow 1.2.19 (75 công cụ MCP). Từ DubFlow 1.2.42 (Issue #1303) có thêm
+`open_affiliate_source`, `scan_affiliate_page` và `get_affiliate_source_state` (mục 5, Tầng 1).
 
 ## 1. Sáu ngách ưu tiên
 
@@ -77,8 +78,30 @@ Chỉ người dùng bấm "Xóa toàn bộ kho ứng viên" trong app mới xó
 
 ### Tầng 1 — Claude tự động: lọc kho
 
-1. Người dùng tự mở Trang 1 ("Hoa hồng Sản phẩm" trên affiliate.shopee.vn) trong Bán hàng → Nguồn sản phẩm, tự cuộn
-   rồi bấm "Quét danh sách trên trang". Claude không mở, không cuộn, không quét trang nào.
+1. Đưa sản phẩm vào kho. Từ DubFlow 1.2.42 (#1303), Claude nhờ app DubFlow đang mở mở trang và quét, còn người dùng
+   cuộn trang:
+   1. `get_affiliate_source_state`: cửa sổ Nguồn sản phẩm có đang mở không, đang hiện trang nào, quét được không, lần
+      quét gần nhất (lúc nào, ai yêu cầu, bao nhiêu thẻ).
+   2. `open_affiliate_source` mở Trang 1. Dùng `url` (trang https của Shopee, Shopee Affiliate, TikTok Shop hoặc TikTok
+      Creator Center, ví dụ trang "Hoa hồng Sản phẩm" trên affiliate.shopee.vn), hoặc `site` (`shopee`,
+      `shopee_affiliate`, `tiktok_shop`, `tiktok_creator`: trang đầu). Riêng `site: "shopee"` nhận thêm `keyword`
+      (trang tìm kiếm của shopee.vn).
+      - Không mở link rút gọn affiliate (s.shopee.vn, shope.ee, vt.tiktok.com…): mở link affiliate bị tính là một lượt
+        bấm. Không mở 1688 / Taobao.
+      - Mỗi lệnh mở một trang. Không mở lặp nhiều từ khóa hay nhiều trang liên tiếp.
+   3. Nhắn người dùng: đăng nhập nếu trang đòi, cuộn trang cho tới khi các thẻ sản phẩm cần xem hiện ra, xong thì báo.
+      Claude không cuộn, không bấm, không chuyển trang kết quả, không giải captcha.
+   4. Khi người dùng báo xong: `scan_affiliate_page`. Công cụ quét đúng những thẻ trang đang hiện, giống hệt nút "Quét
+      danh sách trên trang", rồi trả về số thẻ đọc được (`read`), thêm mới (`added`), cập nhật (`updated`), bỏ qua vì
+      không phải trang sản phẩm (`skipped_off_allowlist`), còn lại (`remaining`) và `new_candidate_keys`.
+   5. Cần thêm thẻ: nhờ người dùng cuộn tiếp rồi quét lại. Thẻ đã có trong kho chỉ được cập nhật giá và hoa hồng, vẫn giữ
+      đánh giá cũ.
+   - `request_state` `WAITING_FOR_APP`: app chưa nhận yêu cầu. Trường `app` cho biết DubFlow chưa mở, đang treo (khởi
+     động lại) hay đã đóng; gọi lại công cụ với `request` để xem kết quả. Yêu cầu quá 10 phút chưa được nhận thì tự hủy
+     (`EXPIRED`), không bao giờ chạy muộn.
+   - Quét báo lỗi (cửa sổ đóng, bảng xem lại hoặc Kho ứng viên đang che trang, trang không phải Shopee / TikTok Shop):
+     làm theo câu tiếng Việt trong `message`.
+   - Người dùng vẫn tự mở, tự cuộn và tự bấm "Quét danh sách trên trang" được như trước.
 2. Đọc kho:
 
    ```json
@@ -154,7 +177,9 @@ Với từng món trong Top:
 
 ## 6. Luôn giữ
 
-- Claude không mở, không cuộn, không quét trang Shopee/TikTok; chỉ đọc kho người dùng đã quét.
+- Claude chỉ nhờ app đang mở mở một trang Shopee/TikTok trong danh sách cho phép (`open_affiliate_source`) và quét
+  những gì trang đang hiện (`scan_affiliate_page`). Claude không bao giờ tự cuộn, bấm, chuyển trang kết quả, lặp từ
+  khóa, mở cửa sổ ẩn, gọi API của Shopee/TikTok hay giải captcha: cuộn trang luôn là việc của người dùng.
 - Không ghi khóa API, cookie hay token vào dự án, ghi chú hay `note_vi`.
 - Số liệu trang không hiện thì nói là thiếu, không đoán.
 - Dựng video (từ DubFlow 1.2.24, #1168): sản phẩm từ 500.000đ dùng `price_display: "ending"`; luôn có nhạc nền nhẹ với `auto_ducking: true`; sản phẩm có tiếng động cơ ồn đặt `clip_sfx_volume` tối đa 0,06–0,08.

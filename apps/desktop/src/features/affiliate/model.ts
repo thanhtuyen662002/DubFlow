@@ -443,12 +443,73 @@ export function candidateFacts(item: Candidate): string {
 }
 
 /** What "Quét danh sách trên trang" did (`affiliate.rs::ListScan`). */
-export type ListScan = { pageTotal: number; added: number; updated: number; total: number; dropped: number; remaining: number };
+export type ListScan = {
+  pageTotal: number; added: number; updated: number; total: number; dropped: number; remaining: number;
+  /** #1303: the page scanned, its platform ("shopee" / "tiktok_shop", "" from an older host) and the keys added. */
+  url: string; platform: string; newKeys: string[];
+};
 export function parseScan(value: unknown): ListScan | null {
   if (!value || typeof value !== "object") return null;
   const raw = value as Record<string, unknown>;
   return { pageTotal: count(raw.pageTotal), added: count(raw.added), updated: count(raw.updated), total: count(raw.total),
-    dropped: count(raw.dropped), remaining: count(raw.remaining) };
+    dropped: count(raw.dropped), remaining: count(raw.remaining), url: typeof raw.url === "string" ? raw.url.slice(0, 2048) : "",
+    platform: raw.platform === "shopee" || raw.platform === "tiktok_shop" ? raw.platform : "",
+    newKeys: Array.isArray(raw.newKeys) ? raw.newKeys.filter((key): key is string => typeof key === "string" && key.length > 0 && key.length <= 200) : [] };
+}
+
+// ---- An agent's Nguồn sản phẩm requests (#1303, ADR-0065 amendment) -----------------------------------------------
+
+/** An agent's request through the inbox: open a page (`url`), scan the page shown, or say what the dialog shows. */
+export type AgentHubRequest = { id: string; kind: "open" | "scan" | "state"; url: string };
+/** The new keys an answer carries at most (the inbox answer is at most 16 KiB); the rest are counted. */
+export const AGENT_NEW_KEYS = 200;
+
+/** take_inbox's Nguồn sản phẩm requests (inbox.rs already checked them), checked again: an open names a Shopee /
+ * TikTok page of the allowlists (never 1688 / Taobao, never a short affiliate link). */
+export function parseAgentHubRequests(value: unknown): AgentHubRequest[] {
+  if (!Array.isArray(value)) return [];
+  const kinds: Record<string, AgentHubRequest["kind"]> = { affiliate_open: "open", affiliate_scan: "scan", affiliate_state: "state" };
+  const found: AgentHubRequest[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const raw = item as Record<string, unknown>;
+    const kind = typeof raw.kind === "string" ? kinds[raw.kind] : undefined;
+    if (!kind || typeof raw.id !== "string" || !/^mcp-[0-9a-z-]{8,64}$/.test(raw.id)) continue;
+    const url = kind === "open" && typeof raw.url === "string" ? raw.url : "";
+    if (kind === "open" && !agentPageSite(url)) continue;
+    found.push({ id: raw.id, kind, url });
+  }
+  return found;
+}
+
+/** The tab of a page an agent may open: a store tab (Shopee, Shopee Affiliate, TikTok Shop, TikTok Creator Center). */
+export function agentPageSite(url: string): HubSiteId | null {
+  const site = pageSite(url);
+  return site && siteKind(site) === "product" ? site : null;
+}
+
+/** The platform of a store tab, as a scan names it. */
+export function sitePlatform(site: HubSiteId): "shopee" | "tiktok_shop" | "" {
+  if (site === "shopee" || site === "shopee_affiliate") return "shopee";
+  return site === "tiktok_shop" || site === "tiktok_creator" ? "tiktok_shop" : "";
+}
+
+/** What the status line says once an agent opened a page. */
+export const AGENT_OPENED = "Agent (Claude) đã mở trang này qua MCP. Hãy tự cuộn trang (và đăng nhập nếu cần) cho đến khi các thẻ sản phẩm cần xem hiện ra; agent sẽ quét những gì trang đang hiện, không tự cuộn hay bấm.";
+/** Why an agent's scan did not run: the dialog is closed. */
+export const AGENT_SCAN_CLOSED = "Cửa sổ Nguồn sản phẩm đang đóng. Hãy mở trang tìm kiếm hoặc danh sách sản phẩm Shopee / TikTok Shop (agent có thể mở bằng open_affiliate_source), cuộn để trang hiện các thẻ sản phẩm, rồi quét lại.";
+/** Why an agent's request waits on the user: a review or Kho ứng viên covers the page. */
+export const AGENT_COVERED = "Nguồn sản phẩm đang hiện bảng xem lại hoặc Kho ứng viên nên trang bị che. Hãy bấm “Quay lại trang”, cuộn trang để hiện các thẻ sản phẩm, rồi để agent thử lại.";
+/** Why an agent's scan did not run on a 1688 / Taobao tab. */
+export const AGENT_NOT_A_STORE = "Trang đang mở là 1688 / Taobao: chỉ quét được trang tìm kiếm hoặc danh sách sản phẩm Shopee / TikTok Shop. Hãy mở trang đó, cuộn để hiện các thẻ sản phẩm, rồi quét lại.";
+
+/** The answer an agent's scan gets (`inbox_report`, MCP scan_affiliate_page). */
+export function agentScanReport(scan: ListScan): Record<string, unknown> {
+  return {
+    state: "ANSWERED", message: scanNote(scan), url: scan.url, platform: scan.platform, page_total: scan.pageTotal, added: scan.added,
+    updated: scan.updated, dropped: scan.dropped, remaining: scan.remaining, total: scan.total,
+    new_keys: scan.newKeys.slice(0, AGENT_NEW_KEYS), new_keys_more: Math.max(0, scan.newKeys.length - AGENT_NEW_KEYS),
+  };
 }
 
 /** The line after a scan: "Đã quét thêm +X sản phẩm mới (cập nhật Y) · Tổng Z sản phẩm trong kho", then what was not read. */
