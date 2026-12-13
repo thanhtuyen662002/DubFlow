@@ -106,6 +106,10 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
   agentMatch(request: MatchRequest): Promise<{ state: "STARTED" | "REJECTED" | "FAILED"; message: string }>;
   /** An agent's render with Tối ưu hậu kỳ (MCP create_product_video, through the inbox): run with this page's vision AI. */
   agentRender(request: RenderRequest): Promise<{ state: "STARTED" | "REJECTED" | "FAILED"; message: string; run?: string }>;
+  /** #1303: an agent's Nguồn sản phẩm requests (open a page, scan the page shown, what is shown); answers for inbox_report. */
+  agentHubOpen(url: string): Promise<Record<string, unknown>>;
+  agentHubScan(): Promise<Record<string, unknown>>;
+  agentHubState(): Promise<Record<string, unknown>>;
 } {
   let media: MediaItem[] = [];
   let scripts: Script[] = [];
@@ -1882,6 +1886,9 @@ export function mountProductStudio(invoke: Invoke, apiKey: SessionKey, settings:
       }
       return kept;
     },
+    agentHubOpen: (url) => hub.agentOpen(url),
+    agentHubScan: () => hub.agentScan(),
+    agentHubState: () => hub.agentState(),
     agentMatch: async (request) => {
       const provider = apiKey.provider();
       if (!apiKey.read()) {

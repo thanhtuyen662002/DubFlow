@@ -1124,3 +1124,71 @@ aid only and is not saved.
 Tests: `tests/product/test_polish.py` covers each part, including a real FFmpeg + libass render over a white frame. In
 that render the price is absent early and present at the end, the bottom 380 px and the right 110 px stay white, and
 the backdrop darkens the caption band.
+
+### #1303 — An agent opens and scans Nguồn sản phẩm through the open app (amendment)
+
+**What changed.** Until #1303 only the user filled Kho ứng viên: they opened a page, scrolled it and pressed "Quét danh
+sách trên trang". The owner approved a limited upgrade on 2026-12-13: an agent may ask the open app to open a page and to
+scan what is already on screen. Scrolling stays with the user. The anti-ban rules of #1111 and #1133 are otherwise
+unchanged.
+
+**An agent may (MCP, through the app's inbox, the narrate / credits pattern):**
+
+- `open_affiliate_source`: open Bán hàng → Nguồn sản phẩm if it is closed and load one page there, shown and once, as if
+  the user had pasted the link into the address box. The page is either:
+  - `url`: an https page on the Shopee / Shopee Affiliate / TikTok Shop / TikTok Creator Center allowlist (`hub_page`
+    and `readable` together, `affiliate.rs::agent_page`, `affiliate_source.py::agent_page`). A product page loses its
+    tracking words, as in the address box. Never a short affiliate link (opening the user's own link would count as a
+    click on it). Never 1688 / Taobao, whose photo search stays the user's.
+  - `site` (`shopee`, `shopee_affiliate`, `tiktok_shop`, `tiktok_creator`): that tab's start page, or with `keyword`
+    Shopee's own public search page `https://shopee.vn/search?keyword=…`. The other sites have no fixed public search
+    address, so a keyword there is refused; the user searches on the page.
+- `scan_affiliate_page`: run the button's own command (`affiliate_list_scan`, with `agent: true`) on the page shown.
+  - It is the same fixed read-only `LIST_SCRIPT`, checked against `readable()` before every run.
+  - It writes Kho ứng viên exactly as the button does (writer "app").
+  - It returns the page URL, the platform, the counts (read, added, updated, skipped off the allowlist, remaining, store
+    total) and the keys added. At most 200 keys; the rest are counted, so the answer stays under 16 KiB.
+  - The app refuses the request in Vietnamese when the dialog is closed, a review or Kho ứng viên covers the page, or the
+    tab is 1688 / Taobao. The message tells the user to open the page and scroll.
+- `get_affiliate_source_state` (read only): whether the dialog is open, whether the page is shown, its address and
+  platform, whether a scan may read it, and the last scan.
+  - The last scan is `control\affiliate-candidates\last-scan.json`, written by `affiliate_list_scan` for the button and
+    for agents: time, `by` (`user` / `agent`), page, counts.
+  - The MCP server reads it even while the app is closed. When `app.json` says the app is not looking at its inbox, no
+    question is left there; one the app does not answer within 10 s is taken back.
+
+**An agent may not, and the code offers no way to:**
+
+- scroll, page through results, click, type, submit or focus anything on a Shopee / TikTok page;
+- run a loop of keywords or pages, or reopen a page on a timer (each open is one request, for one page);
+- open a hidden or off-screen window or webview, or add a script to the page;
+- call a Shopee or TikTok API, fetch a page, or read cookies, storage or a password field;
+- touch a captcha or a login (the user logs in on the page);
+- open a short affiliate link, 1688 / Taobao, or any page off the allowlist;
+- clear Kho ứng viên (only the user, from the dialog, after confirming).
+
+**How it holds together.**
+
+- **Inbox.** `inbox.rs` takes `affiliate_open` (`url`), `affiliate_scan` and `affiliate_state` (no other field).
+  - Each carries `expires_at_s`. The MCP server sets 10 minutes; the app accepts at most 15 minutes ahead.
+  - A request taken after its deadline is refused (`expired`). A late one is never run, so a page is never opened or
+    scanned long after the agent asked.
+  - `parse_affiliate` checks the URL with `agent_page` again; the frontend checks it a third time (`agentPageSite`).
+- **Who answers.** The frontend answers through `inbox_report` (`ANSWERED`, `REJECTED` or `FAILED`).
+  - An open shows Bán hàng first, unless a video is being edited.
+  - The dialog's status line and the app's notice say that the agent opened or scanned the page.
+- **Waiting.** A request the app does not take answers `WAITING_FOR_APP` with `appseen`'s open / stuck / closed reading.
+  The agent asks again with `request`. A request still waiting past its deadline is withdrawn (`EXPIRED`).
+- **The flow** (playbook `tieu-chi-san-pham-affiliate.md`):
+  1. The agent opens a page.
+  2. The user scrolls it (and logs in when needed).
+  3. The agent scans, then scores with `list_affiliate_candidates` / `mark_affiliate_candidate`.
+
+Tests:
+- `tests/docu/test_mcp_affiliate_source.py`: schemas, the allowlist, the request shape, WAITING_FOR_APP / stuck /
+  closed, answers, refusals, expiry and the state.
+- `inbox.rs`: request parsing, the allowlist and the deadline.
+- `affiliate.rs`: `agent_page`, `view_state` and the last-scan record.
+- `affiliate_candidates.rs`: the new keys.
+- `affiliate.test.mjs`: the frontend's parsing and answer, and that the agent's path uses the button's scan and never
+  scrolls, clicks or fetches.

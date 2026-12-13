@@ -31,6 +31,10 @@
 //! - **Shopee videos and buyers' reviews** (#1160). The same reading also keeps the videos the product page holds on
 //!   Shopee's video servers (the shop's own, and buyers' videos in their reviews), the reviews the page shows (stars,
 //!   the variant bought and what the buyer wrote; never the buyer's name) and the buyers' photos in them.
+//! - **An agent's requests** (#1303, ADR-0065 amendment). Through the inbox (`inbox.rs`), an agent may have the open app
+//!   load one page of [`agent_page`] in this dialog, shown, as if the user pasted it, and run [`affiliate_list_scan`] on
+//!   the page shown. Nothing else: the user still scrolls, logs in and searches on the page; no loop, hidden window,
+//!   API call or added script. [`affiliate_view_state`] reads the page's address; [`LAST_SCAN`] records each scan.
 
 use serde::{Deserialize, Serialize};
 
@@ -884,6 +888,11 @@ async fn run_script(view: &EmbeddedView, script: &str, seconds: u64) -> Result<S
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ListScan {
+    /// The page scanned (#1303), and its platform (`shopee` or `tiktok_shop`).
+    pub url: String,
+    pub platform: &'static str,
+    /// The keys of the products this scan added, in the page's order (#1303).
+    pub new_keys: Vec<String>,
     /// Product cards the page shows.
     pub page_total: usize,
     /// Products added to the store.
@@ -900,18 +909,21 @@ pub struct ListScan {
 
 /// "Quét danh sách trên trang": read every product card the open page shows (see [`LIST_SCRIPT`]), in runs of
 /// [`LIST_BATCH`], and add them to Kho ứng viên; only on an https page of the Shopee or TikTok allowlist, checked
-/// again before every run.
+/// again before every run. `agent` (#1303): an agent asked for it through the inbox (MCP `scan_affiliate_page`); the
+/// scan is the same, only [`LAST_SCAN`] says who asked.
 #[tauri::command]
-pub async fn affiliate_list_scan(app: tauri::AppHandle) -> Result<ListScan, String> {
+pub async fn affiliate_list_scan(app: tauri::AppHandle, agent: Option<bool>) -> Result<ListScan, String> {
     let view = page(&app)?;
     let now = affiliate_candidates::now_ms();
     let (mut cards, mut dropped, mut start, mut batch, mut page_total, mut finished) = (Vec::new(), 0, 0, LIST_BATCH, 0, false);
+    let (mut scanned, mut platform) = (String::new(), "");
     for _ in 0..MAX_LIST_RUNS {
         let url = view.webview().url().map_err(|error| fail(error.to_string()))?;
-        if readable(&url).is_none() {
+        let Some(found) = readable(&url) else {
             return Err(fail(format!(
                 "Chỉ quét được trang https của Shopee hoặc TikTok Shop; trang đang mở là {}.", url.host_str().map_or("(không rõ)", |host| host))));
-        }
+        };
+        (scanned, platform) = (url.to_string(), found);
         let script = LIST_SCRIPT.replace("__START__", &start.to_string()).replace("__BATCH__", &batch.to_string());
         let answer = run_script(&view, &script, 20).await?;
         if answer.len() > MAX_LIST_BYTES {
@@ -937,7 +949,59 @@ pub async fn affiliate_list_scan(app: tauri::AppHandle) -> Result<ListScan, Stri
     let remaining = if finished { 0 } else { page_total.saturating_sub(start) };
     let merged = tauri::async_runtime::spawn_blocking(move || affiliate_candidates::merge_scan(cards, now))
         .await.map_err(|error| fail(error.to_string()))??;
-    Ok(ListScan { page_total, added: merged.added, updated: merged.updated, total: merged.total, dropped, remaining })
+    let scan = ListScan { url: scanned, platform, new_keys: merged.new_keys, page_total, added: merged.added, updated: merged.updated,
+        total: merged.total, dropped, remaining };
+    if let Ok(dir) = crate::control_root().and_then(|root| affiliate_candidates::store_dir(&root)) {
+        write_last_scan(&dir, &scan, now, agent == Some(true));
+    }
+    Ok(scan)
+}
+
+/// The last scan's record (#1303), beside Kho ứng viên: when, who asked (`user` or `agent`), the page and the counts;
+/// MCP `get_affiliate_source_state` reads it. Written beside and renamed over the old one; a failure only leaves the old.
+pub const LAST_SCAN: &str = "last-scan.json";
+
+pub(crate) fn write_last_scan(dir: &std::path::Path, scan: &ListScan, at_ms: u64, agent: bool) -> bool {
+    let value = serde_json::json!({"schema_version": 1, "at_ms": at_ms, "by": if agent { "agent" } else { "user" },
+        "url": scan.url, "platform": scan.platform, "page_total": scan.page_total, "added": scan.added, "updated": scan.updated,
+        "dropped": scan.dropped, "remaining": scan.remaining, "total": scan.total});
+    let partial = dir.join(format!("{LAST_SCAN}.partial"));
+    let _ = std::fs::remove_file(&partial);
+    std::fs::write(&partial, value.to_string()).and_then(|()| std::fs::rename(&partial, dir.join(LAST_SCAN))).is_ok()
+}
+
+/// What an agent may open in Nguồn sản phẩm (#1303, ADR-0065 amendment): a [`hub_page`] that is also [`readable`], so
+/// an https page of the Shopee, Shopee Affiliate, TikTok Shop or TikTok Creator Center allowlist only (never 1688 /
+/// Taobao, never a short affiliate link).
+pub fn agent_page(value: &str) -> Option<String> {
+    let link = hub_page(value)?;
+    let url = tauri::Url::parse(&link).ok()?;
+    readable(&url).map(|_| link)
+}
+
+/// What the page of Nguồn sản phẩm is now (#1303, MCP `get_affiliate_source_state`): whether it is open and shown, its
+/// address and platform, and whether a scan may read it. Reads only the webview's address.
+#[derive(Serialize, Debug, PartialEq, Eq)]
+pub struct ViewState {
+    pub open: bool,
+    pub url: String,
+    pub platform: &'static str,
+    pub readable: bool,
+}
+
+#[tauri::command]
+pub async fn affiliate_view_state(app: tauri::AppHandle) -> Result<ViewState, String> {
+    let Some(view) = EmbeddedView::find(&app, EMBED) else {
+        return Ok(ViewState { open: false, url: String::new(), platform: "", readable: false });
+    };
+    let url = view.webview().url().map_err(|error| fail(error.to_string()))?;
+    Ok(view_state(&url))
+}
+
+pub(crate) fn view_state(url: &tauri::Url) -> ViewState {
+    let platform = readable(url).or_else(|| source_page(url)).unwrap_or("");
+    let shown = matches!(url.scheme(), "https" | "http");
+    ViewState { open: true, url: if shown { url.to_string() } else { String::new() }, platform, readable: readable(url).is_some() }
 }
 
 /// Why a pasted link is not opened.
@@ -1231,4 +1295,52 @@ mod tests {
             assert_eq!(clipboard_link(refused), None, "{refused}");
         }
     }
+    #[test]
+    fn an_agent_opens_shopee_and_tiktok_pages_only() {
+        // #1303: the four store sites of the allowlist, as the address box would open them
+        for (link, kept) in [
+            ("https://shopee.vn/search?keyword=m%C3%A1y%20h%C3%BAt%20b%E1%BB%A5i", "https://shopee.vn/search?keyword=m%C3%A1y%20h%C3%BAt%20b%E1%BB%A5i"),
+            ("https://affiliate.shopee.vn/offer/product_offer/22372027456", "https://affiliate.shopee.vn/offer/product_offer/22372027456"),
+            ("https://www.tiktok.com/shop", "https://www.tiktok.com/shop"),
+            ("https://affiliate.tiktok.com/", "https://affiliate.tiktok.com/"),
+        ] {
+            assert_eq!(agent_page(link).as_deref(), Some(kept), "{link}");
+        }
+        // never 1688 / Taobao (the user's own photo search), a short affiliate link (a click on it), http, a port, a
+        // user name, a look-alike host or anything that is not a link
+        for refused in ["https://www.1688.com/", "https://s.taobao.com/search?q=x", "https://s.shopee.vn/AbCdEf123", "https://vt.tiktok.com/ZSabc/",
+                        "https://shope.ee/9xYz", "http://shopee.vn/", "https://shopee.vn:8443/", "https://user@shopee.vn/",
+                        "https://shopee.vn.evil.com/", "https://evil.com/?u=https://shopee.vn/", "https://shopee.vn\\@evil.com/", "javascript:alert(1)", ""] {
+            assert_eq!(agent_page(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_view_state_names_a_readable_page() {
+        let state = view_state(&tauri::Url::parse("https://shopee.vn/search?keyword=noi").unwrap());
+        assert_eq!(state, ViewState { open: true, url: "https://shopee.vn/search?keyword=noi".into(), platform: "shopee", readable: true });
+        let source = view_state(&tauri::Url::parse("https://www.1688.com/").unwrap());
+        assert_eq!((source.platform, source.readable), ("1688", false), "1688 is shown but never scanned");
+        let blank = view_state(&tauri::Url::parse("about:blank").unwrap());
+        assert_eq!((blank.url.as_str(), blank.platform, blank.readable), ("", "", false));
+    }
+
+    #[test]
+    fn the_last_scan_says_who_asked_and_what_it_found() {
+        let dir = std::env::temp_dir().join(format!("dubflow-last-scan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scan = ListScan { url: "https://shopee.vn/search?keyword=noi".into(), platform: "shopee", new_keys: vec!["shopee:1".into()],
+            page_total: 60, added: 1, updated: 59, total: 300, dropped: 2, remaining: 0 };
+        assert!(write_last_scan(&dir, &scan, 1_765_000_000_000, true));
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(LAST_SCAN)).unwrap()).unwrap();
+        assert_eq!(value, serde_json::json!({"schema_version": 1, "at_ms": 1_765_000_000_000u64, "by": "agent",
+            "url": "https://shopee.vn/search?keyword=noi", "platform": "shopee", "page_total": 60, "added": 1, "updated": 59,
+            "dropped": 2, "remaining": 0, "total": 300}));
+        assert!(write_last_scan(&dir, &scan, 1, false));
+        let value: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(LAST_SCAN)).unwrap()).unwrap();
+        assert_eq!(value["by"], "user");
+        assert!(!dir.join(format!("{LAST_SCAN}.partial")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
+

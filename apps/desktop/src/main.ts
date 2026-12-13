@@ -42,6 +42,7 @@ import { mountAgentSettings } from "./features/agent/view.ts";
 import { AGENT_NAV, navOfTool } from "./features/agent/model.ts";
 import { dubbingVoice, keyPlan, loadChoice as loadVibiChoice } from "./features/vibi/model.ts";
 import { creditsArgs, creditsReport, parseCreditsRequests } from "./features/vibi/credits.ts";
+import { parseAgentHubRequests } from "./features/affiliate/model.ts";
 import { parseAgentRuns, runCommand, startedReport } from "./features/vibi/agent_runs.ts";
 import { createVibiStudio, mountVibiSettings, vibiVoiceRow } from "./features/vibi/view.ts";
 import { mountProductStudio } from "./features/product/view.ts";
@@ -1433,6 +1434,27 @@ async function takeInbox(): Promise<void> {
       const report = await productStudio.agentRender(request);
       await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
       if (report.state === "STARTED") showNotice(`Agent đã gửi yêu cầu tạo video bán hàng. ${report.message}`);
+    }
+    // An agent's Nguồn sản phẩm requests (#1303, ADR-0065 amendment): open a Shopee / TikTok page shown in Bán hàng's
+    // dialog, scan the page shown with the button's own read-only scan, or say what is shown. Scrolling stays the user's.
+    for (const request of parseAgentHubRequests(taken)) {
+      let report: Record<string, unknown>;
+      try {
+        if (request.kind === "open") {
+          // Bán hàng first when no video is being edited (leaving the editor would ask about unsaved changes)
+          if (!editor.target && !editor.reopening) showView("product");
+          report = await productStudio.agentHubOpen(request.url);
+          if (report.state === "ANSWERED") showNotice(`Agent (Claude) đã mở trang trong Bán hàng › Nguồn sản phẩm: ${String(report.url).slice(0, 120)}. Hãy cuộn trang để hiện các sản phẩm cần quét.`);
+        } else if (request.kind === "scan") {
+          report = await productStudio.agentHubScan();
+          if (report.state === "ANSWERED") showNotice(`Agent (Claude) đã quét trang Nguồn sản phẩm: ${String(report.message).slice(0, 200)}`);
+        } else {
+          report = await productStudio.agentHubState();
+        }
+      } catch (error) {
+        report = { state: "FAILED", message: (error instanceof Error ? error.message : String(error)).slice(0, 400) };
+      }
+      await invoke("inbox_report", { id: request.id, report }).catch(() => undefined);
     }
     // An agent's question about the cloud voice keys' credits (Issue #1146): masked keys only, never a key.
     for (const request of parseCreditsRequests(taken)) {

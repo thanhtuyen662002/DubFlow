@@ -10,6 +10,12 @@
 //! `.reason.txt` the MCP server reports. `inbox_report` writes the frontend's answer to an accepted edit to
 //! `inbox\results\<id>.json`.
 //!
+//! Nguồn sản phẩm (ADR-0065 amendment, Issue #1303): an agent may ask the open app to open a page of the Shopee /
+//! TikTok allowlist in the dialog (`affiliate_open`, checked with `affiliate::agent_page`), to scan the page shown with
+//! the same read-only scan as "Quét danh sách trên trang" (`affiliate_scan`), or to say what the dialog shows
+//! (`affiliate_state`). Each carries `expires_at_s`, at most [`AFFILIATE_TTL_S`] ahead: a request the app takes later
+//! is refused, so a page is never opened or scanned long after the agent asked. Scrolling stays with the user.
+//!
 //! Each look at the inbox also writes `<data root>\control\app.json` (Issue #1273): this process's id, the app's
 //! version and when it looked. The MCP server tells an agent whose request waits whether the app is open and
 //! looking, open but no longer looking (stuck: restart it), or closed.
@@ -54,6 +60,9 @@ const OPTION_KEYS: [&str; 10] = ["dub", "voice_id", "source_language", "burn_in"
 const VOICE_SERVICES: [&str; 4] = ["profile", "vibi", "elevenlabs", "built_in"];
 /// The most characters a credits question may ask about (vibi.rs checks it again).
 const MAX_CREDIT_CHARACTERS: u64 = 10_000_000;
+
+/// The longest an agent's Nguồn sản phẩm request waits for the app (#1303); the MCP server sets 10 minutes.
+pub(crate) const AFFILIATE_TTL_S: u64 = 15 * 60;
 
 /// The options of a request; `None` keeps the user's own default for that option.
 #[derive(Debug, Default, PartialEq, Serialize)]
@@ -149,6 +158,15 @@ pub struct RenderRequest {
     pub voice_key: Option<u64>,
 }
 
+/// An agent's request for Nguồn sản phẩm (#1303): open `url` (an `affiliate::agent_page`), scan the page shown, or say
+/// what the dialog shows. Only `affiliate_open` carries a `url`.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct AffiliateRequest {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Taken {
@@ -161,6 +179,9 @@ pub enum Taken {
     Package(ToolRequest),
     DocuNarrate(ToolRequest),
     DocuCta(ToolRequest),
+    AffiliateOpen(AffiliateRequest),
+    AffiliateScan(AffiliateRequest),
+    AffiliateState(AffiliateRequest),
 }
 
 impl Taken {
@@ -172,6 +193,7 @@ impl Taken {
             Taken::ProductRender(request) => &request.id,
             Taken::VoiceCredits(request) => &request.id,
             Taken::Compilation(request) | Taken::Package(request) | Taken::DocuNarrate(request) | Taken::DocuCta(request) => &request.id,
+            Taken::AffiliateOpen(request) | Taken::AffiliateScan(request) | Taken::AffiliateState(request) => &request.id,
         }
     }
 }
@@ -313,9 +335,50 @@ fn read_request(path: &Path, name: &str) -> Result<Taken, String> {
         Some("package") if size <= MAX_BYTES => parse_tool(&value, id, "package", &PACKAGE_KEYS).map(Taken::Package),
         Some("docu_narrate") if size <= MAX_BYTES => parse_tool(&value, id, "docu_narrate", &NARRATE_KEYS).map(Taken::DocuNarrate),
         Some("docu_cta") if size <= MAX_BYTES => parse_tool(&value, id, "docu_cta", &CTA_KEYS).map(Taken::DocuCta),
+        Some("affiliate_open") if size <= MAX_BYTES => parse_affiliate(&value, id, "affiliate_open", unix_now()).map(Taken::AffiliateOpen),
+        Some("affiliate_scan") if size <= MAX_BYTES => parse_affiliate(&value, id, "affiliate_scan", unix_now()).map(Taken::AffiliateScan),
+        Some("affiliate_state") if size <= MAX_BYTES => parse_affiliate(&value, id, "affiliate_state", unix_now()).map(Taken::AffiliateState),
         _ if size > MAX_BYTES => Err("request is larger than 64 KiB".into()),
         _ => parse_request(&value, id).map(Taken::Dubbing),
     }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_secs()).unwrap_or(0)
+}
+
+/// An agent's Nguồn sản phẩm request (#1303) at `now` (Unix seconds): schema 1, an id matching the file, `expires_at_s`
+/// still ahead (by at most [`AFFILIATE_TTL_S`]), and for `affiliate_open` a `url` that `affiliate::agent_page` keeps
+/// (the page opened is the one it gives). No other field.
+pub(crate) fn parse_affiliate(value: &Value, file_id: &str, kind: &str, now: u64) -> Result<AffiliateRequest, String> {
+    let object = value.as_object().ok_or("request must be an object")?;
+    if object.get("schema_version") != Some(&Value::from(1)) {
+        return Err(format!("unsupported request (schema_version 1, kind {kind})"));
+    }
+    let opens = kind == "affiliate_open";
+    if let Some(key) = object.keys().find(|key| !["schema_version", "kind", "id", "created_at", "expires_at_s"].contains(&key.as_str())
+        && !(opens && key.as_str() == "url")) {
+        return Err(format!("unknown field {}", key.chars().take(40).collect::<String>()));
+    }
+    let id = object.get("id").and_then(Value::as_str).unwrap_or_default();
+    if !valid_id(id) || id != file_id {
+        return Err("id must be mcp-… and match the file name".into());
+    }
+    let expires = object.get("expires_at_s").and_then(Value::as_u64).ok_or("expires_at_s must be a Unix time in seconds")?;
+    if expires <= now {
+        return Err("expired: DubFlow was not open while the agent waited; ask again".into());
+    }
+    if expires > now + AFFILIATE_TTL_S {
+        return Err(format!("expires_at_s must be at most {AFFILIATE_TTL_S} s ahead"));
+    }
+    let url = if opens {
+        let given = object.get("url").and_then(Value::as_str).ok_or("url must be the page to open")?;
+        Some(crate::affiliate::agent_page(given).ok_or(
+            "url must be an https page of Shopee, Shopee Affiliate, TikTok Shop or TikTok Creator Center (never a short affiliate link)")?)
+    } else {
+        None
+    };
+    Ok(AffiliateRequest { id: id.to_string(), url })
 }
 
 /// A plain file name for Xuất video: no folder, no character Windows refuses in a name.
@@ -917,6 +980,71 @@ mod tests {
             let reason = fs::read_to_string(inbox.join("rejected").join(format!("{id}.json.reason.txt"))).unwrap();
             assert!(reason.contains(words), "{id}: {reason}");
         }
+        let _ = fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn affiliate_requests_open_only_allowlisted_pages_and_expire() {
+        // #1303: open / scan / state for Nguồn sản phẩm, each with a deadline the app checks
+        let now = 1_765_000_000u64;
+        let request = |kind: &str, id: &str, extra: Value| {
+            let mut value = json!({"schema_version": 1, "kind": kind, "id": id, "created_at": "2026-12-13T10:00:00Z", "expires_at_s": now + 600});
+            for (key, item) in extra.as_object().unwrap() {
+                value[key] = item.clone();
+            }
+            value
+        };
+        let id = "mcp-20261213-100000-0000aaaa";
+        let open = parse_affiliate(&request("affiliate_open", id, json!({"url": "https://shopee.vn/search?keyword=n%E1%BB%93i"})), id, "affiliate_open", now).unwrap();
+        assert_eq!(open, AffiliateRequest { id: id.into(), url: Some("https://shopee.vn/search?keyword=n%E1%BB%93i".into()) });
+        let product = parse_affiliate(&request("affiliate_open", id, json!({"url": "https://shopee.vn/Noi-chien-i.123.456?sp_atk=x&xptdk=y"})), id, "affiliate_open", now).unwrap();
+        assert_eq!(product.url.as_deref(), Some("https://shopee.vn/Noi-chien-i.123.456"), "a product page loses its tracking words, as the address box does");
+        let scan = parse_affiliate(&request("affiliate_scan", id, json!({})), id, "affiliate_scan", now).unwrap();
+        assert_eq!(scan, AffiliateRequest { id: id.into(), url: None });
+        assert!(serde_json::to_value(Taken::AffiliateScan(scan)).unwrap().get("url").is_none());
+        assert_eq!(serde_json::to_value(Taken::AffiliateOpen(open)).unwrap()["kind"], "affiliate_open");
+        for (kind, extra, expires, words) in [
+            ("affiliate_open", json!({"url": "https://www.1688.com/"}), now + 600, "url must be"),
+            ("affiliate_open", json!({"url": "https://s.shopee.vn/AbC123"}), now + 600, "url must be"),
+            ("affiliate_open", json!({"url": "http://shopee.vn/"}), now + 600, "url must be"),
+            ("affiliate_open", json!({"url": "https://shopee.vn.evil.com/"}), now + 600, "url must be"),
+            ("affiliate_open", json!({}), now + 600, "url must be"),
+            ("affiliate_scan", json!({"url": "https://shopee.vn/"}), now + 600, "unknown field"),
+            ("affiliate_scan", json!({"scroll": true}), now + 600, "unknown field"),
+            ("affiliate_state", json!({}), now, "expired"),
+            ("affiliate_state", json!({}), now + AFFILIATE_TTL_S + 1, "at most"),
+        ] {
+            let mut value = request(kind, id, extra);
+            value["expires_at_s"] = json!(expires);
+            let reason = parse_affiliate(&value, id, kind, now).unwrap_err();
+            assert!(reason.contains(words), "{kind}: {reason}");
+        }
+        let mut no_deadline = request("affiliate_scan", id, json!({}));
+        no_deadline.as_object_mut().unwrap().remove("expires_at_s");
+        assert!(parse_affiliate(&no_deadline, id, "affiliate_scan", now).unwrap_err().contains("expires_at_s"));
+        assert!(parse_affiliate(&request("affiliate_scan", id, json!({})), "mcp-20261213-100000-0000bbbb", "affiliate_scan", now).is_err(), "the id names the file");
+
+        // through the inbox: taken in id order, a refused one moves to rejected with its reason
+        let base = temp("affiliate");
+        let inbox = base.join("inbox");
+        fs::create_dir_all(&inbox).unwrap();
+        let live = unix_now() + 600;
+        let write = |id: &str, kind: &str, extra: Value| {
+            let mut value = json!({"schema_version": 1, "kind": kind, "id": id, "expires_at_s": live});
+            for (key, item) in extra.as_object().unwrap() {
+                value[key] = item.clone();
+            }
+            fs::write(inbox.join(format!("{id}.json")), value.to_string()).unwrap();
+        };
+        write("mcp-20261213-100000-00000001", "affiliate_open", json!({"url": "https://affiliate.shopee.vn/offer/product_offer/22372027456"}));
+        write("mcp-20261213-100000-00000002", "affiliate_scan", json!({}));
+        write("mcp-20261213-100000-00000003", "affiliate_state", json!({}));
+        write("mcp-20261213-100000-00000004", "affiliate_open", json!({"url": "https://www.taobao.com/"}));
+        let taken = take_from(&inbox);
+        let kinds: Vec<Value> = taken.iter().map(|item| serde_json::to_value(item).unwrap()["kind"].clone()).collect();
+        assert_eq!(kinds, vec![json!("affiliate_open"), json!("affiliate_scan"), json!("affiliate_state")]);
+        let reason = fs::read_to_string(inbox.join("rejected").join("mcp-20261213-100000-00000004.json.reason.txt")).unwrap();
+        assert!(reason.contains("Shopee"), "{reason}");
         let _ = fs::remove_dir_all(base);
     }
 

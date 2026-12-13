@@ -162,6 +162,13 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "list_affiliate_candidates": lambda: "Xem kho ứng viên sản phẩm"
                                              + (f" (từ khóa “{arg('keyword', 40)}”)" if args.get("keyword") else ""),
         "mark_affiliate_candidate": lambda: _candidate_marks(args),
+        # #1303: Nguồn sản phẩm through the open app (scrolling stays with the user).
+        "open_affiliate_source": lambda: "Mở trang trong Nguồn sản phẩm: " + (arg("url", 100) if args.get("url") else
+                                         (f"tìm “{arg('keyword', 40)}” trên {arg('site', 20)}" if args.get("keyword") else arg("site", 20)))
+                                         if not args.get("request") else f"Xem yêu cầu mở trang {arg('request', 40)}",
+        "scan_affiliate_page": lambda: "Quét danh sách sản phẩm trên trang Nguồn sản phẩm đang mở"
+                                       if not args.get("request") else f"Xem kết quả quét {arg('request', 40)}",
+        "get_affiliate_source_state": lambda: "Xem trang Nguồn sản phẩm đang mở",
         # #998: lồng tiếng through the app's queue.
         "queue_dubbing_job": lambda: f"Gửi video vào Hàng đợi lồng tiếng: {Path(str(args.get('video') or '')).name[:100]}",
         "get_dubbing_job": lambda: f"Xem tiến độ lồng tiếng {arg('id', 40)}",

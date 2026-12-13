@@ -12,7 +12,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
-from engine.dubflow.mcp import dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
+from engine.dubflow.mcp import affiliate_source, dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, client_name, default_path
 from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, filmvoice, intake, mcp_tools, motion, narration,
                                  overlays, planopts, roughcut, screenrec, stagetime, stills, visual)
@@ -30,8 +30,10 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "update_product_project with its revision as base_revision; verify_product_match has the app check its footage against "
                 "the reference photos; create_product_video with product_project renders into it, and export_product_post_package "
                 "gives a finished run's titles, descriptions, hashtags and pinned comment for TikTok, Facebook Reels and YouTube "
-                "Shorts). Products to choose from: list_affiliate_candidates reads Kho ứng viên, which the user fills in the app with "
-                "\"Quét danh sách trên trang\" (status new and the largest estimated commission per order first by default; filter "
+                "Shorts). Products to choose from: list_affiliate_candidates reads Kho ứng viên, which the app's "
+                "\"Quét danh sách trên trang\" fills: the user presses it, or open_affiliate_source opens a Shopee / TikTok page in "
+                "the open app, the user scrolls it, and scan_affiliate_page scans what it shows (never scroll, page or loop keywords "
+                "yourself; get_affiliate_source_state says what is open) (status new and the largest estimated commission per order first by default; filter "
                 "by commission, estimated commission, price, shop badge, Xtra, keyword; page with offset while has_more); one item is "
                 "one shop's listing, never merged by title; mark_affiliate_candidate records shortlisted / rejected / project_created "
                 "with a note, for one product or several (updates). "
@@ -734,6 +736,7 @@ TOOLS = [
           read_only=True),
     *sources.TOOLS,
     *studio.TOOLS,
+    *affiliate_source.TOOLS,
     *dubbing.TOOLS,
     *cloud_voices.TOOLS,
     *outputs.TOOLS,
@@ -1140,6 +1143,8 @@ class Server:
             return _text(studio.list_product_videos(roots))
         if name in studio.CANDIDATE_TOOLS:
             return _text(studio.affiliate_candidates(name, args, data_root=install.model_root.parent, allowed=self.allowed_roots()))
+        if name in affiliate_source.TOOL_NAMES:
+            return _text(affiliate_source.call(name, args, data_root=install.model_root.parent))
         if name in studio.PROJECT_TOOLS:
             roots = [mcp_tools.output_root(args["root"])] if args.get("root") else self.allowed_roots()
             for root in roots:  # a project listed from a given root can be opened next

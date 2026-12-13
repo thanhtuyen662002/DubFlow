@@ -11,6 +11,7 @@
 import { confirmDialog } from "../../shell/confirm.ts";
 import { copyText } from "../../shell/copy.ts";
 import {
+  AGENT_COVERED, AGENT_NOT_A_STORE, AGENT_OPENED, AGENT_SCAN_CLOSED, agentPageSite, agentScanReport, sitePlatform, type ListScan,
   badLinks, CANDIDATE_BADGES, CANDIDATE_SORTS, CANDIDATE_STATUSES, candidateFacts, candidateQuery, candidatesCount, clearedFields, extrasNote,
   FIRST_REVIEWS, firstPicks, firstVideoPicks, HUB_SITES, missingNote, NOT_A_HUB_PAGE, otherShopeePage, pageSite, parseCandidatePage, parseRead,
   parseScan, parseSource, readFacts, reviewFields, reviewLine, room, savedNote, scanNote, SEARCH_SUFFIXES, searchText, siteKind, sourceSavedNote,
@@ -74,6 +75,12 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
   openFolder(): Promise<void>;
   /** "Mở trang" (Bán hàng, #1160): open a pasted link in the dialog; "" when it opens, else why not. */
   openLink(link: string): Promise<string>;
+  /** #1303: an agent's request (MCP, through the inbox) to open a Shopee / TikTok page here, shown, once. */
+  agentOpen(url: string): Promise<Record<string, unknown>>;
+  /** #1303: an agent's request to scan the page shown, the same read-only scan as "Quét danh sách trên trang". */
+  agentScan(): Promise<Record<string, unknown>>;
+  /** #1303: what the dialog shows, for an agent. */
+  agentState(): Promise<Record<string, unknown>>;
 } {
   const dialog = $("#affiliate-dialog");
   const box = $("#affiliate-view");
@@ -155,17 +162,20 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     address.disabled = Boolean(reviewing);
   }
 
-  /** A tab's start page, or `url` (a page of the allowlists, checked again by the host) on that tab. */
-  async function openSite(id: HubSiteId, url = ""): Promise<void> {
+  /** A tab's start page, or `url` (a page of the allowlists, checked again by the host) on that tab: the page opened, or
+   * "" when it did not open (the status line says why). */
+  async function openSite(id: HubSiteId, url = ""): Promise<string> {
     site = id;
     await showPage();
     const hint = HUB_SITES.find((item) => item.id === id)?.hint ?? "";
     say(url ? `Đang mở ${url}` : hint);
     try {
-      await invoke("affiliate_view_open", { site: id, ...bounds(), ...(url ? { url } : {}) });
+      const opened = await invoke<unknown>("affiliate_view_open", { site: id, ...bounds(), ...(url ? { url } : {}) });
       if (url) say(hint);
+      return typeof opened === "string" && opened ? opened : url || "about:blank";
     } catch (error) {
       say(`Không mở được trang: ${String(error).replace(/^Error: /, "").slice(0, 300)}`, "error");
+      return "";
     }
   }
 
@@ -193,12 +203,12 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     await invoke("affiliate_view_show", bounds()).catch(() => undefined);
   }
 
-  async function open(next?: HubSiteId, url = ""): Promise<void> {
+  async function open(next?: HubSiteId, url = ""): Promise<string> {
     if (!dialog.hidden) {
-      if (reviewing) return;
-      if (url) await openSite(next ?? site, url);
-      else if (next && next !== site) await openSite(next);
-      return;
+      if (reviewing) return "";
+      if (url) return await openSite(next ?? site, url);
+      if (next && next !== site) return await openSite(next);
+      return "";
     }
     if (next) site = next;
     // The address box starts with the product's link (Bán hàng's "Link sản phẩm"), ready to open or switch.
@@ -214,8 +224,9 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     renderTabs();
     await nextFrame();
     observer?.observe(box);
-    await openSite(site, url);
+    const opened = await openSite(site, url);
     (tabs.querySelector<HTMLButtonElement>("[aria-selected='true']") ?? saveButton).focus();
+    return opened;
   }
 
   /** The address box, Bán hàng's "Mở trang": a pasted page of the allowlists, on its tab; "" when it opens, else why not. */
@@ -673,19 +684,60 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
 
   // ---- Quét danh sách trên trang and Kho ứng viên (#1133) -----------------------------------------------------
 
-  scanButton.addEventListener("click", async () => {
+  /** The scan the button runs; `agent` (#1303): an agent asked for it, which the status line and the host's last-scan
+   * record say. Throws with the reason shown. */
+  async function runScan(agent: boolean): Promise<ListScan> {
     scanButton.disabled = true;
-    say("Đang quét các thẻ sản phẩm trang đang hiện… (chỉ đọc, không bấm hay cuộn trang)");
+    say(`${agent ? "Agent (Claude) yêu cầu quét qua MCP: " : ""}Đang quét các thẻ sản phẩm trang đang hiện… (chỉ đọc, không bấm hay cuộn trang)`);
     try {
-      const scan = parseScan(await invoke<unknown>("affiliate_list_scan"));
+      const scan = parseScan(await invoke<unknown>("affiliate_list_scan", agent ? { agent: true } : {}));
       if (!scan) throw new Error("Không đọc được kết quả quét");
-      say(scanNote(scan), scan.remaining ? "error" : "ok");
+      say(`${agent ? "Agent (Claude) đã quét trang qua MCP. " : ""}${scanNote(scan)}`, scan.remaining ? "error" : "ok");
+      return scan;
     } catch (error) {
       say(String(error).replace(/^Error: /, "").slice(0, 300), "error");
+      throw error;
     } finally {
       scanButton.disabled = Boolean(reviewing);
     }
-  });
+  }
+  scanButton.addEventListener("click", () => void runScan(false).catch(() => undefined));
+
+  // ---- An agent's requests (#1303, ADR-0065 amendment): open a page, scan the page shown, say what is shown --------
+  // Never a scroll, click or fetch on the page: the user scrolls; the scan is the button's own.
+
+  async function agentOpen(url: string): Promise<Record<string, unknown>> {
+    const at = agentPageSite(url);
+    if (!at) return { state: "REJECTED", message: "Agent chỉ được mở trang https của Shopee, Shopee Affiliate, TikTok Shop hoặc TikTok Creator Center." };
+    if (!dialog.hidden && reviewing) return { state: "REJECTED", message: AGENT_COVERED };
+    address.value = url;
+    showOther();
+    const opened = await open(at, url);
+    if (!opened) return { state: "FAILED", message: state.textContent || "Không mở được trang" };
+    say(AGENT_OPENED, "ok");
+    return { state: "ANSWERED", message: "DubFlow đã mở trang trong Nguồn sản phẩm; người dùng cuộn trang trước khi quét.", url: opened,
+      platform: sitePlatform(at) };
+  }
+
+  async function agentScan(): Promise<Record<string, unknown>> {
+    if (dialog.hidden) return { state: "FAILED", message: AGENT_SCAN_CLOSED };
+    if (reviewing) return { state: "FAILED", message: AGENT_COVERED };
+    if (siteKind(site) !== "product") return { state: "FAILED", message: AGENT_NOT_A_STORE };
+    try {
+      return agentScanReport(await runScan(true));
+    } catch (error) {
+      const reason = String(error).replace(/^Error: /, "").slice(0, 300);
+      return { state: "FAILED", message: `${reason} Hãy mở trang tìm kiếm hoặc danh sách sản phẩm, cuộn để trang hiện các thẻ sản phẩm, rồi quét lại.`.slice(0, 400) };
+    }
+  }
+
+  async function agentState(): Promise<Record<string, unknown>> {
+    const view = dialog.hidden ? null : await invoke<Record<string, unknown>>("affiliate_view_state").catch(() => null);
+    const open = Boolean(view && view.open === true);
+    return { state: "ANSWERED", window_open: !dialog.hidden, page_shown: open && !reviewing,
+      url: open && typeof view?.url === "string" ? view.url : "", platform: open && typeof view?.platform === "string" ? view.platform : "",
+      readable: open && view?.readable === true };
+  }
 
   const platformFilter = $<HTMLSelectElement>("#affiliate-candidates-platform");
   const statusFilter = $<HTMLSelectElement>("#affiliate-candidates-status");
@@ -865,5 +917,5 @@ export function mountAffiliateHub(invoke: Invoke, onWindowMoved: (listener: () =
     }
   });
 
-  return { open, openFolder, openLink };
+  return { open: async (next?: HubSiteId) => { await open(next); }, openFolder, openLink, agentOpen, agentScan, agentState };
 }
