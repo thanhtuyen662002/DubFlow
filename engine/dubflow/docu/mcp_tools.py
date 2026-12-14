@@ -47,13 +47,35 @@ class Install:
 
     @classmethod
     def here(cls) -> "Install":
-        app = Path(__file__).resolve().parents[3]
+        return cls.at(Path(__file__).resolve().parents[3])
+
+    @classmethod
+    def at(cls, app: Path) -> "Install":
+        """The install whose release ``app`` folder this is. An installed release (``<root>\\versions\\<v>\\app``) keeps
+        its models, and every tool its data (``model_root.parent``: control requests, profiles, downloads), in the
+        install folder ``<root>``, as the desktop host does (``data_root``), whether or not ``<root>\\models`` is there
+        yet; never in the release folder, which must hold its signed manifest's files only (#1307: on a fresh install,
+        before the app had made ``models``, MCP wrote its control files there and every download refused the bundle).
+        A development checkout keeps its old places."""
         media = app.parent / "runtime" / "media"
-        control = app.parent.parent.parent
-        models = control / "models" if (control / "models").is_dir() else app.parent / "models"
+        root = install_root(app)
+        if root is not None:
+            models = root / "models"
+        else:
+            control = app.parent.parent.parent
+            models = control / "models" if (control / "models").is_dir() else app.parent / "models"
         ffmpeg = Path(os.environ.get("DUBFLOW_FFMPEG") or media / "ffmpeg.exe")
         ffprobe = Path(os.environ.get("DUBFLOW_FFPROBE") or media / "ffprobe.exe")
         return cls(app, ffmpeg, ffprobe, models)
+
+
+def install_root(app: Path) -> Path | None:
+    """``<root>`` of a release's ``app`` folder at ``<root>\\versions\\<v>\\app``, else None (the desktop host's
+    ``updater::install_root``)."""
+    version = app.parent
+    if app.name.casefold() != "app" or version.parent.name.casefold() != "versions" or not version.name:
+        return None
+    return version.parent.parent
 
 
 def redirects(info: os.stat_result) -> bool:

@@ -110,6 +110,20 @@ def activate(pack: Pack, preload: tuple[str, ...], bin_dir: Path, *, load: Calla
     return library
 
 
+def prepare(app_root: Path, model_root: Path) -> Path:
+    """The pack's folder, fetched (once per machine) and checked by size, without loading any of its libraries: what
+    ``ocr.ovprobe`` needs before a child process tries them. Raises ``AcceleratorUnavailable`` (``silent`` off 64-bit
+    Windows)."""
+    reason = supported()
+    if reason:
+        raise AcceleratorUnavailable(reason, silent=True)
+    try:
+        pack, _preload = load_pack(app_root)
+        return nvidia.ensure_pack(pack, model_root).parent
+    except (ModelBootstrapError, OSError, ValueError, RuntimeError) as error:
+        raise AcceleratorUnavailable(f"OpenVINO is unavailable: {error}") from error
+
+
 def library(app_root: Path, model_root: Path, *, progress: Callable[[str, int, int], None] | None = None,
             load: Callable[[str], Any] | None = None) -> Any:
     """The verified OpenVINO C API, fetched once per machine and loaded once per process; raises

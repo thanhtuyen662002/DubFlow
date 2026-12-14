@@ -210,6 +210,34 @@ class NetworkTests(unittest.TestCase):
                 http._open("https://upload.wikimedia.org/x.jpg", archives.COMMONS_HOSTS)
         self.assertEqual(len(waits), 2)
 
+    def test_retry_after_as_wikimedia_sends_it(self):
+        # #1307: Wikimedia has sent "11.000"; a date or nothing waits the default, a long wait at most 30 s.
+        self.assertEqual(archives.retry_wait("11.000"), 11.0)
+        self.assertEqual(archives.retry_wait("7"), 7.0)
+        self.assertEqual(archives.retry_wait("600"), archives.RETRY_WAIT_MAX)
+        for value in (None, "", "Wed, 21 Oct 2026 07:28:00 GMT", "-3", "nan"):
+            self.assertEqual(archives.retry_wait(value), archives.RETRY_WAIT, value)
+
+    def test_the_user_agent_gives_a_contact_link(self):
+        # #1307: the Wikimedia User-Agent policy's "<client>/<version> (<contact>)"; without a contact link a client is
+        # "unidentified" and held to 10 requests a minute per IP address.
+        self.assertRegex(archives.USER_AGENT, r"^DubFlow/\d+\.\d+ \(https://github\.com/[^ ;)]+; [^)]+\)$")
+
+    def test_a_busy_archive_leaves_no_empty_folder(self):
+        class Busy(FakeHttp):
+            def save(self, url, hosts, target, limit, cancelled=lambda: False):
+                raise ArchiveError("Kho lưu trữ đang bận (HTTP 429); thử lại sau ít phút")
+
+        with TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ArchiveError, "HTTP 429"):
+                archives.download("commons", BUNDESARCHIV, folder=Path(temp), http=Busy())
+            self.assertEqual(list(Path(temp).iterdir()), [])
+            url = COMMONS["query"]["pages"][1]["imageinfo"][0]["url"]
+            kept = Path(archives.download("commons", BUNDESARCHIV, folder=Path(temp), http=FakeHttp(files={url: JPEG}))["path"])
+            with self.assertRaises(ArchiveError):
+                archives.download("commons", BUNDESARCHIV, folder=Path(temp), http=Busy())
+            self.assertEqual(kept.read_bytes(), JPEG)  # a folder holding an earlier download stays as it was
+
     def test_a_download_stops_at_its_cap(self):
         class Response(io.BytesIO):
             def __init__(self, data, length=None):
@@ -316,6 +344,7 @@ class DownloadTests(unittest.TestCase):
             with self.assertRaises(ArchiveError):
                 archives.download("commons", BUNDESARCHIV, folder=Path(temp), http=FakeHttp(files={url: b"<html>not a picture</html>"}))
             self.assertFalse([path for path in Path(temp).rglob("*") if path.is_file()])
+            self.assertEqual(list(Path(temp).iterdir()), [])  # #1307: and no empty folder left behind
             restricted = pages[0]["imageinfo"][0]["url"]
             got = archives.download("commons", pages[0]["title"], folder=Path(temp), http=FakeHttp(files={restricted: JPEG}))
             self.assertIn("personality", got["warning"])

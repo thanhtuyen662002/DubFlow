@@ -1,6 +1,6 @@
 """Licensed archive pictures and films for documentaries (ADR-0071): Wikimedia Commons and the Internet Archive.
 
-Only the archives' official public APIs are used, with no key and a generic DubFlow User-Agent:
+Only the archives' official public APIs are used, with no key and a DubFlow User-Agent that gives its contact link:
 
 - Wikimedia Commons: the MediaWiki Action API (``action=query``, ``generator=search``, ``prop=imageinfo`` with the
   file's ``extmetadata``: its licence, author, credit and description);
@@ -13,6 +13,7 @@ licence and source: TASL) in ``info.json``, which ``create_project`` / ``add_sou
 """
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass
 import html
 import json
@@ -37,7 +38,10 @@ ARCHIVE_DOWNLOAD = "https://archive.org/download/"
 # Exact hosts for Commons; the Internet Archive serves files from its own numbered servers (ia800….us.archive.org).
 COMMONS_HOSTS = ("commons.wikimedia.org", "upload.wikimedia.org")
 ARCHIVE_HOSTS = ("archive.org",)
-USER_AGENT = "DubFlow/1.2 (desktop documentary editor; Wikimedia Commons and Internet Archive API client)"
+# The Wikimedia User-Agent policy's form, with the contact link it asks for (#1307): since 2026 a client without one is
+# "unidentified", held to 10 requests a minute per IP address, used up by others behind a shared (CGNAT) address.
+USER_AGENT = ("DubFlow/1.2 (https://github.com/thanhtuyen662002/DubFlow; desktop documentary editor using the Wikimedia "
+              "Commons and Internet Archive APIs)")
 DEFAULT_LIMIT, MAX_LIMIT = 20, 50
 # Narrower pictures are left out unless asked for; the Bundesarchiv's Commons scans are about 800 px wide.
 DEFAULT_MIN_WIDTH = 640
@@ -151,6 +155,16 @@ class _Redirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def retry_wait(value: Any) -> float:
+    """Seconds to wait before the one more try a busy archive gets: its ``Retry-After`` in seconds (Wikimedia has sent
+    ``11.000``), at most ``RETRY_WAIT_MAX``; ``RETRY_WAIT`` when it gives none (or a date)."""
+    try:
+        seconds = float(str(value).strip())
+    except (TypeError, ValueError):
+        return RETRY_WAIT
+    return min(float(RETRY_WAIT_MAX), seconds) if seconds == seconds and seconds >= 0 else RETRY_WAIT
+
+
 @dataclass
 class Http:
     """The archives' HTTPS, read in bounded pieces; tests replace it."""
@@ -168,9 +182,8 @@ class Http:
         except HTTPError as error:
             if error.code not in (429, 503):
                 raise ArchiveError(f"Kho lưu trữ trả lời HTTP {error.code}") from error
-            # Busy (Wikimedia limits downloads per address): one more try after the wait it asks for, at most 30 s.
-            wait = error.headers.get("Retry-After") if error.headers else None
-            self.sleep(min(RETRY_WAIT_MAX, int(wait)) if wait and wait.isdigit() else RETRY_WAIT)
+            # Busy (Wikimedia limits requests per client): one more try after the wait it asks for, at most 30 s.
+            self.sleep(retry_wait(error.headers.get("Retry-After") if error.headers else None))
         try:
             return opener.open(request, timeout=self.timeout)
         except HTTPError as error:
@@ -470,6 +483,17 @@ def download(source: Any, item_id: Any, *, folder: Path, file: Any = None, http:
     if suffix not in IMAGE_SUFFIXES + VIDEO_SUFFIXES:
         raise ArchiveError(f"DubFlow không dùng được file {suffix or 'không đuôi'}")
     target = safe_folder(folder, f"{source}-{_SAFE.sub('_', str(item_id).removeprefix('File:'))[:80].strip('._') or 'item'}")
+    try:
+        return _save_item(item, url, hosts, name, suffix, limit, target, source, http, cancelled)
+    except BaseException:
+        # A failed download leaves no empty folder behind (#1307); one holding an earlier file stays as it was.
+        with contextlib.suppress(OSError):
+            target.rmdir()
+        raise
+
+
+def _save_item(item: dict[str, Any], url: str, hosts: tuple[str, ...], name: str, suffix: str, limit: int, target: Path,
+               source: str, http: Http, cancelled: Callable[[], bool]) -> dict[str, Any]:
     path = target / _safe_name(name)
     if _linked(path):
         raise ArchiveError(f"{path.name} là liên kết; DubFlow không ghi qua liên kết")

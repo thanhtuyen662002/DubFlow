@@ -228,5 +228,32 @@ class OutputFolderTests(unittest.TestCase):
         self.assertEqual([item["run"] for item in listed], [str(run)])
 
 
+
+class InstallRootTests(unittest.TestCase):
+    """#1307: on a fresh install, before the desktop app had made ``<root>\\models``, the MCP took the release folder
+    for its data root. It wrote control requests and profiles into the signed bundle, the app never saw them, and every
+    download_video refused the bundle (UNMANIFESTED_ARTIFACT: control/inbox/..., control/profiles/...)."""
+
+    def test_an_installed_release_keeps_its_data_in_the_install_folder_before_models_exist(self) -> None:
+        with TemporaryDirectory() as temp:
+            root = Path(temp) / "DubFlow"
+            app = root / "versions" / "1.2.43" / "app"
+            app.mkdir(parents=True)
+            install = mcp_tools.Install.at(app)
+            self.assertEqual(install.model_root, root / "models")
+            self.assertEqual(install.model_root.parent, root)
+            self.assertEqual(install.ffmpeg.parent, root / "versions" / "1.2.43" / "runtime" / "media")
+            self.assertFalse((root / "models").exists())  # found from the layout, nothing made
+
+    def test_a_development_checkout_keeps_its_old_places(self) -> None:
+        with TemporaryDirectory() as temp:
+            app = Path(temp) / "projects" / "work" / "checkout"
+            app.mkdir(parents=True)
+            self.assertIsNone(mcp_tools.install_root(app))
+            self.assertEqual(mcp_tools.Install.at(app).model_root, app.parent / "models")
+            (Path(temp) / "models").mkdir()
+            self.assertEqual(mcp_tools.Install.at(app).model_root, Path(temp) / "models")
+
+
 if __name__ == "__main__":
     unittest.main()

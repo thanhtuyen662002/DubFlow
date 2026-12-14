@@ -91,6 +91,10 @@ once for the whole project. MCP could choose a slice's footage and crop, but not
      File namespace, `prop=imageinfo` with the file's `extmetadata`). The Internet Archive is searched through
      `advancedsearch.php`, and an item's files and licence come from `/metadata/<id>`. No key is used. The User-Agent
      names DubFlow and nothing about the user. There is no scraping and no hidden endpoint.
+     - Since #1307 the User-Agent follows the Wikimedia User-Agent policy's form, `DubFlow/<version> (<contact>)`. Its
+       contact is the project's public repository link. Since 2026 Wikimedia holds a client with no contact to 10
+       requests a minute per IP address, and behind a shared (CGNAT) address that limit runs out while the user waits.
+       A tester got HTTP 429 at one request every 7 minutes.
    - **Reusable licences only.** A result is kept only under public domain, CC0, CC BY or CC BY-SA, ported versions
      included. A Commons licence is read from its `License` code, else its short name. An Internet Archive licence is
      read from its `licenseurl`. NC, ND, GFDL-only and unknown licences are dropped, both from searches and from
@@ -99,7 +103,9 @@ once for the whole project. MCP could choose a slice's footage and crop, but not
      caller.
      - It fetches only over https, and only from `commons.wikimedia.org`, `upload.wikimedia.org`, `archive.org` and the
        Internet Archive's own servers under `archive.org`. Every redirect hop is checked.
-     - A busy answer (HTTP 429 or 503) is tried once more, after the wait it asks for, up to 30 s.
+     - A busy answer (HTTP 429 or 503) is tried once more, after the wait it asks for, up to 30 s. A decimal
+       `Retry-After` such as Wikimedia's `11.000` counts as that many seconds. A failed download leaves no empty
+       folder.
      - Size caps apply: 100 MB for a picture, 4 GB for a film, 8 MB for an API answer.
      - The first bytes must match the file's type, and the file is written as `.partial` and then replaced. A folder
        or file that is a link (symlink or junction) is refused.

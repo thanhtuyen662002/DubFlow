@@ -244,3 +244,32 @@ that film (BelowNormal, the code of this change before the decisions below), in 
 same findings (316 text intervals, 23 overlay, 215 unsure, 541 physical, 90 repeats). The CPU seconds rise (the
 detector's share on the CPU): a full check is meant to be run once, after the render, while partial and baseline
 checks re-read only the slices that changed.
+
+## Amendment (#1307): devices are tried in a child process first
+
+On a tester's PC, the first text scan of `plan_visuals` ended the MCP server with `exit status 0xc0000005`, and every
+later tool call failed. OpenVINO runs inside the calling process through ctypes, and the text detector runs on the GPU
+by default (#1289). An access violation in OpenVINO, its GPU plugin or the OpenCL driver under it therefore ends the
+whole process, not just one frame. The scan read the 1080p still clip, not the 8K picture, so the picture's size was
+not the cause.
+
+1. **A child process first.** Before a process loads OpenVINO for a model (`ocr/ovprobe.py`), a child process of the
+   same runtime does the work once. It runs with `-I`, as the file itself.
+   - It loads the verified pack and lists the devices.
+   - It compiles the model for each candidate device and runs it once. The text detector runs on zeros of a padded
+     960-wide frame.
+   - The candidates are the devices `openvino_devices` picks, plus the CPU.
+   - It prints one line per step, so the parent knows which step it stopped in.
+2. **Only devices it came back from are loaded.**
+   - If the child crashes or hangs (300 s) on a device, that device is not used, and another child tries the rest.
+   - If the child crashes before it lists the devices, OpenVINO is not loaded at all, and the models run on ONNX
+     Runtime's CPU build with the reason.
+   - The parent never lists devices itself, because listing loads every plugin.
+3. **Kept per PC.** The answers are kept in `probe.json` in the pack folder, keyed by the OpenVINO build and the display
+   drivers (read from the registry).
+   - A PC tries each model once, and again after a GPU driver update.
+   - A refusal that OpenVINO itself reports, such as a library that does not verify, is not kept.
+   - The file is never read or written through a link.
+4. **Cost.** On the Iris Xe, the first detector test took 14.5 s with a cold GPU compile. That compile fills the
+   compile cache, so the parent's own compile afterwards took 3.8 s. Every later process only reads `probe.json`.
+

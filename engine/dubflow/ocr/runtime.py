@@ -15,7 +15,9 @@ on the machine needs), and the frame decoding, the pre- and post-processing wait
 * where the install allows it, the sessions are OpenVINO infer requests (``openvino_c.py``) from the verified pack
   (``accelerator/openvino.py``): on the CPU by default, on an Intel GPU too when asked, in float32, so the boxes,
   readings and faces are ONNX Runtime's to float rounding. ``DUBFLOW_VISION_DEVICE`` chooses (:func:`pool`); ONNX
-  Runtime's CPU build is the fallback of every failure.
+  Runtime's CPU build is the fallback of every failure;
+* a device is loaded only after a child process loaded, compiled and ran the model on it (``ovprobe.py``, #1307): a
+  native crash in OpenVINO or a GPU driver ends that child, never the MCP server or the job.
 """
 from __future__ import annotations
 
@@ -26,7 +28,7 @@ import os
 import queue
 import threading
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, TypeVar
+from typing import Any, Callable, Iterable, Iterator, Sequence, TypeVar
 
 ENV_DEVICE = "DUBFLOW_VISION_DEVICE"
 DEVICES = ("auto", "cpu", "openvino", "openvino-gpu", "openvino-cpu")
@@ -40,6 +42,8 @@ DETECTOR_AUTO = "openvino-gpu"
 # ... and for check_film's detector on every frame of a film (#1295), where the wait is what counts: the GPU and the CPU
 # together read twice the frames a second of the GPU alone (DE 12: 64 against 33 at 640 px), with the same boxes.
 FRAME_DETECTOR_AUTO = "openvino"
+# What the child process runs the text detector on once before a device is used (#1307): a 960-wide scan frame, padded.
+DETECTOR_SAMPLE = (1, 3, 544, 960)
 # A session of a frame model gets this many threads; more sessions run side by side when the budget allows.
 SESSION_THREADS = 4
 MAX_WORKERS = 6
@@ -284,14 +288,24 @@ def openvino_core(app_root: Path, model_root: Path) -> Any:
         return _COMPILED["core"]
 
 
+def tested_devices(app_root: Path, model_root: Path, model_path: Path, wanted: str, gpu: bool,
+                   sample: Sequence[int] | None = None) -> list[str]:
+    """The OpenVINO devices this model may load on in this process: those a child process loaded, compiled it for and
+    ran it on without crashing (``ovprobe``, #1307)."""
+    from . import ovprobe
+
+    return ovprobe.tested(app_root, model_root, model_path, wanted, gpu, sample)
+
+
 def pool(model_path: Path, threads: int, *, app_root: Path | None = None, model_root: Path | None = None,
-         gpu: bool = True, auto: str = AUTO) -> tuple[Any, Placement]:
+         gpu: bool = True, auto: str = AUTO, sample: Sequence[int] | None = None) -> tuple[Any, Placement]:
     """A session pool of the model at ``model_path`` for a budget of ``threads`` CPU threads, placed by
     ``DUBFLOW_VISION_DEVICE`` (``auto``: see ``AUTO``): ``openvino-cpu`` runs it with OpenVINO on the CPU, ``openvino``
     on an Intel GPU and the CPU at once, ``openvino-gpu`` on the GPU, ``cpu`` on ONNX Runtime's CPU build, which is
     also what any failure falls back to (with the reason). OpenVINO needs the install's ``app_root`` (its pinned
     manifest) and ``model_root`` (where its pack is kept); ``gpu=False`` keeps the model off the GPU; ``auto``: what
-    ``auto`` means for this model."""
+    ``auto`` means for this model. Only devices a child process came back from are loaded here (``tested_devices``;
+    ``sample``: the input shape it runs the model on once)."""
     from engine.dubflow.accelerator.nvidia import AcceleratorUnavailable
     from .openvino_c import OpenVinoError
 
@@ -301,17 +315,19 @@ def pool(model_path: Path, threads: int, *, app_root: Path | None = None, model_
     name = Path(model_path).name
     if wanted != "cpu" and app_root is not None and model_root is not None:
         try:
+            # The devices are listed and tried in a child process first: a native crash there ends that process only.
+            passed = tested_devices(Path(app_root), Path(model_root), Path(model_path), wanted, gpu, sample)
             core = openvino_core(Path(app_root), Path(model_root))
             requests: list[Any] = []
             used = []
-            for device in openvino_devices(wanted, core.devices(), gpu=gpu):
+            for device in openvino_devices(wanted, passed, gpu=gpu):
                 try:
                     requests += openvino_requests(core, Path(model_path), device, threads)
                     used.append("gpu" if device.upper().startswith("GPU") else "cpu")
                 except OpenVinoError as error:
                     reason = str(error)
                     _say(f"{name} on OpenVINO {device} failed: {reason}")
-            if not requests and wanted == "openvino-gpu" and gpu:
+            if not requests and wanted == "openvino-gpu" and gpu and "CPU" in passed:
                 requests, used = openvino_requests(core, Path(model_path), "CPU", threads), ["cpu"]
             if requests:
                 placement = Placement("openvino-" + "+".join(used), len(requests), threads)
@@ -335,7 +351,7 @@ def text_detector(model_path: Path, ffmpeg: Path | None = None, *, threads: int 
     from .textdet import TextDetector
 
     sessions, placement = pool(model_path, budget(4) if threads is None else threads, app_root=app_root,
-                               model_root=model_root, auto=auto)
+                               model_root=model_root, auto=auto, sample=DETECTOR_SAMPLE)
     return TextDetector(sessions, workers=placement.workers, ffmpeg=ffmpeg, placement=placement)
 
 
