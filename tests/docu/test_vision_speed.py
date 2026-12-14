@@ -217,9 +217,12 @@ class FakeCore:
 
 class PlacementTests(unittest.TestCase):
     def setUp(self):
+        # The child process's test (ovprobe) passes every device the fake core lists; ovprobe has its own tests.
+        tested = lambda *_args, **_kwargs: runtime.openvino_core(None, None).devices()  # noqa: E731
         for patcher in (mock.patch.dict(runtime._COMPILED, clear=True), mock.patch.object(runtime, "_TOLD", set()),
                         mock.patch.object(runtime, "cpu_pool", side_effect=lambda path, budget: (
-                            "ort-pool", runtime.Placement("cpu", *runtime.split(budget))))):
+                            "ort-pool", runtime.Placement("cpu", *runtime.split(budget)))),
+                        mock.patch.object(runtime, "tested_devices", side_effect=tested)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.roots = {"app_root": Path("app"), "model_root": Path("models")}
