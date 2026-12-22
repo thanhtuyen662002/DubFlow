@@ -780,6 +780,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 elif kind == "map":
                     key["tiles"] = mapgen.fetch_tiles(float(graphic["lat"]), float(graphic["lon"]), mapgen.tile_folder(work),
                                                       cancelled=cancel.exists)["tiles"]
+                else:
+                    # What the slide draws (#1311): one an older version drew otherwise is drawn again once.
+                    key["ass"] = hashlib.sha256(infographic.slide_ass(graphic, count / FPS, bar).encode("utf-8")).hexdigest()
                 saved = _receipt(receipt)
                 what = ("bản đồ lộ trình" if route else "bản đồ vệ tinh" if kind == "map" else
                         "biểu đồ" if graphic.get("kind") in infographic.CHART_KINDS else "đồ họa số liệu")

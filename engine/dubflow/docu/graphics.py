@@ -145,11 +145,21 @@ def _shown(value: float, decimals: int, grouped: bool, german: bool) -> str:
     return text.replace(",", "\u0000").replace(".", ",").replace("\u0000", ".") if german else text
 
 
+def fade_part(start: float, end: float, a: float, b: float, fade: tuple[int, int]) -> str:
+    """What the event ``a``–``b`` shows of one fade over ``start``–``end`` (``fade``: ms in, ms out), as a tag. Text
+    drawn as a row of events needs it: ``\\fad`` on each of them fades every one (#1311). "" where it is fully there."""
+    begins, ends, origin, until = (round(value * 100) * 10 for value in (start, end, a, b))  # ms, as ``clock`` writes them
+    shown, full, leaving, gone = (at - origin for at in (begins, begins + fade[0], ends - fade[1], ends))
+    return "" if full <= 0 and leaving >= until - origin else f"\\fade(255,0,255,{shown},{full},{leaving},{gone})"
+
+
 def count_up(start: float, end: float, final: str, x: int, y: int, style: str, tags: str = "", seconds: float = 0.9,
-             *, german: bool = False, align: int = 7) -> list[str]:
+             *, german: bool = False, align: int = 7, fade: tuple[int, int] = (0, 0)) -> list[str]:
     """``final`` (a figure such as "$238" or "1,323 tons", or with ``german`` "2,8 Mrd. €" or "12.000 Tonnen")
-    counting up from zero, then held to ``end``; ``align`` is the ASS ``\\an`` of the point (x, y)."""
+    counting up from zero, then held to ``end``; ``align`` is the ASS ``\\an`` of the point (x, y). ``fade``: ms in and
+    out for the number as a whole (never ``\\fad`` in ``tags``: every step of the count is its own event)."""
     import re
+    begin = start
     if german:
         match = re.search(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?|\d+(?:,\d+)?", final)
     else:
@@ -171,9 +181,9 @@ def count_up(start: float, end: float, final: str, x: int, y: int, style: str, t
             shown = _shown(value, decimals, grouped, german)
             text = final[:match.start()] + shown + final[match.end():]
             a, b = start + step * 2 / FPS, start + (step + 1) * 2 / FPS
-            rows.append(event(a, b, f"{{\\an{align}\\pos({x},{y}){tags}}}{escape(text)}", style, 4))
+            rows.append(event(a, b, f"{{\\an{align}\\pos({x},{y}){tags}{fade_part(begin, end, a, b, fade)}}}{escape(text)}", style, 4))
         start += steps * 2 / FPS
-    rows.append(event(start, end, f"{{\\an{align}\\pos({x},{y}){tags}}}{escape(final)}", style, 4))
+    rows.append(event(start, end, f"{{\\an{align}\\pos({x},{y}){tags}{fade_part(begin, end, start, end, fade)}}}{escape(final)}", style, 4))
     return rows
 
 
