@@ -209,6 +209,10 @@ The rough cut is rendered by the engine, like "Tổng hợp" and "Bán hàng", s
       YUV with its default BT.601 matrix, untagged, so a saturated red drawn as (200, 60, 40) showed as (212, 72, 36).
       They are now converted with the BT.709 matrix (TV range) and tagged BT.709 like the footage (`graphics.RGB_TO_BT709`):
       (199, 58, 39). Their receipt key holds the matrix, so a generated slice of an older version is drawn again once.
+    - A data slide's number counts up as a row of ASS events and fades in and out once over all of them (#1311,
+      `graphics.fade_part`). Up to 1.2.43 every event had its own `\fad`, so the number flickered while it counted. A
+      slide's receipt key holds the SHA-256 of its ASS text, so a slide drawn otherwise by an older version is drawn again
+      once.
     - The end card is white and grey text on black. Greys are the same in both matrices, so its pixels do not change;
       it is tagged BT.709 like the rest of the film.
   - **Encoding:** H.264 on the best encoder that works on the machine, the CPU encoders as fallback (`media/README.md`).

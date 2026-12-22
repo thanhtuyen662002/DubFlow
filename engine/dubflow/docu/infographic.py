@@ -58,6 +58,8 @@ MEASURE_CHARS = 24
 _YEAR = re.compile(r"^(?:1[89]|20)\d\d$")
 ACT_BONUS = {"PROBLEM": 1.5, "CRITICAL_EVALUATION": 1.5}
 BACKGROUND = "#0B101B"
+# The big number fades in and out once, in ms, over its whole count (#1311).
+NUMBER_FADE = (150, 150)
 RED, GREY, TEAL, AMBER, WHITE = "#E5484D", "#8A94A6", "#5FE3D8", "#FAC822", "#FFFFFF"
 DRAW_W, DRAW_H = WIDTH // 2, HEIGHT // 2
 BACKDROP = 0.15
@@ -304,8 +306,8 @@ def _compare(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> li
         fill = RED if item["amount"] == big else GREY
         start = 0.35 + index * 0.25
         rows.append(_bar(centre - width // 2, base, width, height, fill, start, seconds))
-        rows += graphics.count_up(start + 0.4, seconds, item["text"], centre - width // 2, base - height - 92, "Big", "\\fs76\\fad(150,150)",
-                                  german=_german(slide))
+        rows += graphics.count_up(start + 0.4, seconds, item["text"], centre - width // 2, base - height - 92, "Big", "\\fs76",
+                                  german=_german(slide), fade=NUMBER_FADE)
         label, size = graphics.fit_text(item["label"].upper(), 34, 380)
         rows.append(event(start, seconds, f"{{\\an8\\pos({centre},{base + 14})\\fs{size}\\fad(200,150)}}{label}", "Body", 4))
     # The gap, called out beside the taller bar.
@@ -337,8 +339,8 @@ def _share(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list
         start = 0.45 + 1.3 * number / max(1, filled)
         rows.append(event(start, seconds, drawing(rect(0, 0, cell, cell), f"\\an7\\pos({left + c * (cell + gap)},{upper + r * (cell + gap)})\\1c{colour(AMBER)}\\fad(120,150)"), layer=3))
     text_x = left + size + 120
-    rows += graphics.count_up(0.45, seconds, slide["value"], text_x, upper + 10, "Big", "\\fs190\\fad(150,150)", seconds=1.3,
-                              german=_german(slide))
+    rows += graphics.count_up(0.45, seconds, slide["value"], text_x, upper + 10, "Big", "\\fs190", seconds=1.3,
+                              german=_german(slide), fade=NUMBER_FADE)
     if slide.get("subtext"):
         text, size = graphics.fit_text(slide["subtext"], 44, WIDTH - 120 - text_x)
         rows.append(event(1.2, seconds, f"{{\\an7\\pos({text_x},{upper + 240})\\fs{size}\\fad(250,150)}}{text}", "Body", 4))
@@ -378,8 +380,8 @@ def _scale(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list
         rows.append(event(start, seconds, drawing(shape, tags), layer=3))
         if slide["icon"] == "field" and width > 10:
             rows.append(event(start, seconds, drawing(rect(width // 2, 2, 1, max(2, icon_h - 4)), f"\\an7\\pos({x},{y})\\1c&HFFFFFF&\\1a&H90&\\fad(120,150)"), layer=4))
-    rows += graphics.count_up(0.4, seconds, slide["value"], 120, top + 190, "Big", "\\fs110\\fad(150,150)", seconds=1.2,
-                              german=_german(slide))
+    rows += graphics.count_up(0.4, seconds, slide["value"], 120, top + 190, "Big", "\\fs110", seconds=1.2,
+                              german=_german(slide), fade=NUMBER_FADE)
     # "≈" says "about" ("etwa", "rund" in German).
     plain = slide["subtext"]
     for word in (_ABOUT_DE if _german(slide) else ("about ", "About ")):
@@ -391,8 +393,8 @@ def _scale(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list
 
 def _figure(slide: dict[str, Any], seconds: float, top: int, bottom: int) -> list[str]:
     middle = (top + bottom) // 2
-    rows = graphics.count_up(0.35, seconds, slide["value"], 120, middle - 110, "Big", "\\fs200\\fad(150,150)", seconds=1.3,
-                             german=_german(slide))
+    rows = graphics.count_up(0.35, seconds, slide["value"], 120, middle - 110, "Big", "\\fs200", seconds=1.3,
+                             german=_german(slide), fade=NUMBER_FADE)
     rows.append(event(0.3, seconds, drawing(rect(0, 0, WIDTH - 240, 8), f"\\an7\\pos(120,{middle + 120})\\1c{colour(AMBER)}\\fscx0\\t(300,1500,0.5,\\fscx100)"), layer=3))
     if slide.get("subtext"):
         text, size = graphics.fit_text(slide["subtext"], 44, WIDTH - 240)
