@@ -96,6 +96,10 @@ class VibiError(Exception):
         self.retryable = retryable
 
 
+class UndecodableAudio(VibiError):
+    """FFmpeg ran and refused these bytes: the file is at fault, so reading the sentence again can help."""
+
+
 def _number(value: Any, name: str, low: float, high: float, default: float) -> float:
     if value is None:
         return default
@@ -536,8 +540,22 @@ def take_keys(environ: Any = None) -> dict[str, str]:
 
 # -- audio ---------------------------------------------------------------------------
 
+def input_format(encoded: bytes) -> str | None:
+    """The FFmpeg demuxer the first bytes name (None: FFmpeg probes). A pipe has no file name to go by, and the probe takes
+    some good MP3 files for raw H.266 video, whose start codes turn up in the spare bytes of silent frames (Issue #1315)."""
+    if encoded[:4] == b"RIFF" and encoded[8:12] == b"WAVE":
+        return "wav"
+    if encoded[:3] == b"ID3":
+        return "mp3"
+    # An MPEG audio frame: 11 sync bits, then the version (01 is reserved) and the layer (00 is an AAC ADTS frame).
+    if len(encoded) >= 2 and encoded[0] == 0xFF and encoded[1] & 0xE0 == 0xE0 and encoded[1] & 0x18 != 0x08 and encoded[1] & 0x06:
+        return "mp3"
+    return None
+
+
 def decode(ffmpeg: Path | str, encoded: bytes, *, rate: int = SAMPLE_RATE, tempo: float = 1.0) -> array:
-    """Mono 16-bit samples of an MP3/WAV at ``rate``, optionally ``tempo`` times faster (FFmpeg atempo)."""
+    """Mono 16-bit samples of an MP3/WAV at ``rate``, optionally ``tempo`` times faster (FFmpeg atempo). Bytes FFmpeg
+    refuses raise ``UndecodableAudio``; an FFmpeg that cannot start, hangs or is killed raises a plain ``VibiError``."""
     filters = []
     remaining = float(tempo)
     if not 0.5 <= remaining <= 4.0:
@@ -547,15 +565,19 @@ def decode(ffmpeg: Path | str, encoded: bytes, *, rate: int = SAMPLE_RATE, tempo
         remaining /= 2.0
     if abs(remaining - 1.0) > 1e-6:
         filters.append(f"atempo={remaining:.6f}")
-    argv = [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", "-i", "pipe:0",
+    known = input_format(encoded)
+    argv = [str(ffmpeg), "-nostdin", "-hide_banner", "-v", "error", *(["-f", known] if known else []), "-i", "pipe:0",
             *(["-af", ",".join(filters)] if filters else []), "-ac", "1", "-ar", str(rate), "-f", "s16le", "pipe:1"]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         result = subprocess.run(argv, input=encoded, capture_output=True, timeout=300, creationflags=flags)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise VibiError("DECODE_FAILED", f"Không giải mã được giọng đọc ({type(error).__name__})") from error
+    reason = result.stderr.decode("utf-8", "replace")[-200:].strip()
+    if result.returncode != 0 and not reason:  # Killed, crashed or missing a DLL: a refused file always comes with a message.
+        raise VibiError("DECODE_FAILED", f"Không giải mã được giọng đọc: FFmpeg dừng đột ngột (mã {result.returncode})")
     if result.returncode != 0 or len(result.stdout) < 2:
-        raise VibiError("DECODE_FAILED", "Không giải mã được giọng đọc: " + result.stderr.decode("utf-8", "replace")[-200:].strip())
+        raise UndecodableAudio("DECODE_FAILED", f"Không giải mã được giọng đọc: {reason or 'file không có âm thanh'}")
     samples = array("h")
     samples.frombytes(result.stdout[: len(result.stdout) // 2 * 2])
     if sys.byteorder != "little":
@@ -590,6 +612,28 @@ class AudioCache:
         partial.replace(path)
         return audio
 
+    def drop(self, settings: VoiceSettings, text: str) -> None:
+        try:
+            self.path(settings, text).unlink(missing_ok=True)
+        except OSError:
+            pass  # Open in another job: the caller still reports the audio it could not decode.
+
+    def read(self, client: VibiClient, settings: VoiceSettings, text: str, ffmpeg: Path | str, *, tempo: float = 1.0,
+             cancelled: Callable[[], bool] | None = None) -> tuple[array, bytes]:
+        """The sentence's samples and its audio file. Audio FFmpeg refuses leaves the cache and is fetched once more, so
+        one bad file never stops every later run at the same sentence (Issue #1315)."""
+        encoded = self.fetch(client, settings, text, cancelled)
+        try:
+            return decode(ffmpeg, encoded, tempo=tempo), encoded
+        except UndecodableAudio:
+            self.drop(settings, text)
+        encoded = self.fetch(client, settings, text, cancelled)
+        try:
+            return decode(ffmpeg, encoded, tempo=tempo), encoded
+        except UndecodableAudio:
+            self.drop(settings, text)
+            raise
+
 
 def default_cache_root() -> Path:
     base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
@@ -610,7 +654,7 @@ class VibiSpeaker:
         self.cancelled = cancelled
 
     def speak(self, text: str) -> Sequence[float]:
-        return _floats(decode(self.ffmpeg, self.cache.fetch(self.client, self.settings, text, self.cancelled)))
+        return _floats(self.cache.read(self.client, self.settings, text, self.ffmpeg, cancelled=self.cancelled)[0])
 
     def close(self) -> None:
         pass
@@ -627,10 +671,11 @@ class _VibiSpeech:
     def generate(self, text: str, sid: int = 0, speed: float = 1.0) -> Any:
         encoded = self._natural.get(text)
         if encoded is None:
-            encoded = self.cache.fetch(self.client, self.settings, text)
+            samples, encoded = self.cache.read(self.client, self.settings, text, self.ffmpeg, tempo=float(speed))
             self._natural = {text: encoded}  # Only the line being fitted stays in memory.
-        return SimpleNamespace(samples=_floats(decode(self.ffmpeg, encoded, tempo=float(speed))), sample_rate=SAMPLE_RATE,
-                               warnings=())
+        else:
+            samples = decode(self.ffmpeg, encoded, tempo=float(speed))
+        return SimpleNamespace(samples=_floats(samples), sample_rate=SAMPLE_RATE, warnings=())
 
     def close(self) -> None:
         self._natural = {}

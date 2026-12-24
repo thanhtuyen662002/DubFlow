@@ -100,6 +100,23 @@ def tone_wav(seconds: float = 1.0, rate: int = 22050) -> bytes:
     return out.getvalue()
 
 
+def misprobed_mp3(frames: int = 40) -> bytes:
+    """A valid silent MP3 (MPEG-1 layer III, 192 kbit/s, 44.1 kHz, mono) that FFmpeg's probe takes for raw H.266 video.
+
+    The frames carry no sound data, so everything after their side information is spare. The first four hold what reads as
+    an H.266 SPS, PPS and two picture units, as in the Vibi.pro file of Issue #1315: vvc then scores 51 on the first
+    2,048 bytes, where only three whole MP3 frames give mp3 25."""
+    units = (b"\x00\x00\x01\x15\x79", b"\x00\x00\x01\x2a\x81", b"\x00\x00\x01\x24\x39", b"\x00\x00\x01\x24\xb1")
+    out = bytearray(b"ID3\x04\x00\x00\x00\x00\x00\x00")
+    for index in range(frames):
+        frame = bytearray(144 * 192_000 // 44_100)
+        frame[:4] = b"\xff\xfb\xb0\xc4"
+        if index < len(units):
+            frame[64:69] = units[index]
+        out += frame
+    return bytes(out)
+
+
 class SettingsTests(unittest.TestCase):
     def test_mega_projects_preset_is_oscars_recipe(self):
         self.assertEqual(vibi.MEGA_PROJECTS["model_id"], "eleven_turbo_v2_5")
@@ -233,8 +250,125 @@ class CacheTests(unittest.TestCase):
             self.assertEqual(fake.tasks, 2)
 
 
+BAD, GOOD = b"BAD!" + b"\x00" * 200, b"ID3" + b"\x00" * 200
+
+
+def fake_ffmpeg(argv, *, input, **_options):
+    """Refuses ``BAD`` the way FFmpeg does; anything else is 10 ms of samples."""
+    if input == BAD:
+        return subprocess.CompletedProcess(argv, 1, b"", b"[vvc @ 0] Failed to parse picture unit.")
+    return subprocess.CompletedProcess(argv, 0, b"\x00\x10" * 480, b"")
+
+
+class FormatTests(unittest.TestCase):
+    """What FFmpeg is told about the bytes in the pipe (Issue #1315)."""
+
+    def test_the_first_bytes_name_the_format(self):
+        for head, expected in ((b"ID3\x04", "mp3"), (b"\xff\xfb\xb0\xc4", "mp3"), (b"\xff\xf3\x40\xc4", "mp3"), (b"\xff\xe3\x18\xc4", "mp3"),
+                               (b"\xff\xfd\xa0\x04", "mp3"), (b"RIFF\x24\x00\x00\x00WAVEfmt ", "wav"),
+                               (b"\xff\xf1\x50\x80", None), (b"\xff\xf9\x50\x80", None),  # AAC in ADTS frames
+                               (b"\xff\xeb\xb0\xc4", None), (b"RIFF\x24\x00\x00\x00AVI LIST", None), (b"OggS", None), (b"fLaC", None),
+                               (b"\x00\x00\x01\x15\x79", None), (b"\xff", None), (b"", None)):
+            with self.subTest(head=head):
+                self.assertEqual(vibi.input_format(head), expected)
+
+    def test_ffmpeg_is_told_the_format_before_the_input_or_probes(self):
+        for encoded, before in ((misprobed_mp3(), ["-f", "mp3"]), (tone_wav(0.1), ["-f", "wav"]), (b"OggS" + b"\x00" * 60, ["-v", "error"])):
+            with self.subTest(before=before), mock.patch.object(vibi.subprocess, "run", side_effect=fake_ffmpeg) as run:
+                vibi.decode("ffmpeg", encoded, tempo=1.25)
+                argv = run.call_args.args[0]
+                at = argv.index("-i")
+                self.assertEqual((argv[at - 2:at], argv[at + 1]), (before, "pipe:0"))
+                self.assertEqual(argv[-3:], ["-f", "s16le", "pipe:1"])
+
+
+class BadFileTests(unittest.TestCase):
+    """A file FFmpeg refuses never stays in the cache, so it cannot stop every run at one sentence (Issue #1315)."""
+
+    TEXT = "Der Tunnel ist fertig."
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.settings = vibi.VoiceSettings.from_mapping(SETTINGS)
+        self.path = vibi.AudioCache(self.root).path(self.settings, self.TEXT)
+
+    def cached(self, audio: bytes) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_bytes(audio)
+
+    def speaker(self, fake) -> vibi.VibiSpeaker:
+        return vibi.VibiSpeaker(self.settings, "", "ffmpeg", cache_root=self.root, client=client(fake))
+
+    def test_a_bad_cached_file_is_read_once_more_and_replaced(self):
+        self.cached(BAD)
+        fake = FakeVibi(audio=GOOD)
+        with mock.patch.object(vibi.subprocess, "run", side_effect=fake_ffmpeg):
+            self.assertEqual(len(self.speaker(fake).speak(self.TEXT)), 480)
+            self.assertEqual((fake.tasks, self.path.read_bytes()), (1, GOOD))
+            self.speaker(fake).speak(self.TEXT)
+        self.assertEqual(fake.tasks, 1)  # The new file is in the cache.
+
+    def test_dubbing_reads_a_bad_cached_line_once_more_too(self):
+        self.cached(BAD)
+        fake = FakeVibi(audio=GOOD)
+        speech = vibi._VibiSpeech(client(fake), self.settings, vibi.AudioCache(self.root), "ffmpeg")
+        with mock.patch.object(vibi.subprocess, "run", side_effect=fake_ffmpeg):
+            speech.generate(self.TEXT)
+            speech.generate(self.TEXT, speed=1.2)
+        self.assertEqual((fake.tasks, self.path.read_bytes()), (1, GOOD))
+
+    def test_two_bad_files_fail_and_neither_stays(self):
+        fake = FakeVibi(audio=BAD)
+        with mock.patch.object(vibi.subprocess, "run", side_effect=fake_ffmpeg), self.assertRaises(vibi.VibiError) as caught:
+            self.speaker(fake).speak(self.TEXT)
+        self.assertEqual((caught.exception.code, fake.tasks), ("DECODE_FAILED", 2))
+        self.assertIn("Failed to parse picture unit", caught.exception.message)
+        self.assertFalse(self.path.exists())
+
+    def test_a_bad_file_leaves_the_cache_even_when_it_cannot_be_read_again(self):
+        # A CTA line then counts as unread, so the next request goes to the app, which has the keys.
+        self.cached(BAD)
+        with mock.patch.object(vibi.subprocess, "run", side_effect=fake_ffmpeg), self.assertRaises(vibi.VibiError) as caught:
+            self.speaker(FakeVibi(fail_status=402)).speak(self.TEXT)
+        self.assertEqual(caught.exception.code, "NO_CREDITS")
+        self.assertFalse(self.path.exists())
+
+    def test_an_ffmpeg_that_does_not_run_keeps_the_paid_for_file(self):
+        self.cached(GOOD)
+        killed = subprocess.CompletedProcess([], 1, b"", b"")
+        for name, outcome in (("missing", {"side_effect": FileNotFoundError()}), ("hangs", {"side_effect": subprocess.TimeoutExpired("ffmpeg", 300)}),
+                              ("killed", {"return_value": killed})):
+            fake = FakeVibi(audio=GOOD)
+            with self.subTest(name), mock.patch.object(vibi.subprocess, "run", **outcome), self.assertRaises(vibi.VibiError) as caught:
+                self.speaker(fake).speak(self.TEXT)
+            self.assertEqual((caught.exception.code, fake.tasks, self.path.read_bytes()), ("DECODE_FAILED", 0, GOOD))
+
+
 @unittest.skipUnless(shutil.which("ffmpeg"), "needs FFmpeg")
 class AudioTests(unittest.TestCase):
+    def test_an_mp3_that_probes_as_h266_video_is_decoded(self):
+        ffmpeg, encoded = shutil.which("ffmpeg"), misprobed_mp3()
+        self.assertAlmostEqual(len(vibi.decode(ffmpeg, encoded)) / 48_000, 40 * 1152 / 44_100, delta=0.06)
+        with mock.patch.object(vibi, "input_format", return_value=None):
+            try:
+                vibi.decode(ffmpeg, encoded)
+            except vibi.UndecodableAudio:
+                return  # What every such sentence did before: the sample still shows the fault.
+        self.skipTest("this FFmpeg does not take the sample for H.266 video")
+
+    def test_a_cached_file_that_is_no_audio_is_replaced(self):
+        ffmpeg, fake = shutil.which("ffmpeg"), FakeVibi(audio=tone_wav(0.5))
+        settings = vibi.VoiceSettings.from_mapping(SETTINGS)
+        with tempfile.TemporaryDirectory() as temp:
+            path = vibi.AudioCache(temp).path(settings, "Hello.")
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"<html>502 Bad Gateway</html>" * 8)
+            samples = vibi.VibiSpeaker(settings, "", ffmpeg, cache_root=temp, client=client(fake)).speak("Hello.")
+            self.assertAlmostEqual(len(samples) / 48_000, 0.5, delta=0.05)
+            self.assertEqual((fake.tasks, path.read_bytes()), (1, fake.audio))
+
     def test_speaker_returns_48k_samples_and_atempo_shortens(self):
         ffmpeg = shutil.which("ffmpeg")
         fake = FakeVibi(audio=tone_wav(1.0))
