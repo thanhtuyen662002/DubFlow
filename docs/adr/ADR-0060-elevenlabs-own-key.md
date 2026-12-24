@@ -37,6 +37,13 @@ the same voice settings). ElevenLabs itself differs in four ways (https://eleven
    - The engine removes both variables on start.
    - A closed-keys candidate drops both.
 5. The webview still never calls either service. Every listing, preview and sample goes through the host.
+6. Amended by Issue #1315: both services' audio is decoded in one place (`vibi.decode`, FFmpeg reading a pipe), and a
+   bad file never blocks a run for good:
+   - FFmpeg is told the format when the first bytes name it (`mp3` for an ID3 tag or an MPEG audio frame, `wav` for
+     RIFF/WAVE) and probes only what is left. Its probe takes some good MP3 files for raw H.266 video.
+   - Audio FFmpeg refuses leaves the cache and is read once more (`AudioCache.read`), so that sentence may be paid for a
+     second time. When the second file is refused too, the run fails with `DECODE_FAILED` and the cache keeps neither.
+   - An FFmpeg that cannot start, hangs or is killed says nothing about the file: the paid-for audio stays in the cache.
 
 ## Consequences
 
