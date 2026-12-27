@@ -316,6 +316,8 @@ fn human_error(code: &str, provider: &str) -> String {
             tải, cần đăng nhập, hoặc video riêng tư). Hãy mở link trong trình duyệt để kiểm tra; nếu tải được bằng trình \
             duyệt, lưu file về máy rồi dùng “Thêm video từ máy”.".into(),
         "AUTH_REQUIRED" | "PRIVATE" => "Video yêu cầu đăng nhập hoặc là video riêng tư.".into(),
+        "RATE_LIMITED" if provider == "generic" => "Trang nguồn đang giới hạn truy cập nên DubFlow tạm ngừng hỏi trang này. \
+            Hãy thử lại sau (YouTube: ít nhất 30 phút); đăng nhập không giúp được gì.".into(),
         "RATE_LIMITED" => "Trang nguồn đang giới hạn truy cập. Hãy thử lại sau ít phút.".into(),
         "NOT_FOUND" => "Không tìm thấy video (có thể đã bị xóa).".into(),
         "NETWORK" => "Không tải được video từ link này (lỗi mạng hoặc trang không hỗ trợ).".into(),

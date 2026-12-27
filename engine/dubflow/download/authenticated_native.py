@@ -683,6 +683,10 @@ def failure_exit_code(error):
     match = re.search(r"\bhttp(?:\s*error)?\s*:?\s*(401|403|404|410|429|500|502|503|504)\b", text)
     if match:
         return codes[int(match[1])]
+    if "not a bot" in text:
+        # YouTube's robot check, answered to a connection that asked too much. Its text speaks of signing in and
+        # cookies, but it is a limit to respect, not a video that needs an account.
+        return 3
     if any(value in text for value in ("login", "private", "cookie", "auth", "challenge", "forbidden")):
         return 2
     if "429" in text or "too many" in text:
