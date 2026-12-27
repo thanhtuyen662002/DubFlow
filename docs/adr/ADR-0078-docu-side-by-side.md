@@ -1,6 +1,6 @@
 # ADR-0078: Documentary work done side by side
 
-Status: Accepted. Issues #1317 and #1319. Builds on ADR-0062 (clean picture), ADR-0076 (ingest scan) and ADR-0077 (scan speed).
+Status: Accepted. Issues #1317, #1319 and #1321. Builds on ADR-0062 (clean picture), ADR-0076 (ingest scan) and ADR-0077 (scan speed).
 
 ## Context
 
@@ -59,3 +59,19 @@ the blur each decoded the film, and each contact sheet frame was a seek that dec
 
 Evidence: one minute of a real film (Rahmede Viaduct), all checks, whole film: 83.9 s and 666 CPU-seconds before, 70.8 s
 and 586 after, with the same findings in every part of `check.json`.
+
+## The render's slices (#1321)
+
+The rough cut encoded its slices one after another. A slice's filters run on about one core and its encode on the GPU, so
+most of the PC waited: 54 renders since 18 December took 450 minutes.
+
+1. **Footage and still slices are encoded side by side** (`roughcut._encode_waiting`), `resources.parallel_renders` at once
+   (4 with the default budget). Maps and data slides are still drawn one at a time, before them. Plans, receipts, FFmpeg
+   commands and the join are unchanged, so a slice kept from an earlier version is still reused.
+2. **A folder per running FFmpeg**, with the slice's subtitle file, because `run_ffmpeg` keeps its log and progress in the
+   folder it runs in.
+3. **Failing among others is not failing.** All slices of a film come from one encoder. A slice that fails beside the others
+   is encoded once more alone, and only a failure there moves the film to the next encoder.
+
+Evidence: 24 slices of the ISS film, Quick Sync, i7-12700H: 57.9 s one by one, 28.0 s four at once, 26.9 s six at once.
+All 24 files are the same, byte for byte.
