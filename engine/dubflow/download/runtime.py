@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import zipfile
 
 from .authenticated import AuthenticatedYtDlpTransport
+from .pace import Pace
 from .bilibili import BilibiliSourceAdapter
 from .douyin import DouyinSourceAdapter
 from .generic import GenericUrlAdapter
@@ -324,7 +325,10 @@ def provider_from_verified_bundle(bundle_root: str | Path, *, artifacts: Sequenc
                 raise ValueError("Douyin signer license notice differs from reviewed upstream")
             pin(BUNDLE_DOUYIN_NOTICE, 64 * 1024)
         transport = AuthenticatedYtDlpTransport(runtime_root=root, python=python, helper=helper,
-            sdk_archive=sdk, pins=pins, extensions=_verified_extensions(root, index, profile), **provider_modules)
+            sdk_archive=sdk, pins=pins, extensions=_verified_extensions(root, index, profile),
+            # <install>/versions/<version>: every version of this installation shares the file.
+            pace=Pace(root.parents[1] / "control" / "youtube-pace.json") if root.parent.name == "versions" else None,
+            **provider_modules)
         muxer = FfmpegStreamMuxer(ffmpeg, ffprobe, trusted_root=root,
             ffmpeg_sha256=ffmpeg_sha, ffprobe_sha256=ffprobe_sha)
         materializer = MediaMaterializer(PublicProviderHttpTransport(provider_id, profile["public_http_headers"]))

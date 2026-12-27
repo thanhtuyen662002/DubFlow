@@ -29,6 +29,7 @@ class AuthenticatedTransportTests(unittest.TestCase):
             ("Video was deleted", 4),
             ("HTTP Error 429", 3),
             ("Too many requests", 3),
+            ("[youtube] abc: Sign in to confirm you\u2019re not a bot. Use --cookies-from-browser or --cookies for the authentication", 3),
             ("Unsupported URL", 7),
             ("[BiliBili] Unable to extract initial state; please report this issue on https://github.com/yt-dlp/yt-dlp/issues", 5),
             ("Unable to extract initial state", 5),

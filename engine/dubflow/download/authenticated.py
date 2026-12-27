@@ -9,6 +9,7 @@ from typing import Mapping
 
 from .generic import SubprocessYtDlpRunner
 from .materializer import _reject_links
+from .pace import Pace, Paused, is_youtube
 from .sessions import validated_session_headers
 from .source_adapter import SourceError, SourceErrorCode
 
@@ -29,7 +30,7 @@ class AuthenticatedYtDlpTransport:
     def __init__(self, *, runtime_root: str | Path, python: str | Path, helper: str | Path,
                  sdk_archive: str | Path, pins: Mapping[str, str], timeout_s: float = 180,
                  douyin_creator: str | Path | None = None, douyin_signer: str | Path | None = None,
-                 extensions: Mapping | None = None):
+                 extensions: Mapping | None = None, pace: Pace | None = None):
         self.root = Path(runtime_root)
         self.python, self.helper, self.sdk_archive = Path(python), Path(helper), Path(sdk_archive)
         self.paths = {"python": self.python, "helper": self.helper, "sdk_archive": self.sdk_archive}
@@ -44,6 +45,7 @@ class AuthenticatedYtDlpTransport:
         # {"lib", "deno", "files": {bundle path: (sha256, size)}} from the verified inventory (ADR-0040).
         self.extensions = dict(extensions) if extensions is not None else None
         self.timeout_s = timeout_s
+        self.pace = pace  # YouTube's turns and pauses (ADR-0079); None: not paced
         if not 0 < timeout_s <= 1800 or set(self.pins) != set(self.paths):
             raise ValueError("approved runtime/helper/SDK pins and bounded timeout are required")
         self.runner = SubprocessYtDlpRunner()
@@ -128,12 +130,26 @@ class AuthenticatedYtDlpTransport:
 
     def _invoke(self, request: dict, *, provider_id: str | None = None):
         self._verify()
+        pace = self.pace if self.pace is not None and is_youtube(str(request.get("url") or "")) else None
+        if pace is not None:
+            try:
+                pace.wait_turn()
+            except Paused as pause:
+                error = SourceError(SourceErrorCode.RATE_LIMITED, "YouTube refused earlier and is being left alone for now",
+                                    provider_id=provider_id, retryable=False, action="retry_later")
+                error.add_note(str(pause))
+                raise error from None
         payload = json.dumps(request, ensure_ascii=True).encode("utf-8")
         code, stdout, stderr = self.runner.run_with_input(
             [str(self.python), "-I", "-S", "-B", str(self.helper), str(self.sdk_archive),
              *((str(self.extensions["lib"]), str(self.extensions["deno"])) if self.extensions is not None else ())],
             timeout_s=self.timeout_s, stdin_bytes=payload,
         )
+        if pace is not None:
+            if code == 3:
+                pace.refused()
+            elif not code:
+                pace.answered()
         if code:
             # 8: the helper's egress guard refused a non-public peer (#884): not retryable, the link itself is refused.
             # 9: a configured network proxy is in use and the helper refused before any request (#884 interim). The
@@ -148,7 +164,7 @@ class AuthenticatedYtDlpTransport:
                     provider_id=provider_id, retryable=False, action="disable_proxy")
             else:
                 error = SourceError(error_code, "authenticated provider inspection failed", provider_id=provider_id,
-                    retryable=code in {3, 6}, action="authenticate" if code == 2 else "retry_with_changed_conditions" if code in {3, 6} else None)
+                    retryable=code == 6 or code == 3 and pace is None, action="authenticate" if code == 2 else "retry_with_changed_conditions" if code in {3, 6} else None)
             detail = diagnostic_tail(stderr)
             if detail:
                 # Only the worker's local error log (and the user's report) sees this note, never the wire.
