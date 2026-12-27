@@ -166,6 +166,8 @@ _SCENE_CUT = {"type": "object", "additionalProperties": False, "properties": {
     "planned": {"type": "integer", "minimum": 0, "description": "Keep the plan's slice with this index as planned (its footage, or "
                 "the satellite map / data slide drawn there). Give its source_id (and start) too to pin it: a slice that "
                 "shows something else by now is refused"},
+    "graphic": {"type": "integer", "minimum": 0, "description": "Instead of planned: the scene's satellite map or data slide by "
+                "its number among them (0 the first), wherever the plan put it; length defaults to its planned length"},
     "cover": _COVER, "crop": _CROP, "motion": _MOTION, "speed": _SPEED}}
 _TIMELINE_CUT = {"type": "object", "additionalProperties": False, "required": ["at", "source_id", "start"], "properties": {
     "at": {"type": "number", "minimum": 0, "description": "Film seconds where the cut starts; it runs until the next cut's at"},
@@ -350,14 +352,22 @@ TOOLS = [
           "the same rules and in the clean framing, never footage another slice shows (1 s of source margin) and never a "
           "repeat; replaced lists each change, kept the slices nothing unused fits (add sources or pick by hand), skipped "
           "what this cannot replace (hand-picked slices, stills, screen recordings, maps and slides) and why. Render and "
-          "check_film {only_changed: true} after it.",
+          "check_film {only_changed: true} after it. "
+          "scenes: a cut map made beforehand (cuts as edit_scene_cuts takes them, every scene once; graphic: 0 for a scene's "
+          "map or data slide): the sources are scanned and the maps and slides planned as always, but no footage is chosen, "
+          "your cuts are the plan. Refused cuts leave the plan as it was. Use it instead of planning and then replacing the "
+          "plan with edit_scene_cuts.",
           {"project": _PROJECT, "replace": {"type": "array", "minItems": 1, "maxItems": 400,
                                             "description": "Only these slices ({scene_id, index} as inspect_timeline_state "
                                                            "lists them), each with fresh clean footage",
                                             "items": {"type": "object", "additionalProperties": False,
                                                       "required": ["scene_id", "index"],
                                                       "properties": {"scene_id": {"type": "string"},
-                                                                     "index": {"type": "integer", "minimum": 0}}}}},
+                                                                     "index": {"type": "integer", "minimum": 0}}}},
+           "scenes": {"type": "array", "minItems": 1, "items": {
+              "type": "object", "additionalProperties": False, "required": ["scene_id", "cuts"], "properties": {
+                  "scene_id": {"type": "string"}, "cuts": {"type": "array", "minItems": 1, "maxItems": 400, "items": _SCENE_CUT}}},
+                      "description": "Every scene of the narration with its cuts: the plan is these"}},
           ["project"]),
     _tool("get_plan_options", "Every plan option plan_visuals reads (#1202): its value, default, limits and what it does. "
           "inspect_timeline_state shows the values too, and replan_needed when the plan was made with others.",
@@ -500,6 +510,18 @@ TOOLS = [
            "pos_x": {"type": "number", "minimum": 0, "maximum": 1}, "pos_y": {"type": "number", "minimum": 0, "maximum": 1},
            "width": {"type": "number", "minimum": 0.05, "maximum": 1}},
           ["project", "scene_id", "text_en", "pos_x", "pos_y", "width"]),
+    _tool("set_labels", "Set all the project's label boxes in one call: the list replaces every label there is (an empty list "
+          "removes them all), up to 300. Each is as in apply_smart_label_overlay. All are checked first: when one is wrong nothing "
+          "changes and the error names the wrong ones by their place in the list. A label that was there already keeps its id. "
+          "Use it instead of many apply_smart_label_overlay and remove_label calls.",
+          {"project": _PROJECT, "labels": {"type": "array", "maxItems": 300, "items": {
+              "type": "object", "additionalProperties": False, "required": ["scene_id", "text_en", "pos_x", "pos_y", "width"],
+              "properties": {"scene_id": {"type": "string"},
+                             "clip_index": {"type": "integer", "minimum": 0, "description": "Only during this slice of the scene"},
+                             "text_en": {"type": "string", "maxLength": 160},
+                             "pos_x": {"type": "number", "minimum": 0, "maximum": 1}, "pos_y": {"type": "number", "minimum": 0, "maximum": 1},
+                             "width": {"type": "number", "minimum": 0.05, "maximum": 1}}}}},
+          ["project", "labels"]),
     _tool("remove_label", "Remove a label added with apply_smart_label_overlay.", {"project": _PROJECT, "label_id": {"type": "string"}},
           ["project", "label_id"]),
     _tool("adjust_pacing_and_transitions", "Change the longest B-roll slice for one chapter (or all) and the Ken Burns push, then rebuild "
@@ -1085,14 +1107,15 @@ class Server:
             result.setdefault("next", "render_rough_cut (save_as keeps it); the picture before each insert is unchanged")
         return {**result, "cta": described}
 
-    def _replan(self, run: Path, repair: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        """A new visual plan; with ``repair`` only those slices of the saved plan are replaced (#1215)."""
+    def _replan(self, run: Path, repair: list[dict[str, Any]] | None = None, by_hand: bool = False) -> dict[str, Any]:
+        """A new visual plan; with ``repair`` only those slices of the saved plan are replaced (#1215); ``by_hand``: one
+        without footage, for the cuts that follow (ADR-0078)."""
         spec = load_spec(spec_path(run))
         scanner, identity = self._scanner()
         from engine.dubflow.docu import look
         return visual.run(run, spec, ffmpeg=self.install.ffmpeg, scanner=scanner, ocr_identity=identity,
                           looker=look.looker(self.install.ffmpeg), facer=self._facer(), repair=repair,
-                          framer=self._framer())
+                          framer=self._framer(), by_hand=by_hand)
 
     def _framer(self) -> Any:
         """The frame scanner of the ingest scan (ADR-0076)."""
@@ -1291,6 +1314,10 @@ class Server:
             if said:
                 said["film_voice"]["voice"] = filmvoice.name_of(None)
             return _text({**status, **said, **self._pace_said(run), "next": "plan_visuals"})
+        if name == "plan_visuals" and args.get("scenes") is not None:
+            if args.get("replace") is not None:
+                raise DocuError("Chỉ dùng một trong hai: scenes (bản đồ cắt của cả phim) hoặc replace (vài lát cắt)")
+            return _text(mcp_tools.plan_from_cuts(run, args["scenes"], self._replan))
         if name == "plan_visuals":
             replace = args.get("replace")
             if replace is not None and (not isinstance(replace, list) or not replace):
@@ -1351,6 +1378,8 @@ class Server:
         if name == "set_scene_graphic":
             return _text(mcp_tools.set_scene_graphic(run, args.get("scene_id"), args.get("graphic"), replan=args.get("replan"),
                                                      replanner=self._replan))
+        if name == "set_labels":
+            return _text(mcp_tools.set_labels(run, args.get("labels")))
         if name == "remove_label":
             return _text(mcp_tools.remove_label(run, args.get("label_id")))
         if name == "adjust_pacing_and_transitions":

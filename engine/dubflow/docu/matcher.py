@@ -760,6 +760,13 @@ def _kept_refs(scene: Scene) -> tuple[Scene, list[str]]:
     return replace(scene, refs=kept), dropped
 
 
+def drawn_only(scenes: Sequence[Scene]) -> list[tuple[Scene, list[Slice], list[str]]]:
+    """``plan`` without footage: each scene's maps and data slides at their times, for scenes cut by hand."""
+    return [(scene, [Slice(insert.source_id, 0.0, round(end - start, 3), round(start, 3), 0, kind=insert.kind, ref=insert.ref)
+                     for start, end, insert in _segments(scene) if insert is not None and insert.kind != FOOTAGE], [])
+            for scene in scenes]
+
+
 def plan(scenes: Sequence[Scene], sources: Iterable[Source]) -> list[tuple[Scene, list[Slice], list[str]]]:
     every = {source.id: source for source in sources}
     if not every:
