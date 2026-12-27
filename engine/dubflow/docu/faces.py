@@ -209,12 +209,9 @@ def person_spans(scan_value: dict[str, Any] | None, *, height: float = PRESENTER
 
 def facer(ffmpeg: Path, detector: Callable[[], Detector]) -> Callable[[Path, float, Path, Callable[[], bool]], dict[str, Any]]:
     """The plan's face scanner (``visual.Facer``) over the bundled FFmpeg; ``detector`` loads the model on first use."""
-    loaded: list[Detector] = []
+    from .prescan import once as made_once
 
-    def once() -> Detector:
-        if not loaded:
-            loaded.append(detector())
-        return loaded[0]
+    once = made_once(detector)  # one model, also when several sources are scanned at once (ADR-0078)
 
     def run(video: Path, duration: float, cache: Path, cancelled: Callable[[], bool]) -> dict[str, Any]:
         return scan(video, ffmpeg=ffmpeg, cache=cache, identity=identity_of(video), detector=once, cancelled=cancelled)

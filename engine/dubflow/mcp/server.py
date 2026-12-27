@@ -15,7 +15,7 @@ from typing import Any, Callable, TextIO
 from engine.dubflow.mcp import affiliate_source, dubbing, editing, outputs, profiles, sources, studio, voices as cloud_voices
 from engine.dubflow.mcp.activity import Activity, client_name, default_path
 from engine.dubflow.docu import (archives, capcut_draft, clean_tools, edit_layers, filmvoice, intake, mcp_tools, motion, narration,
-                                 overlays, planopts, roughcut, screenrec, stagetime, stills, visual)
+                                 overlays, planopts, prescan, roughcut, screenrec, stagetime, stills, visual)
 from engine.dubflow.docu import script as docu_script
 from engine.dubflow.docu.project import DocuError, load_spec, script_path, set_language, spec_path
 
@@ -182,6 +182,9 @@ _SOURCE = {"type": "object", "additionalProperties": False, "properties": {
     "title": {"type": "string", "maxLength": 120}, "url": {"type": "string"}, "creator": {"type": "string"},
     "licence": {"type": ["string", "object"], "description": "Its licence for the credits, e.g. CC BY-SA 4.0, or {name, url}; "
                 "download_archive_item's file brings its own"},
+    "text_free": {"type": "boolean", "description": "true (add_sources): you looked at every shot of this video and none shows "
+                  "burned-in words, a logo, a watermark or black bars, e.g. clean windows cut out beforehand. Its text scan is "
+                  "skipped (the slowest one); check_film still reads every frame of the film. Leave it out when unsure"},
     "kind": {"type": "string", "enum": ["video", "screen"], "description": "screen: a screen recording (record_screen's comes "
              "marked): no speech recognised, never cropped or covered, shown whole; a scene citing one of its steps plays that "
              "range in order. A video with no sound track is never sent to speech recognition either"}}}
@@ -1003,7 +1006,8 @@ class Server:
             return runtime.text_detector(self.install.model_root / manifest["model_path"], self.install.ffmpeg,
                                          app_root=self.install.app_root, model_root=self.install.model_root,
                                          **({"auto": auto} if auto else {}))
-        return scanner, identity
+        # One model for all the sources a call scans, several at once (ADR-0078), instead of one loaded per source.
+        return prescan.once(scanner), identity
 
     def _readers(self, every_frame: bool = False) -> Any:
         """The detector and the recogniser (ADR-0062), each downloaded and loaded on first use; ``every_frame``: with
@@ -1367,6 +1371,12 @@ class Server:
         if name == "add_sources":
             added = intake.add_sources(run, args.get("sources"), app_root=install.app_root, model_root=install.model_root,
                                        ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, language=args.get("source_language") or "zh")
+            new = [item["id"] for item in added.get("added") or []]
+            if added.get("text_free"):
+                # Clips their maker vouches for (ADR-0078): no text scan, everything else as for any source.
+                _scanner, identity = self._scanner()
+                for source_id in added["text_free"] if identity is not None else ():
+                    visual.trust_text_free(run, source_id, ffmpeg=install.ffmpeg, identity=identity)
             if args.get("clean_windows", True) is not False:
                 # The clean framing's windows of every new video (#1295): a slice can point at it at once.
                 scanner, identity = self._scanner()
@@ -1375,7 +1385,10 @@ class Server:
                         lambda source_id: clean_tools.find_windows(run, source_id, ffmpeg=install.ffmpeg, scanner=scanner,
                                                                    identity=identity, looker=looker(install.ffmpeg),
                                                                    framer=self._framer()))
-                windows = clean_tools.new_source_windows(run, [item["id"] for item in added.get("added") or []], find)
+                windows = clean_tools.new_source_windows(
+                    run, new, find, warm=None if find is None else lambda items: visual.warm_scans(
+                        run, items, ffmpeg=install.ffmpeg, framer=self._framer(), looker=looker(install.ffmpeg), scanner=scanner,
+                        identity=identity))
                 if windows:
                     added["clean_windows"] = windows
             return _text(added)

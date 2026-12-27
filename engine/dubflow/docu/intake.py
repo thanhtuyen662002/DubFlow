@@ -374,6 +374,8 @@ def _check_sources(sources: list[Any]) -> None:
             raise DocuError(f"Nguồn {index}: kind là video hoặc screen (ảnh tĩnh dùng image)")
         if isinstance(item, dict) and item.get("kind") == "screen" and item.get("image"):
             raise DocuError(f"Nguồn {index}: nguồn screen là video quay màn hình, không phải ảnh")
+        if isinstance(item, dict) and item.get("text_free") not in (None, True, False):
+            raise DocuError(f"Nguồn {index}: text_free là true hoặc false")
         description = item.get("description")
         if description is not None and (not isinstance(description, str) or len(description) > 2000):
             raise DocuError(f"Nguồn {index}: description tối đa 2000 ký tự")
@@ -403,6 +405,7 @@ def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ff
     known = {str(Path(item.get("image") or item.get("video") or "")).casefold() for item in have}
     numbers = [int(item["id"][4:]) for item in have if re.fullmatch(r"src_\d+", str(item.get("id") or ""))]
     added = []
+    taken: list[Any] = []
     notes: list[str] = []
     for item in (_with_download(item) for item in sources):
         media = _media(item)
@@ -414,6 +417,7 @@ def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ff
         have.append(_spec_source(run, source_id, item, app_root=app_root, model_root=model_root, ffmpeg=ffmpeg, ffprobe=ffprobe,
                                  language=language, recognise=recognise, progress=None, notes=notes))
         added.append(source_id)
+        taken.append(item)
     raw["sources"] = have
     write_json(path, raw)
     spec = load_spec(path)
@@ -423,6 +427,8 @@ def add_sources(run: Path, sources: Any, *, app_root: Path, model_root: Path, ff
     summary = context.build_all(run, spec, probe)
     result: dict[str, Any] = {"project": str(run), "added": [item for item in _kinds(summary, spec) if item["id"] in added],
                               "sources": len(spec.sources),
+                              **({"text_free": free} if (free := [source_id for source_id, item in zip(added, taken)
+                                                                  if isinstance(item, dict) and item.get("text_free") is True]) else {}),
                               "note": "Kịch bản và lời đọc giữ nguyên. Dùng nguồn mới không cần lập lại kế hoạch: replace_timeline_clip, "
                                       "edit_scene_cuts hay plan_visuals {replace} trỏ lát cắt vào nó (khung sạch: cửa sổ sạch của nguồn "
                                       "mới ở clean_windows); lập lại kế hoạch (plan_visuals) thì cả phim chọn lại cảnh"}

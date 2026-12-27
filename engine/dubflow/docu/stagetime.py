@@ -24,7 +24,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Iterator
 
-STAGES = ("scan_sources", "plan_visuals", "verify_clean_plan", "render_rough_cut", "check_film")
+STAGES = ("add_sources", "scan_sources", "plan_visuals", "verify_clean_plan", "render_rough_cut", "check_film")
 LOG = "timings.jsonl"
 _JOB_BREAKAWAY_OK = 0x00000800
 _JOB_BASIC_ACCOUNTING = 1
