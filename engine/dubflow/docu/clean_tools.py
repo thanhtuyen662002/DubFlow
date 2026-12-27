@@ -26,7 +26,7 @@ from typing import Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from engine.dubflow.product.job import probe_duration_ms, run_ffmpeg
-from . import (archives, automix, clean, cta, filmqa, filmvoice, ingest, look, overlays, owntext, risks, roughcut, sheets, shots,
+from . import (archives, automix, clean, cta, filmqa, filmvoice, ingest, look, overlays, owntext, prescan, risks, roughcut, sheets, shots,
                textcheck, variety, visual)
 from . import labels as label_rule
 from .project import DocuError, captions_name, context_path, load_spec, script_path, spec_path, work_dir, write_json
@@ -53,14 +53,18 @@ def _source(run: Path, source_id: Any) -> Any:
     return source
 
 
-def new_source_windows(run: Path, added: Sequence[str], find: Callable[[str], dict[str, Any]] | None) -> list[dict[str, Any]]:
+def new_source_windows(run: Path, added: Sequence[str], find: Callable[[str], dict[str, Any]] | None,
+                       warm: Callable[[list[prescan.Item]], None] | None = None) -> list[dict[str, Any]]:
     """find_clean_windows on each newly added video source of a project in the clean framing (#1295), so a slice can
     point at it at once: per source its clean seconds, window count and watermarks or tags, or why it has none.
-    ``find`` is None when the text detector is missing."""
+    ``find`` is None when the text detector is missing; ``warm`` scans several of them at once first (ADR-0078)."""
     spec = load_spec(spec_path(run))
     if spec.cinematic_framing_preset != "clean":
         return []
     kinds = {source.id: source.kind for source in spec.sources}
+    if warm is not None:
+        warm([prescan.Item(source.id, source.video, _duration(run, source.id), text=True, people=False)
+              for source in spec.sources if source.id in added and source.kind == "video"])
     found = []
     for source_id in added:
         if kinds.get(source_id) != "video":

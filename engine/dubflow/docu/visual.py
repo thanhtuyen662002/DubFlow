@@ -15,7 +15,7 @@ from typing import Any, Callable, Iterable
 
 from engine.dubflow.product.job import Cancelled, ProductError, run_ffmpeg
 from . import (archives, clean, continuity, faces, infographic, ingest, keywords, labels, look, mapgen, matcher, motion,
-               planopts, routemap, safezone, shots, stills, subject)
+               planopts, routemap, safezone, prescan, shots, stills, subject)
 from .project import FRAMING_PRESETS, DocuError, Spec, context_path, load_spec, script_path, spec_path, work_dir, write_json
 from .script import load_contexts, load_draft
 from .narration import _Status
@@ -741,6 +741,45 @@ def pool(sources: list[matcher.Source], excluded: set[str]) -> list[matcher.Sour
     return [source for source in sources if source.id not in excluded] or sources
 
 
+def warm_scans(run_dir: Path, items: list[prescan.Item], *, ffmpeg: Path, framer: Framer | None = None,
+               facer: Facer | None = None, looker: Looker | None = None, scanner: ScannerFactory | None = None,
+               identity: dict[str, Any] | None = None, cancelled: Callable[[], bool] = lambda: False,
+               ffmpeg_runner: Callable = run_ffmpeg, progress: Callable[[int, int], None] | None = None) -> None:
+    """Fill the scan caches of several sources at once (``prescan``, ADR-0078): the shot cuts and what the given
+    scanners make, as the callers below ask for it one source after another."""
+    def steps(item: prescan.Item, halted: Callable[[], bool]) -> list[Callable[[], Any]]:
+        folder = context_path(run_dir, item.id).parent
+        found: list[Callable[[], Any]] = [
+            lambda: shots.detect(item.video, item.duration, folder / "shots.json", ffmpeg=ffmpeg, run=ffmpeg_runner, cancelled=halted)]
+        if framer is not None:
+            found.append(lambda: framer(item.video, item.duration, folder / FRAME_SCAN, halted))
+        if item.text and scanner is not None and identity is not None:
+            found.append(lambda: clean.scan(item.video, ffmpeg=ffmpeg, scanner=scanner, cache=folder / CLEAN_SCAN,
+                                            identity=clean.identity_of(item.video, identity), cancelled=halted, duration=item.duration))
+        if looker is not None:
+            found.append(lambda: looker(item.video, item.duration, folder / LOOK_SCAN, halted))
+        if item.people and facer is not None:
+            found.append(lambda: facer(item.video, item.duration, folder / FACE_SCAN, halted))
+        return found
+    prescan.warm(items, steps, cancelled=cancelled, progress=progress)
+
+
+def trust_text_free(run_dir: Path, source_id: str, *, ffmpeg: Path, identity: dict[str, Any]) -> None:
+    """Write the text scan of a source whose maker vouches that no frame shows burned-in words, a logo or bars
+    (``text_free`` in add_sources, ADR-0078): every sample is clean and the picture fills the frame. It is the scan the
+    text detector would have written, so everything after it is unchanged; check_film still reads every film frame."""
+    source = next(item for item in load_spec(spec_path(run_dir)).sources if item.id == source_id)
+    duration = float(json.loads(context_path(run_dir, source_id).read_text(encoding="utf-8"))["duration"])
+    first = next(clean.frames(ffmpeg, source.video, "null", length=0.2), None)
+    if first is None:
+        raise DocuError(f"Không đọc được khung hình của {source_id}")
+    size = [int(first.shape[1]), int(first.shape[0])]
+    times = [round(index / clean.SCAN_FPS, 3) for index in range(max(1, math.ceil(duration * clean.SCAN_FPS - 1e-6)))]
+    write_json(context_path(run_dir, source_id).with_name(CLEAN_SCAN), {
+        "identity": clean.identity_of(source.video, identity), "source": size, "frame": size, "text_free": True,
+        "samples": [[t, []] for t in times], "pictures": [[t, [0.0, 0.0, 1.0, 1.0]] for t in times]})
+
+
 def scan_sources(run_dir: Path, source_ids: Any = None, *, ffmpeg: Path, framer: Framer | None, facer: Facer | None,
                  scanner: ScannerFactory | None = None, ocr_identity: dict[str, Any] | None = None,
                  cancelled: Callable[[], bool] = lambda: False, ffmpeg_runner: Callable = run_ffmpeg,
@@ -765,6 +804,10 @@ def scan_sources(run_dir: Path, source_ids: Any = None, *, ffmpeg: Path, framer:
     clean_mode = spec.cinematic_framing_preset == "clean"
     blocks = load_blocks(run_dir) if clean_mode else {}
     rows: list[dict[str, Any]] = []
+    videos = [source for source in spec.sources if source.id in wanted and source.kind == "video" and source.video.is_file()]
+    if not refresh:  # a refresh first drops the old frame scans, one source at a time below
+        warm_scans(run_dir, [prescan.Item(source.id, source.video, float(contexts[source.id]["duration"])) for source in videos],
+                   ffmpeg=ffmpeg, framer=framer, facer=facer, cancelled=cancelled, ffmpeg_runner=ffmpeg_runner)
     for source in spec.sources:
         if source.id not in wanted:
             continue
@@ -1919,6 +1962,16 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         face_scans: dict[str, dict[str, Any]] = {}
         ingested: dict[str, dict[str, Any] | None] = {}
         excluded = nc_ids(spec)
+        if clean_mode:
+            # Several sources' scans at once (ADR-0078); the loop below then reads them. A still has no frame scan.
+            present = [source for source in spec.sources if source.kind != "screen" and source.video.is_file()]
+            for stills_only in (False, True):
+                group = [prescan.Item(source.id, source.video, float(contexts[source.id]["duration"]), text=True,
+                                      people=not isinstance(hand.get(source.id, {}).get("people"), list))
+                         for source in present if (source.kind == "still") is stills_only]
+                warm_scans(run_dir, group, ffmpeg=ffmpeg, framer=None if stills_only else framer, facer=facer, looker=looker,
+                           scanner=scanner, identity=ocr_identity, cancelled=cancel.exists, ffmpeg_runner=ffmpeg_runner,
+                           progress=lambda count, of: status.write(done=0, message=f"Đang quét các nguồn cùng lúc: {count}/{of}…"))
         for source in spec.sources:
             if cancel.exists():
                 raise Cancelled()

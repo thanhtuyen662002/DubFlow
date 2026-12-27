@@ -342,7 +342,7 @@ class IngestWiringTests(unittest.TestCase):
             self.assertEqual((second["nc"], second["licence"]), (True, "CC BY-NC 4.0"))
             self.assertEqual(found["summary"]["nc"], ["src_02"])
             self.assertEqual(found["summary"]["with_marks"], 2)
-            self.assertEqual(len(framed), 2)
+            self.assertEqual(set(framed), {"src_01", "src_02"})
             with self.assertRaises(Exception):
                 visual.scan_sources(run, ["src_09"], ffmpeg=Path("ffmpeg"), framer=framer, facer=facer)
 
