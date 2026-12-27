@@ -221,6 +221,17 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual((again["mode"], self.windows[-1]), ("partial", []))
         self.assertEqual(again["flashes"], [[5.0, 5.1], [24.0, 24.1], [44.9, 45.0]])
 
+    def test_told_nothing_the_final_render_is_compared_with_the_checked_qa_render(self):
+        _keep(self.english, "qa", _plan(), graphics=False)
+        self.check(self.english, cuts=[45.0, 45.1], render="qa")
+        _keep(self.english, "final", _plan(), [_insert("mid", 900, 180)])
+        result = self.check(self.english, cuts=[], duration=66.0, render="final")
+        self.assertEqual((result["mode"], result["baseline"]["render"]), ("baseline", "qa"), result.get("full_because"))
+        self.assertEqual((self.windows[-1], result["flashes"]), ([[29.0, 37.0]], [[51.0, 51.1]]))
+        # The next one builds on this check in turn.
+        again = self.check(self.english, cuts=[], duration=66.0, render="final")
+        self.assertEqual((again["mode"], again["flashes"]), ("partial", [[51.0, 51.1]]))
+
     def test_the_final_render_against_its_checked_qa_render(self):
         # qa: graphics off and no CTA, checked in full; final: a mid CTA after the third slice.
         _keep(self.english, "qa", _plan(), graphics=False)

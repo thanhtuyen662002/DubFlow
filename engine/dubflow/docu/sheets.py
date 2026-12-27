@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 import subprocess
 import sys
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 TILE_W, TILE_H, CAPTION = 640, 360, 30
 COLS, ROWS = 3, 4
@@ -74,9 +74,11 @@ def _ass(captions: Sequence[tuple[int, int, str]], width: int, height: int) -> s
 
 
 def build(ffmpeg: Path, video: Path, items: Sequence[Item], folder: Path, stem: str, *, cols: int = COLS,
-          rows: int = ROWS, tile: tuple[int, int] = (TILE_W, TILE_H)) -> list[str]:
+          rows: int = ROWS, tile: tuple[int, int] = (TILE_W, TILE_H),
+          frames: Callable[[Path, Path, Sequence[float], tuple[int, int]], dict[float, Any]] | None = None) -> list[str]:
     """Sheets ``<stem>_01.jpg``… of ``items`` in ``folder``, each frame ``tile`` (width, height); returns their paths.
-    A page's frames are grabbed ``GRABS`` at a time."""
+    ``frames(ffmpeg, video, times, tile)`` reads a page's frames together (what it leaves out is grabbed on its own);
+    without it they are grabbed ``GRABS`` at a time."""
     from concurrent.futures import ThreadPoolExecutor
 
     import numpy as np
@@ -94,7 +96,9 @@ def build(ffmpeg: Path, video: Path, items: Sequence[Item], folder: Path, stem: 
         page = np.full((height, width, 3), 255, np.uint8)
         captions = []
         with ThreadPoolExecutor(max_workers=max(1, min(GRABS, len(group)))) as pool:
-            grabbed = list(pool.map(lambda item: grab(ffmpeg, video, item.time, tile_w, tile_h), group))
+            ready = frames(ffmpeg, video, [item.time for item in group], tile) if frames is not None else {}
+            grabbed = list(pool.map(lambda item: ready[item.time].copy() if item.time in ready
+                                    else grab(ffmpeg, video, item.time, tile_w, tile_h), group))
         for i, (item, frame) in enumerate(zip(group, grabbed)):
             if item.window:
                 draw_box(frame, item.window, (250, 210, 0), 3)

@@ -38,7 +38,8 @@ Seven checks, each returning time intervals of the film (seconds) and a contact 
 CPU (``GPU_DECODE``): on the Iris Xe the GPU decoder took 3.4 times the CPU's wall time for the cut scan, and it shares
 the GPU with the detector. The every-frame detector runs on the GPU and the CPU at once (``Readers.frame_detector``:
 twice the frames a second, the same boxes), the 1080p reads run ``READ_WORKERS`` frames at once, and the contact sheets
-grab their frames ``sheets.GRABS`` at a time.
+read a page's frames together (``_sheet_frames``). The cuts, the bars and the blur of a whole film come from one decode
+(``picture_pass``, ADR-0078), beside the text checks where the PC has cores to spare.
 
 Spans where the film shows a generated picture (the satellite map, data slides) and, on a render with graphics on,
 the number cards and lower thirds, are skipped: their text is meant to be there.
@@ -61,6 +62,7 @@ film each map and data slide is read once too, and the engine's English words in
 """
 from __future__ import annotations
 
+from concurrent import futures
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 import json
@@ -69,8 +71,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
+import threading
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
+from engine.dubflow import resources
 from engine.dubflow.media import hwdecode
 from engine.dubflow.ocr.runtime import ordered_map
 
@@ -483,7 +488,7 @@ def _blocks(indexes: Iterable[int], gap: float = BLOCK_GAP, most: int = BLOCK_FR
 
 
 def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Callable[[], bool] = lambda: False,
-              size: tuple[int, int] | None = None) -> Iterator[tuple[int, Any]]:
+              size: tuple[int, int] | None = None, gap: float = BLOCK_GAP) -> Iterator[tuple[int, Any]]:
     """(number, RGB frame) of each film frame in ``indexes``, in order, at full size (or ``size``, width and height,
     scaled by area): the frames ``frame_at`` reads,
     from one FFmpeg per block of frames close together (``_blocks``) instead of one seek per frame (ADR-0077). Each
@@ -492,7 +497,7 @@ def frames_at(ffmpeg: Path, film: Path, indexes: Iterable[int], cancelled: Calla
     that fails raises ``RuntimeError`` (a lost block must not read as a block without text)."""
     from engine.dubflow.product.job import Cancelled
 
-    for block in _blocks(indexes):
+    for block in _blocks(indexes, gap):
         first = block[0]
         seek = round(max(0.0, (first - 0.5) / FPS), 3)
         base = round(seek * FPS + 0.5)  # the number of the first frame the seek keeps
@@ -812,6 +817,11 @@ def black_bars(ffmpeg: Path, film: Path, skip: Sequence[Sequence[float]] = (),
             edges = bar_edges(np.frombuffer(data, np.uint8).reshape(height, width))
             if edges:
                 hits.append((t, edges))
+    return bar_intervals(hits)
+
+
+def bar_intervals(hits: Sequence[tuple[float, dict[str, int]]]) -> list[dict[str, Any]]:
+    """The intervals {start, end, edges} of the frames (time, edges) that show black bars, ``BAR_FPS`` a second."""
     intervals: list[dict[str, Any]] = []
     for t, edges in hits:
         if intervals and t - intervals[-1]["end"] <= 1.5 / BAR_FPS:
@@ -962,11 +972,96 @@ def blur(ffmpeg: Path, film: Path, spans: Sequence[Sequence[float]] = (), skip: 
     return result
 
 
+def _picture_beside() -> bool:
+    """Whether the picture pass runs while the text is detected: on a PC with cores to spare in the user's budget (the
+    detector mostly waits on the GPU)."""
+    return (resources.configured() or resources.machine_threads()) >= 12
+
+
+# --------------------------------------------------------------------------------------------------- one shared decode
+BAR_W, BAR_H = 960, 540
+
+
+def picture_pass(ffmpeg: Path, film: Path, skip: Sequence[Sequence[float]] = (),
+                 cancelled: Callable[[], bool] = lambda: False, workers: int = LOOK_WORKERS) -> dict[str, Any]:
+    """What ``scene_cuts``, ``black_bars`` and ``blur`` measure over a whole film, from one decode instead of three
+    (ADR-0078): {"cuts", "bars": intervals, "looks": [t, sharpness, detail, blocks] per frame}.
+
+    FFmpeg scales each frame for the three as they do on their own; the grey 1080p frame and the small one for the bars
+    come stacked in one picture, the cuts in the log. ``fps=10`` keeps frames 1, 4, 7… of a 30 fps film, at 0, 0.1,
+    0.2… s: the same frames are taken here."""
+    import numpy as np
+    from engine.dubflow.product.job import Cancelled
+
+    width, height, every = 1920, 1080, FPS // BAR_FPS
+    size = width * (height + BAR_H)
+    graph = (f"[0:v]split=3[cut][look][bar];[cut]scale=480:-2,scdet=threshold={CUT_THRESHOLD:g}:sc_pass=1,metadata=print,nullsink;"
+             f"[look]scale={width}:{height}:flags=area,format=gray[top];"
+             f"[bar]scale={BAR_W}:{BAR_H},format=gray,pad={width}:{BAR_H}[low];[top][low]vstack[out]")
+    bars: list[tuple[float, dict[str, int]]] = []
+    looks: list[list[float]] = []
+
+    def measure(item: tuple[int, bytes]) -> tuple[int, Any, Any]:
+        n, data = item
+        page = np.frombuffer(data, np.uint8).reshape(height + BAR_H, width)
+        look = None if _skipped(n / FPS, skip) else frame_look(page[:height])
+        edges = None
+        if n % every == 1 and not _skipped(round(n // every / BAR_FPS, 3), skip):
+            edges = bar_edges(page[height:, :BAR_W])
+        return n, look, edges
+
+    with tempfile.TemporaryFile() as log:  # a file: FFmpeg never waits on a full pipe
+        process = subprocess.Popen([str(ffmpeg), "-nostdin", "-hide_banner", "-nostats", "-v", "info", "-reinit_filter", "0",
+                                    "-i", str(film), "-an", "-filter_complex", graph, "-map", "[out]", "-f", "rawvideo", "-"],
+                                   stdout=subprocess.PIPE, stderr=log, creationflags=_flags())
+
+        def shown() -> Iterator[tuple[int, bytes]]:
+            n = 0
+            while len(data := process.stdout.read(size)) == size:
+                if cancelled():
+                    raise Cancelled()
+                yield n, data
+                n += 1
+
+        try:
+            for n, look, edges in ordered_map(measure, shown(), workers):
+                if look is not None:
+                    looks.append([round(n / FPS, 3), *(round(value, 4) for value in look)])
+                if edges:
+                    bars.append((round(n // every / BAR_FPS, 3), edges))
+            code = process.wait()
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            process.stdout.close()
+        log.seek(0)
+        text = log.read().decode("utf-8", errors="replace")
+    if code:
+        raise RuntimeError(f"FFmpeg: {text[-400:]}")
+    return {"cuts": sorted({round(t, 3) for t in parse_scdet(text)}), "bars": bar_intervals(bars), "looks": looks}
+
+
 # ------------------------------------------------------------------------------------------------------------ check
+# Frames of a sheet up to this far apart come from one decode: a seek decodes from the keyframe before, seconds back.
+SHEET_GAP = 8.0
+
+
+def _sheet_frames(ffmpeg: Path, film: Path, times: Sequence[float], tile: tuple[int, int]) -> dict[float, Any]:
+    """The film's frame at each of ``times`` at ``tile`` size; a time that cannot be read is left out."""
+    asked: dict[int, list[float]] = {}
+    for t in times:
+        asked.setdefault(frame_index(t), []).append(t)
+    try:
+        return {t: rgb for n, rgb in frames_at(ffmpeg, film, asked, size=tile, gap=SHEET_GAP) for t in asked[n]}
+    except (RuntimeError, OSError):
+        return {}
+
+
 def _sheets(*args: Any, **kwargs: Any) -> list[str]:
     """``sheets.build``, timed as check_film's "sheets" part (#1295)."""
     with stagetime.part("sheets"):
-        return sheets.build(*args, **kwargs)
+        return sheets.build(*args, frames=_sheet_frames, **kwargs)
 
 
 def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None, out: Path,
@@ -992,6 +1087,30 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
 
     ``variety`` (#1259): the plan's variety report (``variety.analyse``), kept in check.json with its contact sheet;
     its findings make the film not clean."""
+    # A whole film's cuts, bars and blur come from one decode (ADR-0078), beside the text checks where there is room.
+    ended = threading.Event()
+    executor = shared = None
+    if partial is None and {"flashes", "bars", "blur"} <= set(checks) and _decoder(ffmpeg, film) is None:
+        executor = futures.ThreadPoolExecutor(1, thread_name_prefix="dubflow-picture")
+        shared = executor.submit(picture_pass, ffmpeg, film, skip, lambda: ended.is_set() or cancelled())
+    try:
+        if shared is not None and not _picture_beside():
+            with stagetime.part("picture"):
+                futures.wait([shared])
+        return _checked(film, ffmpeg=ffmpeg, duration=duration, readers=readers, out=out, skip=skip, checks=checks, every=every,
+                        intended=intended, cancelled=cancelled, plan=plan, cuts=cuts, partial=partial, basis=basis, own=own,
+                        variety=variety, shared=shared)
+    finally:
+        ended.set()
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
+
+
+def _checked(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None, out: Path, skip: Sequence[Sequence[float]],
+             checks: Sequence[str], every: float, intended: Sequence[str], cancelled: Callable[[], bool],
+             plan: dict[str, Any] | None, cuts: dict[str, Sequence[float]] | None, partial: dict[str, Any] | None,
+             basis: dict[str, Any] | None, own: dict[str, Any] | None, variety: dict[str, Any] | None, shared: Any) -> dict[str, Any]:
+    """``check``'s work; ``shared``: the running ``picture_pass`` of a whole film, or None."""
     intended = [plain for plain in (_plain(text) for text in intended) if len(plain) >= 2]
     own = own or {}
     out.mkdir(parents=True, exist_ok=True)
@@ -1010,15 +1129,6 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         return merge_findings(old or [], new, answered if region is None else region, duration)
 
     made: dict[str, list[str]] = {}
-    if "flashes" in checks:
-        # The film's own picture cuts; ``cuts`` stays each source's shot cuts for the continuity check.
-        with stagetime.part("flashes"):
-            film_cuts = scene_cuts(ffmpeg, film, windows=windows)
-            # The camera's own jumps are not cuts (#1299).
-            moves = camera_moves(ffmpeg, film, film_cuts, skip, cancelled)
-        result["flashes"] = merged(previous.get("flashes"), flashes(film_cuts, skip, moves=moves))
-        result["steps"] = merged(previous.get("steps"), steps(film_cuts, skip, moves=moves))
-        result["camera_moves"] = merged(previous.get("camera_moves"), [[t, round(t + 1 / FPS, 3)] for t in moves])
     # [a, b, most boxes, boxes]: boxes only for what this check saw (check.json keeps [a, b, most boxes]).
     text_items: list[list[Any]] = []
     fresh: list[list[Any]] = []
@@ -1042,15 +1152,30 @@ def check(film: Path, *, ffmpeg: Path, duration: float, readers: Readers | None,
         if own.get("foreign") and own.get("slides"):
             # A German film's maps and data slides, read once each for the engine's English words.
             result["slide_reads"] = read_slides(ffmpeg, film, own["slides"], readers, cancelled)
+    picture = None
+    if shared is not None:
+        with stagetime.part("picture"):
+            picture = shared.result()
+    if "flashes" in checks:
+        # The film's own picture cuts; ``cuts`` stays each source's shot cuts for the continuity check.
+        with stagetime.part("flashes"):
+            film_cuts = scene_cuts(ffmpeg, film, windows=windows) if picture is None else picture["cuts"]
+            # The camera's own jumps are not cuts (#1299).
+            moves = camera_moves(ffmpeg, film, film_cuts, skip, cancelled)
+        result["flashes"] = merged(previous.get("flashes"), flashes(film_cuts, skip, moves=moves))
+        result["steps"] = merged(previous.get("steps"), steps(film_cuts, skip, moves=moves))
+        result["camera_moves"] = merged(previous.get("camera_moves"), [[t, round(t + 1 / FPS, 3)] for t in moves])
     if "bars" in checks:
         with stagetime.part("bars"):
-            result["bars"] = merged(previous.get("bars"), black_bars(ffmpeg, film, skip, cancelled, windows=windows))
+            result["bars"] = merged(previous.get("bars"), black_bars(ffmpeg, film, skip, cancelled, windows=windows)
+                                    if picture is None else picture["bars"])
     if "blur" in checks:
         spans = [(float(piece["at"]), float(piece["at"]) + float(piece["end"]) - float(piece["start"]))
                  for piece in continuity.footage(plan or {}) if not piece.get("kind")]
         if partial is None:
             with stagetime.part("blur"):
-                result["blur"] = blur(ffmpeg, film, spans, skip, cancelled)
+                result["blur"] = (blur(ffmpeg, film, spans, skip, cancelled) if picture is None else
+                                  {**judge_blur(picture["looks"], spans, skip), "frames": len(picture["looks"])})
         else:
             # Only the changed slices are judged, against the film's sharpness from the earlier check.
             before = previous.get("blur") or {}
