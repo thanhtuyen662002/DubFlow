@@ -92,7 +92,9 @@ def label(tool: str, args: dict[str, Any]) -> str:
         "list_voices": lambda: "Xem danh sách giọng đọc",
         "narrate": lambda: f"Tạo lời đọc (giọng {arg('voice', 30)})",
         "plan_visuals": lambda: (f"Thay {len(args['replace'])} lát cắt bằng cảnh sạch chưa dùng"
-                                 if isinstance(args.get("replace"), list) else "Lập kế hoạch hình ảnh"),
+                                 if isinstance(args.get("replace"), list) else
+                                 f"Lập kế hoạch từ bản đồ cắt {len(args['scenes'])} cảnh"
+                                 if isinstance(args.get("scenes"), list) else "Lập kế hoạch hình ảnh"),
         "list_projects": lambda: "Xem danh sách dự án",
         "inspect_timeline_state": lambda: "Xem dòng thời gian",
         "replace_timeline_clip": lambda: f"Thay lát cắt {arg('scene_id', 20)} #{arg('clip_index', 4)} bằng {arg('new_source_id', 10)} từ {arg('start_time', 10)} s",
@@ -103,6 +105,7 @@ def label(tool: str, args: dict[str, Any]) -> str:
                                     + " về kế hoạch tự động",
         "set_source_cover": lambda: f"Đặt vùng che phụ đề, logo cho {arg('source_id', 10)}",
         "apply_smart_label_overlay": lambda: f"Thêm nhãn “{arg('text_en', 60)}” ở {arg('scene_id', 20)}",
+        "set_labels": lambda: f"Đặt lại toàn bộ nhãn ({len(args.get('labels') or [])})",
         "remove_label": lambda: f"Bỏ nhãn {arg('label_id', 20)}",
         "adjust_pacing_and_transitions": lambda: "Đổi nhịp cắt và lập lại kế hoạch",
         "set_framing": lambda: f"Đổi khung hình: {arg('preset', 20)}",

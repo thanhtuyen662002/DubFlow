@@ -1,6 +1,6 @@
 # ADR-0078: Documentary work done side by side
 
-Status: Accepted. Issues #1317, #1319 and #1321. Builds on ADR-0062 (clean picture), ADR-0076 (ingest scan) and ADR-0077 (scan speed).
+Status: Accepted. Issues #1317, #1319, #1321 and #1323. Builds on ADR-0062 (clean picture), ADR-0076 (ingest scan) and ADR-0077 (scan speed).
 
 ## Context
 
@@ -75,3 +75,19 @@ most of the PC waited: 54 renders since 18 December took 450 minutes.
 
 Evidence: 24 slices of the ISS film, Quick Sync, i7-12700H: 57.9 s one by one, 28.0 s four at once, 26.9 s six at once.
 All 24 files are the same, byte for byte.
+
+## One call for what is one decision (#1323)
+
+A film's labels were set one call each, and removed one call each before that; one German film alone had 120 refused
+calls against the limit of 60 labels. A film cut from a map made beforehand was first planned automatically, only for every
+scene of that plan to be replaced.
+
+1. **`set_labels`** replaces the project's whole set of labels (up to 300). All are checked first; with one wrong nothing
+   changes and the wrong ones are named. A label that was there already keeps its id.
+2. **`plan_visuals {scenes}`** takes the cut map, every scene once, as `edit_scene_cuts` takes them. The sources are scanned
+   and the maps and slides planned as always; no footage is chosen (`matcher.drawn_only`). Refused cuts put the plan and
+   the hand cuts back as they were.
+3. **`graphic: n`** in a scene's cuts names its map or data slide by number, because its place among the planned slices is
+   not known before there is a plan.
+
+Evidence: the finished ISS film's own 160 cuts, given as a map to a copy of the project, make the same 160 slices.

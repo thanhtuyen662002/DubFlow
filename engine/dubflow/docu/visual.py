@@ -1928,10 +1928,11 @@ def _repair(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
 
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | None, ocr_identity: dict[str, Any] | None,
         ffmpeg_runner: Callable = run_ffmpeg, looker: Looker | None = None, facer: Facer | None = None,
-        repair: list[dict[str, Any]] | None = None, framer: Framer | None = None) -> dict[str, Any]:
+        repair: list[dict[str, Any]] | None = None, framer: Framer | None = None, by_hand: bool = False) -> dict[str, Any]:
     """Make the visual plan; with ``repair`` ([{scene_id, index}]) replace only those slices of the saved plan
     (``_repair``) and report them in the status's ``repair``. ``framer`` makes each video source's frame scan
-    (``ingest``, ADR-0076): its banned stretches and marks are kept out of the plan."""
+    (``ingest``, ADR-0076): its banned stretches and marks are kept out of the plan. ``by_hand``: no footage is chosen,
+    each scene has only its map and slides, for the hand cuts that follow (``mcp_tools.plan_from_cuts``)."""
     work = work_dir(run_dir) / "visual"
     work.mkdir(parents=True, exist_ok=True)
     cancel = work / "cancel"
@@ -2115,7 +2116,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         if left_out:
             warnings.append(NC_LEFT_OUT.format(sources=", ".join(left_out)))
         try:
-            planned = matcher.plan(scenes, cut_from)
+            planned = matcher.drawn_only(scenes) if by_hand else matcher.plan(scenes, cut_from)
         except ValueError as error:
             if clean_mode:
                 seconds = sum(b - a for found in windows_of.values() for a, b, *_ in found)
@@ -2165,8 +2166,9 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, scanner: ScannerFactory | No
         warning = pool_warning(planned)
         if warning:
             plan["warnings"].append(warning)
-        plan["warnings"] += apply_overrides(run_dir, plan)
-        plan["warnings"] += apply_motions(run_dir, plan)
+        if not by_hand:  # the cuts that follow replace every hand edit
+            plan["warnings"] += apply_overrides(run_dir, plan)
+            plan["warnings"] += apply_motions(run_dir, plan)
         still_motions(run_dir, plan, stills_of)
         # After the hand edits: the sizes of the slices the film will show.
         plan["variety"] = variety(plan, {source.id: source for source in sources},

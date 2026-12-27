@@ -29,7 +29,7 @@ from .script import CHAPTERS
 
 _RUN = re.compile(r"run-[0-9a-f]{12}")
 PREFIX = "Phim tai lieu - "
-MAX_LABELS = 60
+MAX_LABELS = 300
 MAX_LABEL_TEXT = 160
 # IsReparseTagNameSurrogate: the reparse point names another file (symlink, junction, mount point),
 # unlike a OneDrive placeholder or an app execution alias.
@@ -515,6 +515,14 @@ def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
                 at = after
             piece: dict[str, Any] = {"at": round(at, 3), "from": None, "cover": cut.get("cover")}
             planned = cut.get("planned")
+            if cut.get("graphic") is not None:
+                # The scene's map or data slide by its number, wherever the plan put it.
+                drawn = [i for i, item in enumerate(scene["slices"]) if item.get("kind")]
+                chosen = cut["graphic"]
+                if planned is not None or type(chosen) is not int or not 0 <= chosen < len(drawn):
+                    raise DocuError(f"graphic: cảnh {scene_id} có {len(drawn)} hình tạo ra (bản đồ, slide số liệu) trong kế hoạch, "
+                                    "đánh số từ 0; không dùng cùng planned")
+                planned = drawn[chosen]
             if planned is not None:
                 if type(planned) is not int or not 0 <= planned < len(scene["slices"]):
                     raise DocuError(f"planned phải từ 0 đến {len(scene['slices']) - 1} (lát cắt của cảnh {scene_id} trong kế hoạch)")
@@ -541,6 +549,8 @@ def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
                     piece[key] = cut[key]
             pieces.append(piece)
             length = cut.get("length")
+            if length is None and cut.get("graphic") is not None:
+                length = float(original.get("duration") or float(original["end"]) - float(original["start"]))
             if length is None:
                 after = None
             elif isinstance(length, bool) or not isinstance(length, (int, float)) or length < visual.MIN_CUT:
@@ -551,6 +561,43 @@ def edit_scene_cuts(run: Path, scenes: Any) -> dict[str, Any]:
     _fill_clean_crops(run, plan, request)
     saved = visual.edit_slices(run, {"scenes": request})
     return _zoom_said(run, request, _cut_result(run, saved, [item["scene_id"] for item in request]))
+
+
+def plan_from_cuts(run: Path, scenes: Any, replan: Callable[..., dict[str, Any]]) -> dict[str, Any]:
+    """A visual plan whose every scene is cut by hand (``plan_visuals {scenes}``, ADR-0078): the sources are scanned and
+    the maps and slides planned as always, then ``scenes`` (as ``edit_scene_cuts`` takes them) are the cuts, without
+    choosing footage first. When they are refused, the plan and the hand cuts there were stay as they were."""
+    timeline = _json(run / "master_audio_timeline.json")
+    wanted = [scene.get("scene_id") for scene in (timeline or {}).get("scenes") or [] if isinstance(scene, dict)]
+    if not wanted:
+        raise DocuError("Hãy tạo lời đọc trước khi lập kế hoạch hình ảnh")
+    given = [item.get("scene_id") if isinstance(item, dict) else None for item in scenes] if isinstance(scenes, list) else []
+    missing, unknown = [name for name in wanted if name not in given], [str(name) for name in given if name not in wanted]
+    if missing or unknown or len(given) != len(set(given)):
+        raise DocuError("scenes: mỗi cảnh của lời đọc đúng một lần với cuts của nó"
+                        + (f"; thiếu {', '.join(missing[:12])}" if missing else "")
+                        + (f"; không có {', '.join(unknown[:12])}" if unknown else ""))
+    files = (run / "visual_plan.json", work_dir(run) / visual.OVERRIDES)
+    before = [path.read_bytes() if path.is_file() else None for path in files]
+    try:
+        status = replan(run, by_hand=True)
+        if status.get("state") != "COMPLETED":
+            raise DocuError(str(status.get("message")))
+        # Revisions are of the plan these cuts replace.
+        found = edit_scene_cuts(run, [{key: value for key, value in item.items() if key != "revision"} for item in scenes])
+    except BaseException:
+        for path, data in zip(files, before):
+            if data is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_bytes(data)
+        raise
+    plan = _plan(run)
+    return {"state": "COMPLETED", "slices": sum(len(scene["slices"]) for scene in plan["scenes"]),
+            "scenes": [{"scene_id": scene["scene_id"], "start": scene["start"], "end": scene["end"], "slices": len(scene["slices"])}
+                       for scene in plan["scenes"]],
+            **{key: found[key] for key in ("unplaced_graphics", "zoom_warning") if key in found},
+            "warnings": plan.get("warnings") or [], "next": "render_rough_cut"}
 
 
 def _fill_clean_crops(run: Path, plan: dict[str, Any], request: list[dict[str, Any]]) -> None:
@@ -825,8 +872,8 @@ def _alternatives(run: Path, plan: dict[str, Any], before: dict[str, Any], scene
     return found
 
 
-def apply_label(run: Path, scene_id: str, text: str, x: float, y: float, width: float, clip_index: int | None = None) -> dict[str, Any]:
-    plan = _json(run / "visual_plan.json") or {}
+def _checked_label(plan: dict[str, Any], scene_id: Any, text: Any, x: Any, y: Any, width: Any, clip_index: Any) -> dict[str, Any]:
+    """A label as it is saved, without its id; refused when its scene, slice, words or place are not valid."""
     scene = next((item for item in plan.get("scenes", []) if item["scene_id"] == scene_id), None)
     if scene is None:
         raise DocuError(f"Không có cảnh {scene_id} trong kế hoạch hình ảnh")
@@ -836,19 +883,59 @@ def apply_label(run: Path, scene_id: str, text: str, x: float, y: float, width: 
     if not words or len(words) > MAX_LABEL_TEXT or any(ord(c) < 32 and c != "\n" for c in words):
         raise DocuError(f"Nhãn cần 1–{MAX_LABEL_TEXT} ký tự")
     for name, value, low, high in (("pos_x", x, 0.0, 1.0), ("pos_y", y, 0.0, 1.0), ("width", width, 0.05, 1.0)):
-        if not isinstance(value, (int, float)) or not low <= value <= high:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
             raise DocuError(f"{name} phải từ {low} đến {high} (tỉ lệ khung hình)")
+    label = {"scene_id": scene_id, "text": words, "x": round(float(x), 4), "y": round(float(y), 4), "w": round(float(width), 4)}
+    if clip_index is not None:
+        # Only while that slice is on screen: the foreign text belongs to one shot, not the whole scene.
+        label["clip_index"] = clip_index
+    return label
+
+
+def apply_label(run: Path, scene_id: str, text: str, x: float, y: float, width: float, clip_index: int | None = None) -> dict[str, Any]:
+    checked = _checked_label(_json(run / "visual_plan.json") or {}, scene_id, text, x, y, width, clip_index)
     labels = roughcut.load_labels(run)
     if len(labels) >= MAX_LABELS:
         raise DocuError(f"Tối đa {MAX_LABELS} nhãn mỗi dự án")
     number = _last_label_number(run, labels) + 1
-    label = {"id": f"l{number:03d}", "scene_id": scene_id, "text": words, "x": round(float(x), 4), "y": round(float(y), 4),
-             "w": round(float(width), 4)}
-    if clip_index is not None:
-        # Only while that slice is on screen: the foreign text belongs to one shot, not the whole scene.
-        label["clip_index"] = clip_index
+    label = {"id": f"l{number:03d}", **checked}
     _publish(work_dir(run) / roughcut.LABELS, {"schema_version": 1, "last_id": number, "labels": labels + [label]})
     return {"label": label, "note": "Dựng lại bản nháp (render_rough_cut) để thấy nhãn"}
+
+
+def set_labels(run: Path, items: Any) -> dict[str, Any]:
+    """The project's whole set of labels at once (ADR-0078): ``items`` ([{scene_id, clip_index?, text_en, pos_x, pos_y,
+    width}]) replace every label there is; an empty list removes them all. All of them are checked first: with one
+    wrong, none changes and the answer names the wrong ones. A label that was there already keeps its id."""
+    if not isinstance(items, list) or len(items) > MAX_LABELS:
+        raise DocuError(f"labels: danh sách tối đa {MAX_LABELS} nhãn (danh sách rỗng bỏ hết nhãn)")
+    plan = _json(run / "visual_plan.json") or {}
+    checked, wrong = [], []
+    for number, item in enumerate(items):
+        try:
+            if not isinstance(item, dict):
+                raise DocuError("mỗi nhãn là {scene_id, clip_index, text_en, pos_x, pos_y, width}")
+            checked.append(_checked_label(plan, *(item.get(key) for key in ("scene_id", "text_en", "pos_x", "pos_y", "width",
+                                                                            "clip_index"))))
+        except DocuError as error:
+            wrong.append(f"nhãn {number}: {error}")
+    if wrong:
+        raise DocuError(f"{len(wrong)} nhãn sai nên chưa đổi nhãn nào. " + "; ".join(wrong[:10]))
+    before = roughcut.load_labels(run)
+    number = _last_label_number(run, before)
+    ids = {json.dumps({key: value for key, value in label.items() if key != "id"}, sort_keys=True): label.get("id")
+           for label in reversed(before)}
+    labels = []
+    for label in checked:
+        known = ids.pop(json.dumps(label, sort_keys=True), None)
+        if known is None:
+            number += 1
+        labels.append({"id": known or f"l{number:03d}", **label})
+    _publish(work_dir(run) / roughcut.LABELS, {"schema_version": 1, "last_id": number, "labels": labels})
+    kept = {label["id"] for label in labels} & {label.get("id") for label in before}
+    return {"labels": [{key: label[key] for key in ("id", "scene_id", "clip_index", "text") if key in label} for label in labels],
+            "added": len(labels) - len(kept), "kept": len(kept), "removed": len(before) - len(kept),
+            "note": "Dựng lại bản nháp (render_rough_cut) để thấy nhãn"}
 
 
 _LABEL_ID = re.compile(r"l(\d{1,9})")
