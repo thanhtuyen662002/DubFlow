@@ -1,6 +1,6 @@
 # ADR-0078: Documentary work done side by side
 
-Status: Accepted. Issue #1317. Builds on ADR-0062 (clean picture), ADR-0076 (ingest scan) and ADR-0077 (scan speed).
+Status: Accepted. Issues #1317 and #1319. Builds on ADR-0062 (clean picture), ADR-0076 (ingest scan) and ADR-0077 (scan speed).
 
 ## Context
 
@@ -38,3 +38,24 @@ i7-12700H, installed 1.2.44 runtime and FFmpeg, 6 clips of the ISS film (about 1
 
 The answers of both tools are the same before and after, and so are all scan files. The gain is smaller when other jobs
 already keep the PC busy.
+
+## The film check (#1319)
+
+Eleven of the films since 18 December had the whole film checked again (314 minutes) after a small change, because nobody
+passed `only_changed`. A partial check takes 4 minutes, a whole one 15 to 25. Within a whole check, the cuts, the bars and
+the blur each decoded the film, and each contact sheet frame was a seek that decodes from the keyframe before it.
+
+1. **A check compares by itself** (`clean_tools.plan_auto`). Told nothing, `check_film` does what `only_changed: true`
+   does. Where that cannot be used (graphics, words or length differ) and the last check was of another kept render, it
+   takes that render as the baseline (ADR-0075). `only_changed: false` reads the whole film.
+   - It builds only on a check of the same `CHECK_RECIPE` that read at least as densely (`every`), both kept in the
+     report's basis. Raise the recipe when a check changes what it finds. Reports without one cause one whole check.
+   - When the film file is not the one that was checked, slices with flashes, bars or blur are read again even if their
+     plan entry is the same: rendering again is how those are cured.
+2. **One decode for the picture** (`filmqa.picture_pass`). A whole film's cuts, bars and blur come from one FFmpeg. It runs
+   beside the text checks when the thread budget is at least 12, otherwise before them. Partial checks read short
+   windows as before.
+3. **A sheet's frames together.** The frames of one contact sheet that lie within 8 s of each other come from one decode.
+
+Evidence: one minute of a real film (Rahmede Viaduct), all checks, whole film: 83.9 s and 666 CPU-seconds before, 70.8 s
+and 586 after, with the same findings in every part of `check.json`.

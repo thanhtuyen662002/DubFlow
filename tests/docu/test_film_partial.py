@@ -79,6 +79,7 @@ class PartialCheckTests(unittest.TestCase):
                  "detail": 3.0}] if spans else []}
 
         with mock.patch.object(filmqa, "scene_cuts", side_effect=scene_cuts), \
+                mock.patch.object(filmqa, "_decoder", return_value=object()), \
                 mock.patch.object(filmqa, "every_frame_text", return_value=(10, [list(item) for item in text])), \
                 mock.patch.object(filmqa, "read_text", side_effect=read_text), \
                 mock.patch.object(filmqa, "black_bars", return_value=[dict(item) for item in bars]), \
@@ -184,14 +185,46 @@ class CheckFilmTests(unittest.TestCase):
         self.assertEqual(fourth["partial"]["slices"][0]["named"], True)
         self.assertEqual(fourth["flashes"], [[29.9, 30.0]])
 
-    def test_default_is_the_full_check(self):
-        self.check(cuts=[5.0, 5.1])
+    def change_third_slice(self):
         plan = _plan(*PIECES)
         plan["scenes"][2]["slices"][0].update(start=60.0, end=70.0)
         self.save_plan(plan)
-        result = self.check(cuts=[5.0, 5.1])
+
+    def test_only_changed_false_reads_the_whole_film_again(self):
+        self.check(cuts=[5.0, 5.1])
+        self.change_third_slice()
+        result = self.check(cuts=[5.0, 5.1], only_changed=False)
         self.assertEqual((result["mode"], self.windows[-1]), ("full", None))
         self.assertNotIn("full_because", result)
+
+    def test_told_nothing_a_second_check_reads_only_what_changed(self):
+        """ADR-0078: the films' checks ran in full again and again because nobody asked for only_changed."""
+        first = self.check(cuts=[5.0, 5.1])
+        self.assertEqual((first["mode"], first["full_because"]), ("full", clean_tools.FULL_BECAUSE["none"]))
+        self.change_third_slice()
+        second = self.check(cuts=[])
+        self.assertEqual((second["mode"], self.windows[-1]), ("partial", [[19.0, 31.0]]))
+        self.assertEqual(second["flashes"], [[5.0, 5.1]])
+        # The merged report is compared with in turn.
+        self.assertEqual((self.check(cuts=[])["mode"], self.windows[-1]), ("partial", []))
+
+    def test_a_film_rendered_again_has_its_flashes_read_again(self):
+        self.check(cuts=[5.0, 5.1])
+        (self.run_dir / roughcut.VIDEO).write_bytes(b"film rendered again")
+        result = self.check(cuts=[])
+        self.assertEqual((result["mode"], result["flashes"]), ("partial", []))
+        self.assertEqual(self.windows[-1], [[0.0, 11.0]])
+
+    def test_a_check_by_an_older_recipe_or_with_wider_steps_is_not_built_on(self):
+        self.check(cuts=[], every=2)
+        because = clean_tools.FULL_BECAUSE["recipe"]
+        self.assertEqual(self.check(cuts=[])["full_because"], because)
+        with mock.patch.object(clean_tools, "CHECK_RECIPE", 99):
+            self.assertEqual(self.check(cuts=[])["full_because"], because)
+            # Asked for by name it is compared with, and what it kept stays marked as the older recipe's.
+        with mock.patch.object(clean_tools, "CHECK_RECIPE", 100):
+            self.assertEqual(self.check(cuts=[], only_changed=True)["mode"], "partial")
+            self.assertEqual(self.check(cuts=[])["full_because"], because)
 
     def test_a_change_over_the_whole_film_runs_the_full_check(self):
         self.check(cuts=[5.0, 5.1])

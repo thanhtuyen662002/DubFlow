@@ -59,7 +59,7 @@ INSTRUCTIONS = ("Tools for DubFlow, the video studio on this computer. Finding f
                 "shows at source resolution, verify_clean_plan reads every slice and replaces the ones with text by unused clean footage, "
                 "plan_visuals {replace: [{scene_id, index}]} does the same for slices you choose (never footage another slice "
                 "shows; prefer it to a hand pick with replace_timeline_clip), add_sources grows the "
-                "pool (up to 80; point slices at a new source, no new plan needed; NonCommercial licences are flagged), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it; after a few slices change, check_film {only_changed: true} re-reads only around them; check_film {baseline: {project, render}} checks a German version or a final render only where it differs from an already-checked one. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
+                "pool (up to 80; point slices at a new source, no new plan needed; NonCommercial licences are flagged), check_film checks a render frame by frame (flash frames, text, black bars, blur and compression blocks, and the plan's continuity: A/B/A splits, jump cuts, short slices, repeated shots) before anyone sees it; after a few slices change, check_film again re-reads only around them; check_film {baseline: {project, render}} checks a German version or a final render only where it differs from an already-checked one. plan_visuals keeps presenter and interview stretches (found with a face detector) for scenes that ask for a person; set_source_subject says what a source shows (another bridge, a presenter's stretches) so plan_visuals keeps it out of the wrong scenes. "
                 "render_rough_cut save_as keeps a render by name; make_edit_draft turns a full render and a picture+voice render into the "
                 "layered Chỉnh sửa draft the user edits (the hand-off; never a CapCut export); export_upload_package builds the YouTube "
                 "folder (a source's creator comes from download_video or set_source_credit; one without is credited by its title and link; "
@@ -655,8 +655,10 @@ TOOLS = [
           "narration (name, id, provider, model, language) beside project_voice, the project's profile voice; "
           "voice_findings (the narration in another language than the film, or not the project profile's voice, #1281) "
           "leave the film unclean (summary.voice). Writes check.json and contact sheets under qa. Takes "
-          "several minutes; a 16-minute film on a busy PC can take hours. After a few slices change (replace_timeline_clip, "
-          "edit_scene_cuts, verify_clean_plan's fixes), re-render and pass only_changed: true to re-read only the film "
+          "several minutes; a 16-minute film on a busy PC can take hours. After the first check it compares by itself with the "
+          "project's last saved check (only_changed, or that check's render as baseline) and reads only what changed; "
+          "only_changed: false reads the whole film again. After a few slices change (replace_timeline_clip, "
+          "edit_scene_cuts, verify_clean_plan's fixes), re-render and check again to re-read only the film "
           "around the slices whose plan entry changed since the project's last saved check (1 s either side) and keep that "
           "check's findings elsewhere; the report is merged, so the next only_changed compares with it. mode says what ran: "
           "partial (partial.checked lists the spans read) or full, with full_because when only_changed could not be "
@@ -693,8 +695,9 @@ TOOLS = [
                                                           "labels"]},
                       "description": "Default all eight"},
            "every": {"type": "number", "minimum": 0.25, "maximum": 5, "description": "Seconds between 1080p reads (default 1)"},
-           "only_changed": {"type": "boolean", "description": "Re-check only around the slices changed since the project's "
-                                                               "last saved check (default false: the whole film)"},
+           "only_changed": {"type": "boolean", "description": "true: re-check only around the slices changed since the "
+                            "project's last saved check. false: read the whole film again. Default: only what changed when the "
+                            "last check can be compared with, else the whole film"},
            "slices": {"type": "array", "maxItems": 400, "description": "Also re-check these slices ({scene_id, index} as "
                       "inspect_timeline_state lists them), with the changed ones; implies only_changed",
                       "items": {"type": "object", "additionalProperties": False, "required": ["scene_id", "index"],
@@ -1418,7 +1421,7 @@ class Server:
         if name == "check_film":
             self._film_voice_quiet(run)
             return _text(clean_tools.check_film(run, render=args.get("render"), checks=args.get("checks"), every=args.get("every"),
-                                                only_changed=args.get("only_changed") is True, slices=args.get("slices"),
+                                                only_changed=args.get("only_changed"), slices=args.get("slices"),
                                                 baseline=args.get("baseline"), language=args.get("language"),
                                                 ffmpeg=install.ffmpeg, ffprobe=install.ffprobe, readers=self._readers(every_frame=True),
                                                 resolve=lambda value: mcp_tools.project(value, self.allowed_roots())))

@@ -65,6 +65,17 @@ class FilmMediaTests(unittest.TestCase):
             self.assertFalse(result["summary"]["clean"])
             self.assertTrue((folder / "qa" / "check.json").is_file())
             self.assertTrue(result["sheets"]["flashes"] and Path(result["sheets"]["flashes"][0]).is_file())
+            # One decode for the cuts, the bars and the blur finds what each finds on its own (ADR-0078).
+            whole = filmqa.picture_pass(Path(FFMPEG), film, [[0.5, 0.8]])
+            self.assertEqual(whole["cuts"], filmqa.scene_cuts(Path(FFMPEG), film))
+            self.assertEqual(whole["bars"], filmqa.black_bars(Path(FFMPEG), film, [[0.5, 0.8]]))
+            self.assertTrue(whole["bars"])
+            spans = [(0.0, 2.0), (2.0, 4.07)]
+            self.assertEqual({**filmqa.judge_blur(whole["looks"], spans, [[0.5, 0.8]]), "frames": len(whole["looks"])},
+                             filmqa.blur(Path(FFMPEG), film, spans, [[0.5, 0.8]]))
+            with self.assertRaises(RuntimeError):
+                filmqa.picture_pass(Path(FFMPEG), folder / "missing.mp4")
+            self.assertEqual(set(filmqa._sheet_frames(Path(FFMPEG), film, [0.5, 3.0, 99.0], (64, 36))), {0.5, 3.0})
             made = sheets.build(Path(FFMPEG), film, [sheets.Item(1.0, "1.0s overlay: 资料", [[0.1, 0.1, 0.4, 0.3]], [0.0, 0.0, 0.8, 0.8])],
                                 folder / "sheet", "test")
             self.assertEqual(len(made), 1)

@@ -17,6 +17,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -285,6 +286,7 @@ FULL_BECAUSE = {
     "checks": "lần kiểm tra trước không chạy {checks}",
     "most": "phần lớn phim đã đổi ({share:.0%}){detail}",
     "plan": "bản dựng này không có kế hoạch hình ảnh",
+    "recipe": "lần kiểm tra trước dùng cách kiểm tra cũ hơn, hoặc đọc chữ thưa hơn lần này",
 }
 
 
@@ -364,7 +366,46 @@ def check_basis(run: Path, film: Path, plan: dict[str, Any], duration: float, in
     pieces = [piece for scene in plan.get("scenes", []) for piece in scene.get("slices", []) if isinstance(piece, dict)]
     # "pictures": the entries that decide what a slice shows (PICTURE), so its tier or a flag does not make it new.
     return {"film": _mark(whole), "slices": sorted(_mark(piece) for piece in pieces),
-            "pictures": sorted(_picture_mark(piece) for piece in pieces)}
+            "pictures": sorted(_picture_mark(piece) for piece in pieces), "recipe": CHECK_RECIPE}
+
+
+# How the frames are judged: raise it when a check changes what it finds, so that a check which was not told what to
+# compare with (``plan_auto``) does not keep findings of the older one.
+CHECK_RECIPE = 1
+
+
+def _faulty_slices(plan: dict[str, Any], report: dict[str, Any]) -> list[tuple[str, int]]:
+    """The slices of ``plan`` where ``report`` found what a render can cause or cure: flashes, bars, blur."""
+    spans = [(float(item[0]), float(item[1])) for item in report.get("flashes") or []]
+    spans += [(float(item["start"]), float(item["end"])) for item in [*(report.get("bars") or []),
+              *((report.get("blur") or {}).get("intervals") or []), *((report.get("blur") or {}).get("slices") or [])]]
+    return [(scene["scene_id"], index) for scene in plan.get("scenes", []) if isinstance(scene.get("scene_id"), str)
+            for index, piece in enumerate(scene.get("slices", [])) if isinstance(piece, dict)
+            and any(a < float(piece.get("at") or 0.0) + _length(piece) and b > float(piece.get("at") or 0.0) for a, b in spans)]
+
+
+def plan_auto(run: Path, film: Path, plan: dict[str, Any], basis: dict[str, Any],
+              partial: Callable[[Sequence[tuple[str, int]]], Any], baseline: Callable[[Path, str], Any]
+              ) -> tuple[dict[str, Any] | None, str | None, bool]:
+    """What a ``check_film`` told nothing compares with (ADR-0078): the project's last saved check, as ``only_changed``;
+    where that cannot be used and it was of another kept render, that render as the ``baseline``. (the partial check or
+    None, why the whole film is checked, whether it is a baseline check). A film rendered again since then has its
+    slices with flashes, bars or blur read again too: the same plan may show them cured."""
+    last = last_check(run)
+    if last is None:
+        return None, FULL_BECAUSE["none"], False
+    path, report = last
+    if report["basis"].get("recipe") != CHECK_RECIPE or not float(report["basis"].get("every") or math.inf) <= basis["every"]:
+        return None, FULL_BECAUSE["recipe"], False
+    found, because = partial([] if report["basis"].get("file") == basis["file"] else _faulty_slices(plan, report))
+    if found is not None:
+        return found, None, False
+    kept = run / RENDERS / f"{path.parent.name}.mp4"
+    if kept.is_file() and kept != film:
+        found, _why = baseline(run, path.parent.name)
+        if found is not None:
+            return found, None, True
+    return None, because, False
 
 
 def _picture_mark(piece: dict[str, Any]) -> str:
@@ -603,7 +644,7 @@ def plan_baseline(run: Path, film: Path, *, plan: dict[str, Any], inserts: Seque
         return None, FULL_BECAUSE["most"].format(share=share, detail="")
     mapped = [[round(lo + by, 3), round(hi + by, 3)] for lo, hi, by in segments]
     inherited = [[round(a, 3), round(b, 3)] for lo, hi in mapped for a, b in filmqa._parts(lo, hi, answered, False) if b - a > 1e-3]
-    return {"spans": spans, "text_spans": words, "previous": {**filmqa.carried_report(report, segments)},
+    return {"spans": spans, "text_spans": words, "previous": {**filmqa.carried_report(report, segments), "basis": report.get("basis")},
             "report": {"since": str(path), "since_checked_at": report.get("checked_at"),
                        "baseline": {"project": str(other), "render": name}, "changed": changed[:400],
                        "inherited": {"seconds": round(sum(b - a for a, b in inherited), 3), "spans": inherited[:400]}}}, None
@@ -667,12 +708,13 @@ def film_variety(run: Path, film: Path, *, raw: dict[str, Any], inserts: Sequenc
                            pauses=pauses)
 
 
-def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any = None, only_changed: Any = False,
+def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any = None, only_changed: Any = None,
                slices: Any = None, baseline: Any = None, language: Any = None, ffmpeg: Path, ffprobe: Path,
                readers: textcheck.Readers | None, cancelled: Callable[[], bool] = lambda: False,
                resolve: Callable[[Any], Path] | None = None) -> dict[str, Any]:
-    """Check a render (``filmqa``): the whole film, the slices changed since the last check (``only_changed``,
-    ``slices``, #1216), or what differs from an already-checked render (``baseline``, #1233). ``language``: the film's
+    """Check a render (``filmqa``): the slices changed since the last check (``only_changed`` True, ``slices``, #1216),
+    what differs from an already-checked render (``baseline``, #1233), the whole film (``only_changed`` False), or, told
+    none of these, only what changed when there is a check to compare with (``plan_auto``). ``language``: the film's
     language when the project's is not it (default: the project's, or German narration). ``resolve``: a baseline
     project's folder from its argument (the MCP server's checked project paths)."""
     film = _film(run, render)
@@ -692,21 +734,34 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
     own = own_text(run, film, plan=raw, inserts=inserts, record=record, slices=slices_in_film, duration=duration,
                    language=language or None)
     intended = _intended(run, film)
-    basis = check_basis(run, film, plan, duration, intended)
-    partial, full_because = None, None
+    step = float(every or filmqa.READ_EVERY)
+    stat = film.stat()
+    basis = {**check_basis(run, film, plan, duration, intended), "every": step, "file": [stat.st_size, stat.st_mtime_ns]}
+    partial, full_because, compared = None, None, reference is not None
+
+    def against(other: Path, name: str | None) -> tuple[dict[str, Any] | None, str | None]:
+        return plan_baseline(run, film, plan=raw, inserts=inserts, slices=slices_in_film, own=own["items"], other=other,
+                             name=name, checks=chosen, duration=duration, named=named, reads=readers is not None)
+
+    def since(again: Sequence[tuple[str, int]] = ()) -> tuple[dict[str, Any] | None, str | None]:
+        return plan_partial(run, plan, basis, chosen, duration, [*named, *again], reads=readers is not None)
+
     if reference is not None:
-        other, name, _other_film = reference
-        partial, full_because = plan_baseline(run, film, plan=raw, inserts=inserts, slices=slices_in_film, own=own["items"],
-                                              other=other, name=name, checks=chosen, duration=duration, named=named,
-                                              reads=readers is not None)
+        partial, full_because = against(reference[0], reference[1])
     elif only_changed is True or named:
-        partial, full_because = plan_partial(run, plan, basis, chosen, duration, named, reads=readers is not None)
+        partial, full_because = since()
+    elif only_changed is not False:
+        partial, full_because, compared = plan_auto(run, film, plan, basis, since, against)
+    if partial is not None:
+        # The findings kept are only as close as the check they come from read, and by its recipe.
+        before = partial["previous"].get("basis") or {}
+        basis.update(every=max(step, float(before["every"])) if before.get("every") else None, recipe=before.get("recipe"))
     cuts = _cuts(run, plan)
     # The variety check (#1259) reads the plan, like continuity: always the whole film's.
     found = (film_variety(run, film, raw=raw, inserts=inserts, plan=plan, own=own, cuts=cuts, ffmpeg=ffmpeg)
              if "variety" in chosen and plan else None)
     result = filmqa.check(film, ffmpeg=ffmpeg, duration=duration, readers=readers, out=out, skip=_skip(run, film, duration),
-                          checks=chosen, every=float(every or filmqa.READ_EVERY), intended=intended, cancelled=cancelled,
+                          checks=chosen, every=step, intended=intended, cancelled=cancelled,
                           plan=plan or None, cuts=cuts, partial=partial, basis=basis, own=own, variety=found)
     flow = result.get("continuity") or {}
     summary = dict(result["summary"])
@@ -737,7 +792,7 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
     scope: dict[str, Any] = {"mode": "full"}
     if full_because is not None:
         scope["full_because"] = full_because
-    if partial is not None and reference is not None:
+    if partial is not None and compared:
         done = result["partial"]
         scope = {"mode": "baseline", "baseline": {
             **done["baseline"], "check": done["since"], "checked": done["spans"][:60], "seconds": done["seconds"],
@@ -770,9 +825,9 @@ def check_film(run: Path, *, render: Any = None, checks: Any = None, every: Any 
             "report": str(out / "check.json"), "sheets": result["sheets"], **scope,
             "note": ("baseline: chỉ đọc lại phần khác bản dựng nền (checked: lát có hình khác, bản đồ, slide số liệu, CTA, "
                      "chỗ nối lệch; chữ của phim như thẻ số, lower third chỉ đọc chữ), phần còn lại mang kết quả của lần "
-                     "kiểm tra bản nền sang, đã dời theo CTA (inherited). " if partial is not None and reference is not None
+                     "kiểm tra bản nền sang, đã dời theo CTA (inherited). " if partial is not None and compared
                      else "partial: chỉ đọc lại quanh các lát đã đổi (checked), phần còn lại giữ kết quả của lần kiểm tra "
-                     "trước (since); báo cáo đã gộp nên lần only_changed sau so với bản này. " if partial is not None else "")
+                     "trước (since); báo cáo đã gộp nên lần sau so với bản này; only_changed: false đọc lại cả phim. " if partial is not None else "")
             + ("english_text: chữ tiếng Anh của chính phim (tiêu đề slide số liệu, HUD bản đồ, nút CTA, thẻ kết) trên "
                "phim tiếng Đức: phải sửa rồi dựng lại. " if english else "")
             + ("overlay: chữ in đè (phụ đề, credit, watermark) phải bỏ; unsure: xem ảnh; physical: chữ trên vật thật "
