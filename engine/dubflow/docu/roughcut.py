@@ -9,12 +9,15 @@ only lossy video step: it runs at YouTube-upload quality (High profile, about
 """
 from __future__ import annotations
 
+import concurrent.futures as cf
 from dataclasses import dataclass
 import hashlib
 import json
 import math
 from pathlib import Path
+import shutil
 import subprocess
+import threading
 import traceback
 from typing import Any, Callable, NamedTuple, Sequence
 
@@ -692,12 +695,14 @@ def _generated(kind: str, graphic: dict[str, Any], *, index: int, count: int, ba
 
 def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner: Callable = run_ffmpeg,
         encoders: Sequence[str] | None = None, pipe: Callable[[graphics.FrameSource], Callable] = graphics.pipe_runner,
-        measure: Callable[[Path], dict[str, float] | None] | None = None) -> dict[str, Any]:
-    """Render documentary.mp4. ``measure`` reads a file's loudness for the auto mix (default: FFmpeg ``ebur128``).
+        measure: Callable[[Path], dict[str, float] | None] | None = None, at_once: int | None = None) -> dict[str, Any]:
+    """Render documentary.mp4. ``at_once``: how many slices are encoded side by side (default ``lanes``). ``measure`` reads a file's loudness for the auto mix (default: FFmpeg ``ebur128``).
 
     ``encoders`` default: the encoders that work with this FFmpeg (``encoders.h264_encoders``), the hardware ones
     first; with an injected ``ffmpeg_runner`` (a test double) only the CPU encoders, without probing a GPU.
     """
+    if at_once is None:
+        at_once = lanes() if ffmpeg_runner is run_ffmpeg else 1
     if not encoders:
         encoders = h264.h264_encoders(ffmpeg) if ffmpeg_runner is run_ffmpeg else h264.CPU_ENCODERS
     work = work_dir(run_dir) / "render"
@@ -759,6 +764,17 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
         encoder = encoders[0]
         parts: list[str] = []
         made: list[tuple[str, Callable[[str], list[str]], Path, dict[str, Any], str, Callable]] = []
+        # Slices of footage to encode: after the loop, side by side (ADR-0078).
+        waiting: list[_Waiting] = []
+
+        def encode_waiting(current: str, reached: int) -> str:
+            """Encode them (``reached``: the slices looked at so far); returns the encoder that made them."""
+            items = list(waiting)
+            waiting.clear()
+            return _encode_waiting(items, made, at_once, encoders=encoders, encoder=current, work=work, cancelled=cancel.exists,
+                                   told=lambda left: status.write(done=reached - left, message=(
+                                       f"Đang dựng lát cắt {reached - left}/{len(slices)}")))
+
         for index, (piece, count) in enumerate(zip(slices, frames), 1):
             if cancel.exists():
                 raise Cancelled()
@@ -786,7 +802,10 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 saved = _receipt(receipt)
                 what = ("bản đồ lộ trình" if route else "bản đồ vệ tinh" if kind == "map" else
                         "biểu đồ" if graphic.get("kind") in infographic.CHART_KINDS else "đồ họa số liệu")
-                status.write(done=index - 1, message=f"Đang dựng {what} ({index}/{len(slices)})")
+                status.write(done=index - 1 - len(waiting), message=f"Đang dựng {what} ({index}/{len(slices)})")
+                if waiting and saved and saved.get("key") == key and saved.get("encoder") != encoder:
+                    # Drawn on another encoder than the first: the footage before it shows which one works here.
+                    encoder = encode_waiting(encoder, index - 1)
                 source, ass_files, detail = None, [], {}
                 if not (output.is_file() and saved and saved.get("key") == key and saved.get("encoder") == encoder):
                     source, ass_files, detail = _generated(kind, graphic, index=index, count=count, bar=bar, overlay_ass=overlay_ass, work=work,
@@ -801,7 +820,7 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 else:
                     made.append((name, None, receipt, key, saved.get("encoder"), None))
                 parts.append(name)
-                status.write(done=index, message=f"Đang dựng lát cắt {index}/{len(slices)}")
+                status.write(done=index - len(waiting), message=f"Đang dựng lát cắt {index}/{len(slices)}")
                 continue
             source_id = piece["source_id"]
             if source_id in pictures:
@@ -834,11 +853,10 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                 make = (lambda chosen, image=image, count=count, graph=graph, name=name:
                         still_argv(ffmpeg, image, count, graph, chosen, work / f"{name}.partial.mp4"))
                 if not (output.is_file() and saved and saved.get("key") == key and saved.get("encoder") == encoder):
-                    encoder = _encode(ffmpeg_runner, encoders, encoder, work, cancel.exists, make, work / f"{name}.partial.mp4", output)
-                    write_json(receipt, {"key": key, "encoder": encoder})
+                    waiting.append(_Waiting(len(made), name, make, ass))
                 made.append((name, make, receipt, key, encoder, ffmpeg_runner))
                 parts.append(name)
-                status.write(done=index, message=f"Đang dựng lát cắt {index}/{len(slices)}")
+                status.write(done=index - len(waiting), message=f"Đang dựng lát cắt {index}/{len(slices)}")
                 continue
             video = videos.get(source_id)
             if video is None or not video.is_file():
@@ -900,11 +918,11 @@ def run(run_dir: Path, spec: Spec, *, ffmpeg: Path, probe: Probe, ffmpeg_runner:
                     slice_argv(ffmpeg, video, start, count, graph, chosen, work / f"{name}.partial.mp4", span))
             # Slices are joined without re-encoding, so they must all come from one encoder.
             if not (output.is_file() and saved and saved.get("key") == key and saved.get("encoder") == encoder):
-                encoder = _encode(ffmpeg_runner, encoders, encoder, work, cancel.exists, make, work / f"{name}.partial.mp4", output)
-                write_json(receipt, {"key": key, "encoder": encoder})
+                waiting.append(_Waiting(len(made), name, make, ass))
             made.append((name, make, receipt, key, encoder, ffmpeg_runner))
             parts.append(name)
-            status.write(done=index, message=f"Đang dựng lát cắt {index}/{len(slices)}")
+            status.write(done=index - len(waiting), message=f"Đang dựng lát cắt {index}/{len(slices)}")
+        encoder = encode_waiting(encoder, len(slices))
         after, encoder = _insert_parts(run_dir, work, plan, timeline, spec, inserts, slices, frames, videos=videos, sizes=sizes,
                                        probe=probe, framings=framings, preset=preset, push=push, bar=bar, options=options,
                                        ffmpeg=ffmpeg, runner=ffmpeg_runner, encoders=encoders, encoder=encoder, made=made,
@@ -1110,6 +1128,78 @@ def _finish(run_dir: Path, spec: Spec, script: dict[str, Any], timeline: dict[st
                  duration=round(seconds, 3), overlays=overlays.describe(options), cta=cta.summary(record),
                  label_rule=label_rule.RULE)
     return status.value
+
+
+class _Waiting(NamedTuple):
+    """A slice to encode: its place in ``made``, its file, its FFmpeg argv by encoder and the subtitle file it draws."""
+    place: int
+    name: str
+    make: Callable[[str], list[str]]
+    ass: str | None
+
+
+def lanes() -> int:
+    """How many slices are encoded at once: a slice's filters run on about one core, its encode mostly on the GPU."""
+    return resources.parallel_renders(gpu=True)
+
+
+def _encode_waiting(waiting: Sequence[_Waiting], made: list[Any], at_once: int, *, encoders: Sequence[str], encoder: str,
+                    work: Path, cancelled: Callable[[], bool], told: Callable[[int], None]) -> str:
+    """Encode the slices of ``waiting``, ``at_once`` side by side, write their receipts and put the encoder of each into
+    ``made``; returns the encoder the film goes on with. Each slice is the file it would be on its own.
+
+    FFmpeg runs in a folder per slice, with the slice's subtitle file: ``run_ffmpeg`` keeps its log and progress in the
+    folder it runs in. A slice that fails among the others is encoded once more alone, after them, and only then with the
+    next encoder: too many at once for the GPU must not turn the whole film over to another encoder."""
+    left = len(waiting)
+
+    def keep(item: _Waiting, used: str) -> None:
+        nonlocal left
+        name, make, receipt, key, _encoder, runner = made[item.place]
+        write_json(receipt, {"key": key, "encoder": used})
+        made[item.place] = (name, make, receipt, key, used, runner)
+        left -= 1
+        told(left)
+
+    again = list(waiting)
+    if at_once > 1 and len(waiting) > 1:
+        again = []
+        stop = threading.Event()
+        halted = lambda: stop.is_set() or cancelled()  # noqa: E731
+        folders = work / "lanes"
+
+        def one(item: _Waiting) -> bool:
+            folder = folders / Path(item.name).stem
+            folder.mkdir(parents=True, exist_ok=True)
+            if item.ass:
+                shutil.copyfile(work / item.ass, folder / item.ass)
+            try:
+                _encode(made[item.place][5], [encoder], encoder, folder, halted, item.make,
+                        work / f"{item.name}.partial.mp4", work / item.name)
+            except DocuError:
+                return False
+            return True
+
+        with cf.ThreadPoolExecutor(at_once, thread_name_prefix="dubflow-slice") as executor:
+            running = {executor.submit(one, item): item for item in waiting}
+            try:
+                for future in cf.as_completed(running):
+                    if future.result():
+                        keep(running[future], encoder)
+                    else:
+                        again.append(running[future])
+            finally:
+                stop.set()
+                for future in running:
+                    future.cancel()
+        shutil.rmtree(folders, ignore_errors=True)
+    for item in sorted(again, key=lambda one: one.place):
+        if cancelled():
+            raise Cancelled()
+        encoder = _encode(made[item.place][5], encoders, encoder, work, cancelled, item.make, work / f"{item.name}.partial.mp4",
+                          work / item.name)
+        keep(item, encoder)
+    return encoder
 
 
 def _encode(runner: Callable, encoders: Sequence[str], current: str, work: Path, cancelled: Callable[[], bool],

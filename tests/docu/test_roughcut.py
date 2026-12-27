@@ -150,7 +150,7 @@ class FilterTests(unittest.TestCase):
             def runner(argv, cwd, cancelled):
                 if "-filter_complex" in argv:
                     graphs[Path(argv[argv.index("-i") + 1]).name] = argv
-                Path(cwd, Path(argv[-1]).name).write_bytes(b"mp4")
+                Path(cwd, argv[-1]).write_bytes(b"mp4")  # an absolute path wherever FFmpeg runs
             matrices = {"a.mp4": "bt601", "b.mp4": "bt709"}
             result = roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: roughcut.Display(1920, 1080, matrices[video.name]),
                                   ffmpeg_runner=runner)
@@ -210,7 +210,7 @@ class RunTests(unittest.TestCase):
                 calls.append(argv)
                 if "libopenh264" in argv:
                     raise ProductError("Render video thất bại: no OpenH264")
-                Path(cwd, Path(argv[-1]).name).write_bytes(b"mp4")
+                Path(cwd, argv[-1]).write_bytes(b"mp4")  # an absolute path wherever FFmpeg runs
             result = roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: (1920, 1080), ffmpeg_runner=runner)
             self.assertEqual(result["state"], "COMPLETED", result)
             self.assertTrue((run / "documentary.mp4").is_file())
@@ -247,7 +247,7 @@ class RunTests(unittest.TestCase):
 
             def fake(argv, cwd, cancelled):
                 calls.append(argv)
-                Path(cwd, Path(argv[-1]).name).write_bytes(b"mp4")
+                Path(cwd, argv[-1]).write_bytes(b"mp4")  # an absolute path wherever FFmpeg runs
             with mock.patch.object(roughcut, "run_ffmpeg", fake), \
                     mock.patch.object(h264, "h264_encoders", return_value=("h264_qsv", "libopenh264", "h264_mf")) as chosen:
                 result = roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: (1920, 1080), ffmpeg_runner=fake)
@@ -349,7 +349,7 @@ class RunTests(unittest.TestCase):
             def runner(argv, cwd, cancelled):
                 if "-filter_complex" in argv:
                     graphs.append(argv[argv.index("-filter_complex") + 1])
-                Path(cwd, Path(argv[-1]).name).write_bytes(b"mp4")
+                Path(cwd, argv[-1]).write_bytes(b"mp4")  # an absolute path wherever FFmpeg runs
             self.assertEqual(roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: (1920, 1080), ffmpeg_runner=runner)["state"], "COMPLETED")
             work = run / ".dubflow-work" / "render"
             first, second = (work / "slice-0001.ass").read_text(encoding="utf-8"), (work / "slice-0002.ass").read_text(encoding="utf-8")

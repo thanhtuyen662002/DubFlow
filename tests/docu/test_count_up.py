@@ -144,7 +144,7 @@ class ReceiptTests(unittest.TestCase):
                     result = roughcut.run(run, spec, ffmpeg=Path("ffmpeg"), probe=lambda video: (1920, 1080), ffmpeg_runner=runner,
                                           pipe=lambda source: runner)
                 self.assertEqual(result["state"], "COMPLETED", result)
-                return list(drawn)
+                return sorted(drawn)  # footage is encoded after the slides are drawn (ADR-0078)
 
             receipt = run / ".dubflow-work" / "render" / "slice-0002.json"
             self.assertEqual(render(), ["slice-0001", "slice-0002"])
