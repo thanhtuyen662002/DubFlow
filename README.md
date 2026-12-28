@@ -18,7 +18,7 @@ DubFlow chuyển video tiếng Trung/Anh thành video tiếng Việt **ngay trê
 Khi app báo có bản mới, bấm **Cập nhật**: bản mới được cài vào đúng thư mục đang dùng và app tự mở lại. Cài bằng dòng lệnh: `DubFlow-<phiên bản>-windows-x64-setup.exe --silent [--install-root <thư mục>] [--no-launch]`.
 
 ### Xử lý một video
-1. **Thêm video**: kéo thả file hoặc cả thư mục vào cửa sổ, bấm **Thêm video**, hoặc dán link vào ô **Dán link…** rồi bấm **Tải link**.
+1. **Thêm video**: kéo thả file hoặc cả thư mục vào cửa sổ, bấm **Thêm video**, hoặc dán link vào ô đầu **Hàng đợi** (nhiều link thì mỗi link một dòng, tối đa 50 link mỗi lần) rồi bấm **Tải về**.
 2. Chọn video trong danh sách và chọn tùy chọn ở bảng bên phải:
    - **Lồng tiếng Việt**: bật để có giọng đọc (chọn giọng bên dưới); tắt để chỉ tạo phụ đề và giữ audio gốc. Khi bật có thêm hai tùy chọn thử nghiệm:
      - *Giữ nhạc nền, bỏ giọng gốc*: tách giọng nói gốc khỏi nhạc nền/hiệu ứng rồi lồng tiếng Việt lên nhạc nền (lần đầu tải thêm khoảng 80 MB). Có thể còn sót chút giọng gốc hoặc méo nhẹ ở đoạn nhạc phức tạp.

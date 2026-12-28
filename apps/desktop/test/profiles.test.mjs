@@ -270,7 +270,7 @@ assert.equal(updatedLabel(0, now), "");
   for (const decl of ["border: 1px solid var(--line-strong)", "background: var(--canvas)", "color: var(--text)"]) assert.ok(appBase[2].includes(decl), `the app base sets ${decl}`);
   assert.doesNotMatch(appBase[2], /(^|;)\s*height:/, "the app base never sets a height");
   // Borderless boxes inside a styled frame keep their own small padding.
-  for (const selector of [".link-form input", ".el-search input"]) {
+  for (const selector of [".link-form textarea", ".el-search input"]) {
     const rule = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(([, sel]) => sel.trim() === selector);
     assert.match(rule?.[2] ?? "", /padding: 1px 2px/, `${selector} keeps its padding`);
   }

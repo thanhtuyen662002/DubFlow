@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { MAX_LINKS, extractLinks } from "../src/features/links/extract.ts";
+import { MAX_LINKS, extractLinks, pastedText, submitLabel } from "../src/features/links/extract.ts";
 import { clock, fetchBadge, fetchMessage, isBilibiliLink, isDouyinLink, needsBilibiliLogin, needsDouyinLogin, shortPath } from "../src/features/links/status.ts";
 
 // One per line, Windows line ends, duplicates dropped, URL commas preserved.
@@ -23,7 +23,15 @@ assert.equal(mixed.tooLong.length, 1);
 // At most MAX_LINKS per paste; the rest are counted.
 const many = extractLinks(Array.from({ length: 55 }, (_, i) => `https://a.example/${i}`).join("\n"));
 assert.equal(many.links.length, MAX_LINKS);
-assert.equal(many.dropped, 5);
+assert.deepEqual(many.dropped, [50, 51, 52, 53, 54].map((i) => `https://a.example/${i}`), "the rest stay for a second press");
+// The button counts the links; a link pasted after another starts on its own line.
+assert.equal(submitLabel(""), "Tải về");
+assert.equal(submitLabel("https://a.example/1"), "Tải về");
+assert.equal(submitLabel("https://a.example/1\nhttps://a.example/2\n\nhttps://a.example/1"), "Tải 2 link");
+assert.equal(pastedText("", "https://a.example/1\r\nhttps://a.example/2"), "https://a.example/1\nhttps://a.example/2");
+assert.equal(pastedText("https://a.example/1", "https://a.example/2"), "\nhttps://a.example/2");
+assert.equal(pastedText("https://a.example/1\n", "https://a.example/2"), "https://a.example/2");
+assert.equal(pastedText("https://a.example/", "video/2"), "video/2");
 assert.deepEqual(extractLinks("không có link ftp://x").links, []);
 
 // Links pasted back to back, or with " , " between them, are still separate.
