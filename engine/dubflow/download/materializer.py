@@ -42,6 +42,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, Request, build_opener
 
 from .source_adapter import MediaCandidate, SourceError, SourceErrorCode
+from .site_rules import wants_ranges
 
 
 MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024 * 1024  # 32 GiB safety ceiling per item.
@@ -689,6 +690,13 @@ class MediaMaterializer:
         # bounded like segmentation: never after a server ignored a range.
         allow_bounded = True
         restarts = 0
+        if plan is None and wants_ranges(url):
+            try:
+                plan = self._probe_bounded(url, expected_size, False, DownloadError(DownloadErrorCode.UNSUPPORTED, "no bounded ranges"))
+            except DownloadError as error:
+                if error.code is not DownloadErrorCode.UNSUPPORTED:
+                    raise
+                # The host did not answer the probe with a range: the ordinary request below decides.
         while True:
             if plan is None:
                 # An unusable segmented receipt describes a pre-sized file

@@ -24,16 +24,34 @@ class SiteRule:
 RULES = {"xpccdn.com": SiteRule("https://www.xinpianchang.com/", True)}
 
 
-def rule_for(url: str) -> SiteRule | None:
-    """The rule of a public media URL's host, or None."""
+# YouTube's media servers send a whole file at a trickle and drop it on the way; players ask for one stretch after
+# another, and so does DubFlow, over a single connection (#1335).
+RANGED_HOSTS = ("googlevideo.com",)
+
+
+def _https_host(url: str) -> str | None:
     try:
         parts = urlsplit(url)
         host = (parts.hostname or "").lower().rstrip(".")
     except ValueError:
         return None
-    if parts.scheme != "https":
-        return None
-    return next((rule for suffix, rule in RULES.items() if host == suffix or host.endswith("." + suffix)), None)
+    return host if parts.scheme == "https" else None
 
 
-__all__ = ["RULES", "SiteRule", "rule_for"]
+def _on(host: str | None, suffix: str) -> bool:
+    return host is not None and (host == suffix or host.endswith("." + suffix))
+
+
+def rule_for(url: str) -> SiteRule | None:
+    """The rule of a public media URL's host, or None."""
+    host = _https_host(url)
+    return next((rule for suffix, rule in RULES.items() if _on(host, suffix)), None)
+
+
+def wants_ranges(url: str) -> bool:
+    """Whether this media host is read in bounded ranges from the first request."""
+    host = _https_host(url)
+    return any(_on(host, suffix) for suffix in RANGED_HOSTS)
+
+
+__all__ = ["RANGED_HOSTS", "RULES", "SiteRule", "rule_for", "wants_ranges"]
