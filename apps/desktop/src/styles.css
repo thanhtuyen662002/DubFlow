@@ -2462,6 +2462,9 @@ select, textarea, input[type="text"], input[type="search"], input[type="number"]
 
 /* Hàng đợi: the link box at the top of the list. */
 .media-col .link-form { flex: none; box-sizing: border-box; width: auto; align-self: stretch; min-width: 0; height: auto; min-height: 40px; margin: 0 16px 10px; padding-block: 4px; padding-left: 12px; background: var(--canvas); }
+.media-col .link-form.many { flex-wrap: wrap; padding: 8px; }
+.media-col .link-form.many svg { display: none; }
+.media-col .link-form.many :is(textarea, .btn) { flex: 1 0 100%; }
 .media-col .link-form .btn { height: 30px; padding: 0 12px; background: var(--accent); color: var(--on-accent); font-weight: 650; }
 .media-col .link-form .btn:hover:not(:disabled) { background: var(--accent-hover); }
 .edit-library .el-toolbar { padding: 20px 32px 14px; border-bottom: 0; }

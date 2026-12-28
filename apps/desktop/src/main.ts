@@ -2484,6 +2484,7 @@ $("#link-form").addEventListener("submit", async (event) => {
   }
   const submit = $<HTMLButtonElement>("#link-submit");
   submit.disabled = true;
+  input.readOnly = true;
   // The header is on every screen; the downloads show up in Hàng đợi.
   if (!editor.target) showView("media");
   const failures: string[] = [];
@@ -2498,6 +2499,7 @@ $("#link-form").addEventListener("submit", async (event) => {
     }
   }
   submit.disabled = false;
+  input.readOnly = false;
   // Links that did not start stay in the box, so pressing again never downloads the others twice.
   input.value = [...left, ...dropped].join("\n");
   showLinkCount();
@@ -2508,11 +2510,17 @@ $("#link-form").addEventListener("submit", async (event) => {
   ];
   showError(notes.length ? `${links.length - failures.length}/${links.length} link đang được tải về Hàng đợi. ${notes.join(" · ")}`.slice(0, 600) : "");
 });
-/** The button says how many links the box holds. */
+/** The button says how many links the box holds, and leaves the lines the full width once there are several. */
 function showLinkCount(): void {
-  $("#link-submit").textContent = submitLabel($<HTMLTextAreaElement>("#link-input").value);
+  const { value } = $<HTMLTextAreaElement>("#link-input");
+  $("#link-submit").textContent = submitLabel(value);
+  $("#link-form").classList.toggle("many", value.includes("\n"));
 }
-$("#link-input").addEventListener("input", showLinkCount);
+$("#link-input").addEventListener("input", (event) => {
+  showLinkCount();
+  // Show where the pasted links start, not the end of the last one.
+  if ((event as InputEvent).inputType === "insertFromPaste") (event.currentTarget as HTMLTextAreaElement).scrollLeft = 0;
+});
 // Enter downloads, as in the one-line box this replaced; Shift+Enter starts a new line.
 $<HTMLTextAreaElement>("#link-input").addEventListener("keydown", (event) => {
   if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
@@ -2527,8 +2535,9 @@ $<HTMLTextAreaElement>("#link-input").addEventListener("paste", (event) => {
   if (text === pasted) return;
   event.preventDefault();
   input.setRangeText(text, input.selectionStart, input.selectionEnd, "end");
-  input.scrollTop = input.scrollHeight;
   showLinkCount();
+  input.scrollTop = input.scrollHeight;
+  input.scrollLeft = 0;
 });
 
 // Review: edit Vietnamese text per cue, then re-run in the same output folder.
