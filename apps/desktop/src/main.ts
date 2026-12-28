@@ -22,7 +22,7 @@ import {
 import { matchesQueueFilter, type QueueFilter } from "./features/queue/view_model.ts";
 import { mountDiscovery } from "./features/discovery/view.ts";
 import { chineseKeyword } from "./features/discovery/ai.ts";
-import { extractLinks } from "./features/links/extract.ts";
+import { extractLinks, pastedText, submitLabel } from "./features/links/extract.ts";
 import { fetchBadge, fetchMessage, isBilibiliLink, isDouyinLink, needsBilibiliLogin, needsDouyinLogin, shortPath, type FetchStatus } from "./features/links/status.ts";
 import { addSample, fractionDone, progressLine, type Sample } from "./features/fetch/progress.ts";
 import { mountDouyinLogin } from "./features/douyin/view.ts";
@@ -2468,7 +2468,7 @@ async function pollFetch(scanId: string): Promise<void> {
 
 $("#link-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const input = $<HTMLInputElement>("#link-input");
+  const input = $<HTMLTextAreaElement>("#link-input");
   if (!input.value.trim()) {
     // An empty box: say what the button needs instead of doing nothing.
     input.focus();
@@ -2487,30 +2487,48 @@ $("#link-form").addEventListener("submit", async (event) => {
   // The header is on every screen; the downloads show up in Hàng đợi.
   if (!editor.target) showView("media");
   const failures: string[] = [];
+  const left: string[] = [];
   for (const [index, link] of links.entries()) {
     try {
       const scanId = await startFetch(link);
       if (index === 0) media?.selectDownload(scanId);
     } catch (error) {
+      left.push(link);
       failures.push(`${link.slice(0, 60)}: ${String(error).slice(0, 120)}`);
     }
   }
   submit.disabled = false;
-  input.value = failures.length ? input.value : "";
+  // Links that did not start stay in the box, so pressing again never downloads the others twice.
+  input.value = [...left, ...dropped].join("\n");
+  showLinkCount();
   const notes = [
     ...failures,
     ...(tooLong.length ? [`${tooLong.length} link quá dài bị bỏ qua.`] : []),
-    ...(dropped ? [`Chỉ nhận tối đa 50 link mỗi lần; ${dropped} link chưa được thêm.`] : []),
+    ...(dropped.length ? [`Chỉ nhận tối đa 50 link mỗi lần; ${dropped.length} link còn lại ở trong ô, bấm tải lần nữa để thêm.`] : []),
   ];
   showError(notes.length ? `${links.length - failures.length}/${links.length} link đang được tải về Hàng đợi. ${notes.join(" · ")}`.slice(0, 600) : "");
 });
-// Pasting several lines into the one-line box keeps the line breaks as spaces.
-$<HTMLInputElement>("#link-input").addEventListener("paste", (event) => {
-  const text = event.clipboardData?.getData("text") ?? "";
-  if (!/[\r\n]/.test(text)) return;
+/** The button says how many links the box holds. */
+function showLinkCount(): void {
+  $("#link-submit").textContent = submitLabel($<HTMLTextAreaElement>("#link-input").value);
+}
+$("#link-input").addEventListener("input", showLinkCount);
+// Enter downloads, as in the one-line box this replaced; Shift+Enter starts a new line.
+$<HTMLTextAreaElement>("#link-input").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
   event.preventDefault();
-  const input = event.currentTarget as HTMLInputElement;
-  input.value = text.replace(/\s+/g, " ").trim();
+  if (!$<HTMLButtonElement>("#link-submit").disabled) $<HTMLFormElement>("#link-form").requestSubmit();
+});
+// Links pasted one after another each get their own line; any other paste is the browser's.
+$<HTMLTextAreaElement>("#link-input").addEventListener("paste", (event) => {
+  const input = event.currentTarget as HTMLTextAreaElement;
+  const pasted = (event.clipboardData?.getData("text") ?? "").replace(/\r\n?/g, "\n");
+  const text = pastedText(input.value.slice(0, input.selectionStart), pasted);
+  if (text === pasted) return;
+  event.preventDefault();
+  input.setRangeText(text, input.selectionStart, input.selectionEnd, "end");
+  input.scrollTop = input.scrollHeight;
+  showLinkCount();
 });
 
 // Review: edit Vietnamese text per cue, then re-run in the same output folder.

@@ -12,14 +12,14 @@ const LINK = /https?:\/\/(?:(?!https?:\/\/)[^\s<>"'，。！？、；：（）�
 // it from the page; only used when the text has no web address at all.
 const BILIBILI_ID = /(?<![0-9A-Za-z])BV[0-9A-Za-z]{10}(?![0-9A-Za-z])/g;
 
-export type ExtractedLinks = { links: string[]; tooLong: string[]; dropped: number };
+export type ExtractedLinks = { links: string[]; tooLong: string[]; dropped: string[] };
 
 export function extractLinks(text: string): ExtractedLinks {
   const encoder = new TextEncoder();
   const seen = new Set<string>();
   const links: string[] = [];
   const tooLong: string[] = [];
-  let dropped = 0;
+  const dropped: string[] = [];
   for (const match of text.matchAll(LINK)) {
     // Trailing ASCII punctuation belongs to the sentence, not the link.
     const link = match[0].replace(/[.,;:!?)\]]+$/, "");
@@ -30,7 +30,7 @@ export function extractLinks(text: string): ExtractedLinks {
     } else if (links.length < MAX_LINKS) {
       links.push(link);
     } else {
-      dropped += 1;
+      dropped.push(link);
     }
   }
   if (links.length === 0 && tooLong.length === 0) {
@@ -39,8 +39,20 @@ export function extractLinks(text: string): ExtractedLinks {
       if (seen.has(link)) continue;
       seen.add(link);
       if (links.length < MAX_LINKS) links.push(link);
-      else dropped += 1;
+      else dropped.push(link);
     }
   }
   return { links, tooLong, dropped };
+}
+
+/** The download button: how many links the box holds, once there are several. */
+export function submitLabel(text: string): string {
+  const count = extractLinks(text).links.length;
+  return count > 1 ? `Tải ${count} link` : "Tải về";
+}
+
+/** What a paste inserts: a link pasted right after other text starts on its own line. */
+export function pastedText(before: string, pasted: string): string {
+  const text = pasted.replace(/\r\n?/g, "\n");
+  return /\S$/.test(before) && /^\s*https?:\/\//i.test(text) ? `\n${text.trimStart()}` : text;
 }
